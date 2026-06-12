@@ -1,0 +1,627 @@
+# CLAUDE.md — Lifespan.live
+
+## Project Overview
+
+Lifespan.live is a personal health data platform. Users upload blood results, GP notes, wearable exports, photos. Backend processes via AI, extracts structured data, builds longitudinal health profile with trend visualisations and AI-generated insights.
+
+## Architecture
+
+| Layer | Tech |
+|-------|------|
+| Frontend | React 18 + Vite |
+| Backend | FastAPI + Python 3.12 + SQLAlchemy 2.0 (async) |
+| Database | PostgreSQL 16 |
+| Cache | Redis 7 |
+| AI | Gemini (flash/pro) + DeepSeek V4 — per-task routing via `core/llm.py` |
+| Storage | Local filesystem (dev, aiofiles) / S3-compatible (prod, boto3 via asyncio.to_thread) |
+| Auth | JWT + OAuth2 (access + refresh tokens) |
+| Containerisation | Docker + Docker Compose |
+| Voice | Orpheus TTS + Whisper STT + Gemini brain. Dual WebSocket: `/ws/voice` (mic/control), `/ws/voice/audio` (TTS bytes). See `docs/voice-system-reference.md` |
+| Name Resolution | `normalise_name()` → `find_canonical()` → `autocomplete_service.suggest()` → `get_or_research()`. See `docs/unified-name-resolution.md` |
+
+## Architecture Principles (non-negotiable)
+
+### 1. main.py Is the Coordinator — Services Never Import Services
+
+`main.py` is the DI container and startup coordinator. It owns `lifespan()`, registers all ORM event watchers via side-effect imports, includes routers. Services never import from other services. Cross-cutting needs use one of:
+- **ORM watcher** — register a listener that fires on DB writes (preferred)
+- **Shared utility** — `core/`, `services/health_utils.py`, `services/integration_helpers.py`, `services/google_oauth.py`
+- **main.py wiring** — main.py passes a callback or factory at import time
+
+Dependency DAG: `routers → services → models/db/core`. Never `service_a → service_b`.
+
+### 2. SSOT — Single Source of Truth
+
+Every logical operation has exactly ONE implementation. See **File Reference** below for the complete inventory.
+
+HealthDocument is the universal event log. Every health event → HealthDocument row. Append-only. Derived views computed at read time.
+
+### 3. File Ingestion Reality — Documents Are Files, Wearables Are Parser Containers
+
+Two byte-to-document paths in `services/document_ingest.py`:
+- `ingest_document_bytes()` — generic files (manual uploads, Gmail, Drive): storage, SHA-256 dedup, thumbnail, classification, redaction, AI extraction, other detection, `create_health_document()`.
+- `ingest_wearable_export_bytes()` — Samsung Health, Fitbit, Health Connect: same lifecycle wrapper (store/hash/dedup/create/link/metadata) with format-specific parsers. Do not collapse into generic AI extraction.
+
+`create_health_document()` is valid directly for synthetic documents and manual domain events (metrics, supplements, medications, diagnoses, reports, insights, memories). It validates against `core/document_filesystem.py` — three spaces: `user`, `system`, `shared`. Unknown directories are errors, not fallbacks. Do not hand-roll HealthDocument rows.
+
+### 4. ORM Event Watchers
+
+Post-processing via SQLAlchemy ORM events. Two-phase: `after_flush` collects IDs, `after_commit` drains and schedules work.
+
+Watcher signatures MUST match SQLAlchemy exactly (positional args):
+- `after_insert` → `(mapper, connection, target)`
+- `after_flush` → `(session, flush_context)`
+- `after_commit` → `(session)`
+
+Prefix unused params with `_`. Never omit them.
+
+### 5. No Inline Imports
+
+All imports at top of file. If moving one to the top breaks something, the architecture is wrong.
+
+### 6. Fully Async
+
+`aiofiles` for local I/O, `asyncio.to_thread()` for S3/os/hashlib/ZIP/CSV, native async for AI and DB.
+
+### 7. DRY
+
+Before writing a new function: does something already do this? Source-agnostic over duplicate.
+
+### 8. File Naming
+
+Domain nouns: `document_sync.py` not `supplement_sync.py`.
+
+### 9. Integration Naming
+
+`integrations_{service}_{action}` — `integrations_gmail_search`, `integrations_fitbit_sync`.
+
+### 10. No Code Comments
+
+Well-named identifiers are self-documenting. One-liner only for non-obvious constraints.
+
+### 11. No Backward Compatibility
+
+Pre-RC. DB gets wiped regularly. Rename it, update all callers, move on. No `in ("old", "new")` checks, no compat shims, no fallback-to-legacy-field.
+
+### 12. Design Language — Self-Contained Components
+
+Shared UI primitives live in `frontend/src/design-language/`. Each is a single JSX file that owns its CSS via `const CSS = \`...\`` + `inject()` — one `<style>` tag appended to `<head>` at first render. No `.css` files.
+
+- **Icon system**: Lucide React SVG icons. `theme.js` maps every category/document/integration to a Lucide component + hex color. `getCategory()` returns `{ icon, label, color, tintColor, midColor }`. 7 custom SVG icons in `design-language/icons/` (Lungs, Liver, Kidney, Thyroid, XRay, Ring, Meditation).
+- **Watermark**: `<Tile watermark>` renders the category icon ghosted at 4% opacity, rotated, bottom-right.
+- **`index.css` is app-shell only** — `:root` tokens, layout, buttons, badges, page-specific styles. Component CSS lives in each design-language file.
+- **PWA**: Full manifest + service worker (vite-plugin-pwa + Workbox). `@media (max-width: 768px)` mobile breakpoint with safe-area, fluid type, 2-column tile grid.
+- **Mobile panel system**: Horizontal `scroll-snap` container — P1 Chat conversations, P2 Active chat, P3 Main content, P4 ScratchPad. Desktop unchanged (floating panel + overlay drawer).
+- **One component, dual-use**: Desktop + mobile in same file via `@media` in `inject()` CSS. Never create separate `MobileX.jsx` files.
+- **Modal pattern**: Use `<BaseModal>` — handles portal, overlay, header, Escape key, mobile fullscreen. Pass `maxWidth` for narrower modals (Settings = 520px).
+
+### 13. Quality Pipeline
+
+The user runs verification for this repo. Agents must not run compile, import, lint, build, or test commands unless the user explicitly asks for that exact check in the current turn.
+
+Do not run:
+- `cd frontend && npm run lint && npm run build`
+- `cd backend && python -c "import main"`
+- `python -m py_compile ...`
+- equivalent compile/import/build/test checks
+
+When finishing code edits, say verification was not run because the user handles it.
+
+### 14. Quick Data First, Deep Research Later
+
+Always show the quick cached summary (rating + one-liner from autocomplete cache) immediately, upgrade to full research when it arrives. Never show a spinner when cached data is sitting in memory. Applies to cards, chat, and search.
+
+### 15. Cache Everything, Including Negatives
+
+Every LLM result gets cached — including empty ones (`suggestions: []`). The `if suggestions:` guard is an anti-pattern. Client-side filtering: only the first prefix hits the API — subsequent keystrokes filter locally (~80% fewer calls).
+
+### 16. Chat Tool Consolidation
+
+The current tool set is registered in `services/chat_tools/__init__.py::_TOOL_ORDER`. Single source of truth — if you're guessing tool names, read that list.
+
+Per-domain entity tools follow the same shape:
+- `query_<domain>` — list/query the user's records (supplements, medications, diagnoses)
+- `manage_<domain>` — create/update/delete a record in one tool (`action` param)
+- `query_entity_research` — shared research lookup across all entity kinds (`kind="supplement" | "medication" | "diagnosis"`)
+
+`query_entity_research` handles all three tiers internally:
+1. `find_canonical()` — local DB exact match (fast)
+2. `autocomplete_service.suggest()` — cached LLM fuzzy match (handles misspellings)
+3. `get_or_research()` — full LLM + web search (only when `auto_research=true`)
+
+Pass an empty name list to enumerate cached research. No separate `search_` or `list_researched_` variants — one tool, one cascade.
+
+### 17. Tool Loop — One Loop, One Limit, Full Payloads Live, Summaries Persisted
+
+There is exactly one tool loop: `services/tool_loop.run_tool_loop()`. Chat, insights, and reports all call it with the same signature. There is exactly one round limit: `settings.LLM_TOOL_LOOP_MAX_ROUNDS`. No per-caller `max_rounds` overrides.
+
+**During the active runtime turn:** tool results are passed back to the model in full. No trimming, no summarisation, no filtering between `execute_tool()` and the next model call. The model decides when it has enough.
+
+**After the turn:** chat history persists one assistant+tool pair per round. The assistant row carries `tool_calls` JSONB. The tool row carries a lightweight `tool_results` summary (`{tool, status, error?}`) via `_make_history_summary()`. Raw payloads are a runtime artefact, not history.
+
+**Loading history back:** `_message_to_content()` text-encodes saved calls/results as user-role parts. Do NOT replay as live `Part.from_function_call()` — that pretends to Gemini that historical calls are active in this turn, breaking reasoning.
+
+**Provider fallback:** if DeepSeek fails and `LLM_FALLBACK_ENABLED`, restart once with Gemini. If both fail, raise.
+
+**Round exhaustion:** return what we have. No wrap-up nudges. Adjust `LLM_TOOL_LOOP_MAX_ROUNDS` or the system prompt.
+
+### 18. Config SSOT — All Config Lives in `core/config.py`
+
+Every configurable value lives in `core/config.py` as a pydantic `Settings` field. No exceptions. Directory paths are defined in config, created in `main.py` lifespan — never in service modules. Services import directly: `from core.config import get_settings`. No parallel config files, no re-exports.
+
+### 19. No Middle Layers
+
+Services, routers, and tools import directly from their dependency — no proxy modules that "re-export for convenience."
+
+- **DI container** (`set_instance`/`get_instance`): the only acceptable middle layer. Used by voice services to share long-lived instances across WebSocket handlers. Must be ≤10 lines.
+- **Package `__init__.py`** may aggregate exports (like `chat_tools/__init__.py`) or hold the DI container. Must never re-export config values or create directories.
+- **If a consumer needs a config value**, it imports `get_settings` from `core.config`. No shortcuts.
+
+### 20. Unified Logger — `services/logger.py`
+
+All logging goes through `services/logger.py`. No `print()`, no `logging.getLogger()` in service code, no custom log wrappers.
+
+**Available categories (each toggleable via `enabled` flag):**
+
+| Category | Domain |
+|----------|--------|
+| `TTS`, `IMPULSE`, `INTERRUPT`, `INTERJECT`, `META`, `BREATH`, `PRELUDE`, `INTERLUDE` | Voice pipeline |
+| `CACHE`, `VECTOR`, `GENERATE`, `TRANSCRIPT`, `LATENCY`, `STREAM` | Voice infrastructure |
+| `LLM`, `CHATLOG` | AI & chat |
+| `AUTH` | Login, registration, tokens |
+| `DOCUMENT` | Upload, processing, extraction |
+| `INTEGRATION` | Gmail, Drive, wearables sync |
+| `DB` | Database migrations, pool |
+| `SERVER` | Orpheus TTS subprocess |
+| `INFO`, `WARNING`, `ERROR` | General |
+
+Add categories to `services/logger.py` if a new domain needs its own log prefix. Consumers import `from services import logger` directly.
+
+### 21. Pub/Sub for Visual State — `ProcessingContext` Is the Broker
+
+`ProcessingContext` is the single pub/sub hub. Components publish via `notifySectionData(id, hasData)`, the broker detects data presence and increments `glowKey`. Accordions and nav links subscribe to `sectionStates` — both react to the same `glowKey` simultaneously (2.2s animation). Mutation tracking via `markMutationStarted`/`markMutationFinished` — UI-to-API consistency without prop drilling. Never pass visual state through prop drilling across component trees.
+
+### 21a. Processing Streams - Identity Beats Labels
+
+Every live processing stream is owned by a stable identity:
+- `job_id` owns a processing stream. Frontend state merges only by `job_id`.
+- `activity_id` owns nested LLM/tool activity inside a broader job, such as an LLM call triggered by a chat tool.
+- `group_key` is display-only. It may group rows into one toast, but it must never be used as the state key for a live stream.
+
+Do not merge, route, or key live progress by semantic labels such as title, task name, provider, model domain, tool name, filename, or "Research". Those labels are presentation only and can repeat across concurrent work. If a `job.*` WebSocket event has no `job_id`, drop it and log the problem rather than inventing a fallback like `"unknown"`.
+
+Thinking/tool updates must attach to the job or activity that produced them. A grouped toast is only a folder; each row remains keyed by its own `job_id`. Sorting inside grouped toasts must be stable and must not reorder rows on every thought chunk.
+
+### 22. Prompt Architecture - Three Independent Blocks
+
+The AI's system prompt is assembled from three self-contained blocks in `chat_service.py`:
+
+- **`FORMATTING_GUIDE`** — always loaded. Lists available markdown and visual formatting. Owns the spatial environment description (tables in chat, charts in scratchpad).
+- **`SYSTEM_PROMPT`** — always loaded. Identity, tone, "trust the tool descriptions," chronic condition awareness, natural onboarding, Boss messages. Concatenates `FORMATTING_GUIDE` at build time.
+- **`VOICE_MODE_SUFFIX`** — appended only in voice mode. `<spoken>` wrapping, paralanguage `~action~`, proximity `¦X¦`, visual interleaving rules.
+
+**Rule**: tool usage instructions live in tool descriptions, never in the system prompt. To disable formatting: set `FORMATTING_GUIDE = ""`.
+
+### 23. Meta Tag Delimiter — `~` Not `*`
+
+Paralanguage tags use tildes: `~laughs~`, `~sighs~`, `~chuckles~`. The `*` delimiter was retired because `**bold**` and `*italic*` are standard markdown — the LLM was using `*fact*` as italic emphasis, producing gibberish audio. `~` has zero markdown meaning.
+
+Regexes: `_META_TAG_RE = r'\~[^~\n]+\~'` in `chat_service.py`, `_META_RE` in `orchestrator_service.py`, extraction in `vector_service.py`.
+
+### 24. Voice Streaming Architecture
+
+Voice output is incremental. `chat_service.send_message_stream()` dispatches each complete `<spoken>` sentence to `VoicePipeline.begin_chat_tts_stream()` / `queue_chat_tts_fragment()` as soon as it arrives — do not wait for the full Gemini response.
+
+`VoicePipeline` keeps one TTS audio session open per response. `routers/voice.py` closes the FFmpeg Opus/WebM encoder only on `tts_session_end`, interrupt cleanup, or socket disconnect — not on per-source `end` events.
+
+Voice uses two WebSockets by design: `/ws/voice` for mic/control/transcripts, `/ws/voice/audio` for outbound TTS bytes. Do not recombine them.
+
+### 25. Dockerfile Layer Order — NumPy/SciPy Before Compiled GPU Packages
+
+Installing numerical packages after a source-compiled GPU package can silently downgrade ABI dependencies, halving throughput with no errors (confirmed 2026-05-08). In any Dockerfile that source-compiles a GPU package (`llama-cpp-python`, `flash-attn`, `vllm`, etc.):
+
+1. Install ALL numerical dependencies first — `numpy`, `scipy`, `numba`, `onnxruntime-gpu`
+2. Set `CMAKE_ARGS` / CUDA env vars
+3. Compile the GPU package LAST
+4. Never install a package that could swap numpy/onnxruntime after the GPU package
+
+```
+torch + torchaudio         ← GPU framework first
+requirements-base.txt      ← numpy, scipy, numba, onnxruntime-gpu ALL here
+CMAKE_ARGS + CUDA env      ← build config
+llama-cpp-python (source)  ← compiles against final dep versions LAST
+requirements.txt           ← app code only, no numerical packages
+```
+
+### 26. Insights & Reports — Backend-Owned Type Registry
+
+`INSIGHT_TYPES` and `REPORT_TYPES` are the SSOT for every insight/report. Each entry defines: `label`, `icon` (Lucide name), `hint`, `focus`, `json_fields` (insights) or markdown structure (reports), `requires` (AND), `requires_any` (OR), `dashboard_section`, `dashboard_subsection`.
+
+**Frontend discovers everything via API:** `GET /analysis/insight-types`, `GET /reports/types`, `GET /analysis/sources`. Availability gating checks both namespaces — types with unmet requirements render greyed out (TriggerTile: 45% opacity; TypeSelector: 35% opacity, no-op).
+
+**Adding a type** = one dict entry in `analysis_insights.py` or `analysis_reports.py`. Zero frontend hardcoding.
+
+### 27. TrackedEntity — One Module, Three Independent Domains
+
+Supplements, medications, and diagnoses share a common shape via `services/tracked_entity.py`:
+
+**Document extraction schema is the rule:** extraction captures document-visible facts, not tracker conclusions. If a human can read or reasonably infer it from a bottle, prescription label, receipt, shipping email, discharge note, or GP note, it belongs in the extraction schema. Tracker state is mathematical or user-managed state derived from those facts.
+
+`services/document_schemas.py` is the SSOT for extracted document fields. Update `EXTRACTED_ITEM_SCHEMAS` first; extraction prompts and chat document creation descriptions must derive from it instead of hand-copying field lists. If another layer needs the same field list, expose it from this module or a small shared helper rather than duplicating it.
+
+**Health-product supply facts are shared:** supplements and medications use the same concepts wherever applicable: `name`, `brand`, `form`, `dose_mg`, `quantity`, `frequency`, `purchase_date`, `started_at`, and `stopped_at`. `purchase_date` is the order/receipt/dispense date. `started_at` is the likely use date and should be inferred like a human would from explicit start instructions, pickup/delivery/shipping estimates, or normal delivery timing. `stopped_at` is only for explicit stop/discontinue/pause/end instructions or user lifecycle actions, never computed run-out. Remaining supply, run-out dates, active supply status, and freshness are computed from those facts, not extracted as separate LLM fields.
+
+**Domain-specific facts stay domain-specific:** medications may have `dosage`, `prescriber`, and `reason`; diagnoses have condition/status/severity/date rather than supply fields. Do not add research fields such as recommended dose, dosage tiers, protocol timing, interaction flags, or effectiveness ratings to the basic document extraction/tracker schema; those belong in research/insight/report layers.
+
+**Shared helpers:**
+- `resolve_entity_identity()` — research → autocomplete → raw fallback
+- `lookup_research()` — returns `(kind, result)` where `kind` is `"research" | "suggestion" | None`
+- `group_and_output()` — generic group-by-canonical-key + merge + sort
+- `build_manual_extracted_data()` — SSOT for the manual-create document shape
+- `apply_field_updates()` — replaces long `if data.X is not None:` ladders
+- `merge_entity_meta`, `fill_missing`, `take_earliest`, `merge_supply_fields`, `merge_research_preview`, `merge_notes` — composable merge primitives
+
+**Per-entity (independence preserved):** schemas, DB models, endpoint paths, group key logic (`stopped:{id}` vs `resolved:{id}`), and the merge composition itself. Never copy a sibling's merge/output/extracted-data code or supply-date logic — grow the helper instead.
+
+### 28. Tool Output Integrity — Never Trim Tool Results Going to the Model
+
+Whatever a chat tool returns to `execute_tool()` is what the model sees that turn. Do not compact, summarise, cap series counts, downsample, drop fields, or hide data between the tool and the LLM.
+
+Forbidden: capping metric series, downsampling time-series, returning shape-summaries ("you got 50 rows"), truncating fields. Fix at the source: narrower date range, pagination cursors, or split tools. History summaries (Rule 17) are a different concern — runtime tool output is never trimmed.
+
+## LLM Routing
+
+Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
+
+| Task | Default Provider | Default Model |
+|------|---------|-------|
+| Chat | gemini | `gemini-2.5-flash` |
+| Extraction | gemini | `gemini-2.5-flash-lite` |
+| Insights | deepseek | `deepseek-chat` |
+| Research | deepseek | `deepseek-chat` |
+| Context brain | deepseek | `deepseek-chat` |
+| Voice brain | gemini | `gemini-2.5-flash-lite` |
+| Autocomplete | gemini | `gemini-2.5-flash-lite` |
+
+`core/llm.py` provides: `research_json()`, `deepseek_tool_chat()`, `parse_llm_json()`.
+
+## File Reference
+
+### Backend Core
+| File | Purpose |
+|------|---------|
+| `core/config.py` | All env vars via pydantic BaseSettings |
+| `core/security.py` | bcrypt, JWT create/decode, Fernet encrypt/decrypt |
+| `core/gemini.py` | `get_gemini_client()` shared factory |
+| `core/llm.py` | `parse_llm_json()`, `deepseek_tool_chat()`, `research_json()` |
+| `core/rate_limit.py` | `RateLimiter` FastAPI dependency |
+| `core/ws_tickets.py` | WebSocket ticket auth |
+| `core/document_filesystem.py` | Document spaces/directories/permissions registry and read/write filters |
+
+### Backend Models
+| File | Purpose |
+|------|---------|
+| `models/user.py` | User |
+| `models/health_record.py` | HealthMetric, SupplementStack, SupplementResearch |
+| `models/document.py` | HealthDocument — universal event log, JSONB extracted_data |
+| `models/integration.py` | UserIntegration, EmailSearchProfile, EmailArchive |
+| `models/chat.py` | Conversation, ChatMessage |
+| `models/report.py` | HealthReport |
+| `models/autocomplete.py` | AutocompleteCache (query_hash, embedding, suggestions JSONB) |
+
+### Backend Services
+| File | Purpose |
+|------|---------|
+| `services/health_utils.py` | `normalise_name()`, `classify_file_ext()`, `extract_scalar_value()`, `parse_iso_date()`, `validate_upload()` |
+| `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
+| `services/document_sync.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers, projection promotion |
+| `services/document_redaction.py` | PII redaction pipeline before AI extraction |
+| `services/integration_helpers.py` | `upsert_integration()`, `disconnect_integration()` |
+| `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `refresh_credentials()` |
+| `services/processing_hub.py` | `ProgressTracker`, `stage_to_human()`, `ConnectionManager`, `make_group_key()` |
+| `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail_from_storage()`, `generate_filetype_svg()` |
+| `services/research_supplement.py` | `get_or_research()`, `find_canonical()`, `research_supplement()` |
+| `services/research_medication.py` | Medication research pipeline |
+| `services/research_diagnosis.py` | Diagnosis research pipeline (DeepSeek + web search) |
+| `services/research_base.py` | Shared research pipeline base class |
+| `services/research_seed.py` | `InitialResearchService` singleton — autocomplete cache, LLM suggest, DB hydration |
+| `services/autocomplete_service.py` | Universal autocomplete — exact hash + semantic + trigram + LLM, JSON backups |
+| `services/chat_service.py` | `send_message_stream()`, prompt assembly, system cache |
+| `services/tool_loop.py` | `run_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
+| `services/llm_service.py` | LLM provider abstraction layer |
+| `services/llm_usage.py` | Per-task LLM usage telemetry |
+| `services/tracked_entity.py` | Shared helpers for supplement/medication/diagnosis. See Rule 27. |
+| `services/analysis_insights.py` | `INSIGHT_TYPES` SSOT. `generate_insights_with_tools()`, `_create_insight()` |
+| `services/analysis_reports.py` | `REPORT_TYPES` SSOT. `generate_report()` |
+| `services/analysis_common.py` | Shared analysis utilities |
+| `services/metric_normalizer.py` | `normalize_metrics_data()`, `METRIC_ROW_COLUMNS` |
+| `services/metric_rows.py` | Metric row processing and formatting |
+| `services/metric_lens.py` | Metric lens/aggregation views |
+| `services/metric_unit_normalizer.py` | Unit standardization and conversion |
+| `services/nuggets.py` | `build_nuggets()` — 13 dashboard nuggets from PSQL aggregates |
+| `services/scorecard.py` | Composite health scoring |
+| `services/metric_anomaly_service.py` | Anomaly detection on metric time series |
+| `services/context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
+| `services/boss_conversations.py` | Boss prompt-driven setup conversations (Gmail, Drive, Population Norms) |
+| `services/initial_research.py` | Seed research cache from JSON backups + DB hydration |
+| `services/system_documents.py` | Legal document seeding |
+| `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
+| `services/document_processor.py` | `process_text()`, `process_multimodal()` with other detection |
+| `services/document_schemas.py` | Document type definitions, extraction helpers |
+| `services/pdf_export.py` | PDF report generation |
+| `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
+| `services/logger.py` | Structured logger — all categories, toggleable flags |
+
+### Chat Tools
+| File | Purpose |
+|------|---------|
+| `chat_tools/__init__.py` | Tool registry. `_TOOL_ORDER` is the SSOT for tool names. `execute_tool()`, `build_gemini_tools()`, `build_openai_tools()`. |
+| `chat_tools/helpers.py` | `TABLE_MODELS`, `_model_to_dict()`, `_sanitize()`, `SORT_VALUES`, `apply_sort` |
+| `chat_tools/chat_documents.py` | `query_documents`, `create_document`, `refresh_document` |
+| `chat_tools/chat_integrations.py` | `integrations_gmail`, `integrations_drive`, `integrations_wearable` |
+| `chat_tools/chat_metrics.py` | `query_metrics`, `query_metric_types`, `create_metric` |
+| `chat_tools/chat_supplements.py` | `query_supplements`, `manage_supplement` |
+| `chat_tools/chat_medications.py` | `query_medications`, `manage_medication` |
+| `chat_tools/chat_diagnoses.py` | `query_diagnoses`, `manage_diagnosis` |
+| `chat_tools/chat_entity_research.py` | `query_entity_research` — unified research lookup across supplement/medication/diagnosis |
+| `chat_tools/chat_norms.py` | `query_metric_norms` — percentile distributions for age/sex |
+| `chat_tools/chat_anomalies.py` | `query_metric_anomalies` — metric anomaly detection |
+| `chat_tools/chat_system.py` | `admin_records` — describe/get/update/delete records by table |
+| `chat_tools/chat_visual.py` | `show_visual` (chart/table/note) |
+| `chat_tools/chat_memory.py` | `query_memories`, `manage_memory` |
+| `chat_tools/chat_ui.py` | `get_user_profile`, `show_app_view` |
+| `chat_tools/chat_history.py` | `query_chat_history`, `query_insights`, `query_reports` |
+| `chat_tools/chat_analysis.py` | `generate_insight`, `generate_report` |
+| `chat_tools/chat_boss.py` | `complete_boss_task` |
+| `chat_tools/chat_completeness.py` | `query_profile_gaps` |
+
+### Backend Routers
+| File | Purpose |
+|------|---------|
+| `routers/auth.py` | `/auth` — login, register, refresh, ws-ticket |
+| `routers/documents.py` | `/documents` — upload, list, thumbnail, delete |
+| `routers/health_data.py` | `/health` — metrics, supplements, medications, diagnoses, scorecard, norms |
+| `routers/analysis.py` | `/analysis` — insights, sources, norms setup-chat |
+| `routers/integrations.py` | `/integrations` — status, sync-stale, disconnect |
+| `routers/imports.py` | `/imports` — Samsung Health, Health Connect upload |
+| `routers/gmail.py` | `/integrations/gmail` — OAuth, search, status, setup-chat |
+| `routers/drive.py` | `/integrations/drive` — OAuth, search, status, setup-chat |
+| `routers/reports.py` | `/reports` — generate, list, delete |
+| `routers/chat.py` | `/chat` — send, stream, conversations, messages |
+| `routers/voice.py` | `/ws/voice` — WebSocket voice streaming |
+| `routers/ws.py` | `/ws/processing` — WebSocket progress notifications |
+| `routers/search.py` | `/search/autocomplete` — universal autocomplete endpoint |
+| `routers/legal.py` | `/legal` — terms, privacy |
+| `routers/stripe.py` | `/stripe` — payments |
+
+### Backend — Wearable Integrations
+| File | Purpose |
+|------|---------|
+| `services/wearable/oauth.py` | PKCE OAuth2 shared across providers |
+| `services/wearable/clients.py` | `FitbitClient`, `OuraClient`, `WithingsClient` |
+| `services/wearable/helpers.py` | Shared wearable utilities |
+| `services/wearable/sync_fitbit.py` | `start_integrations_fitbit_sync()` |
+| `services/wearable/sync_oura.py` | `start_integrations_oura_sync()` |
+| `services/wearable/sync_withings.py` | `start_integrations_withings_sync()` |
+
+### Backend — Export Parsers
+| File | Purpose |
+|------|---------|
+| `services/export_parser/base_parser.py` | `BaseExportParser` ABC — detect + parse + aggregate |
+| `services/export_parser/samsung_health.py` | `SamsungHealthParser` + `import_samsung_health_zip()` |
+| `services/export_parser/fitbit.py` | Fitbit export parser |
+| `services/export_parser/health_connect.py` | Health Connect export parser |
+
+### Backend — Gmail / Drive / Voice
+| File | Purpose |
+|------|---------|
+| `services/gmail/client_gmail.py` | `GmailClient` — search, get_message, get_attachment |
+| `services/gmail/parsers.py` | `email_to_markdown()`, `parse_email_date()` |
+| `services/gmail/sync_gmail.py` | `start_integrations_gmail_sync()`, ORM watcher |
+| `services/drive/client_drive.py` | `DriveClient` — list_health_files, download_file |
+| `services/drive/sync_drive.py` | `start_integrations_drive_sync()` |
+| `services/voice/orchestrator_service.py` | `VoicePipeline` — sentence split, meta/proximity parse, cache dispatch, gate chain |
+| `services/voice/tts_service.py` | `TTSService` + `AudioJob` — Orpheus HTTP client |
+| `services/voice/tts_normalizer.py` | Text normalisation for TTS |
+| `services/voice/brain_service.py` | Gemini prompt generation (interject, impulse, interrupt, meta, prelude, breath, interlude) |
+| `services/voice/transcription_service.py` | Silero VAD + Whisper STT dispatch |
+| `services/voice/whisper_service.py` | faster-whisper (distil-small.en + large-v3-turbo) |
+| `services/voice/vector_service.py` | Shared SentenceTransformer embed model + Annoy index |
+| `services/voice/spatial_audio_service.py` | `StreamingSpatialProcessor` — compressor, EQ, reverb, pan, limiter |
+| `services/voice/room_tone_service.py` | Ambiance loop player |
+| `services/voice/playback_gate.py` | `PlaybackGate` — per-file cooldown to prevent repetition |
+| `services/voice/text_utils.py` | Voice text processing utilities |
+
+### Frontend — Design Language
+| File | Purpose |
+|------|---------|
+| `design-language/theme.js` | `getCategory()`, `getCategoryColor()`, `getCategoryIcon()` — all icons, labels, colours |
+| `design-language/Tile.jsx` | `Tile`, `TileGrid`, `DeleteButton` — universal card chrome |
+| `design-language/BaseModal.jsx` | `BaseModal`, `CloseButton`, `GeneratingIndicator` — portal modal |
+| `design-language/AccordionSection.jsx` | Expandable section — mute/glow/auto-expand, localStorage persisted |
+| `design-language/DocThumbnail.jsx` | Thumbnail with skeleton loader + fallback icon |
+| `design-language/DocumentViewer.jsx` | Universal document detail modal — markdown, extracted tables, thumbnail |
+| `design-language/HealthGauge.jsx` | SVG arc gauge with color coding |
+| `design-language/ScratchPad.jsx` | AI visuals panel — chart, table, note |
+| `design-language/ScratchPadVisual.jsx` | Individual visual item renderer |
+| `design-language/TriggerTile.jsx` | One-click generate tile — insights + reports, progress bar |
+| `design-language/TypeSelector.jsx` | Chip-button type selector |
+| `design-language/Nav.jsx` | Left navigation — sections, links, glow indicators |
+| `design-language/Topbar.jsx` | Top bar — breadcrumbs, user menu |
+| `design-language/ConfirmDialog.jsx` | Confirmation dialog |
+| `design-language/InstallBanner.jsx` | PWA install prompt banner |
+| `design-language/OfflineBanner.jsx` | Offline detection banner |
+| `design-language/NormsIndicator.jsx` | Population norms percentile indicator |
+| `design-language/SettingsModal.jsx` | Settings — profile, storage, plans, audio, danger zone |
+| `design-language/LlmUsageModal.jsx` | LLM usage / token cost modal |
+| `design-language/ChartCard.jsx` | Normalized time-series chart — Recharts, multi-series, annotations |
+| `design-language/MarkdownRenderer.jsx` | Markdown→HTML — headings, lists, bold, pipe tables |
+| `design-language/TableRenderer.jsx` | Structured table — columns/rows |
+| `design-language/ChipSelector.jsx` | Chip/filter selector |
+| `design-language/ChartSection.jsx` | Chart with header + chip controls |
+| `design-language/BodyCompositionTile.jsx` | Body composition visualization |
+| `design-language/CompositionBar.jsx` | Stacked composition bar |
+| `design-language/DashboardLoading.jsx` | Dashboard skeleton loader |
+| `design-language/EmptyState.jsx` | Dashed border empty state card |
+| `design-language/ErrorState.jsx` | Red alert error state with retry |
+| `design-language/LoadingState.jsx` | Centred muted text spinner |
+| `design-language/ExtractedViews.jsx` | Structured extraction views |
+| `design-language/IntegrationTile.jsx` | Integration connection card |
+| `design-language/NightDetailModal.jsx` | Night/sleep detail modal |
+| `design-language/NormChartOverlay.jsx` | Population norm chart overlay |
+| `design-language/ToggleLegend.jsx` | Toggleable chart legend |
+| `design-language/ToggleSwitch.jsx` | Toggle switch component |
+| `design-language/Tooltip.jsx` | Tooltip component |
+| `design-language/TrackedItemPage.jsx` | Unified config-driven page — Stack, Medications, Diagnoses |
+| `design-language/TaskSignal.jsx` | Background task signal indicator |
+| `design-language/UploadProgressList.jsx` | Upload progress list |
+| `design-language/UploadResultTile.jsx` | Upload result card |
+| `design-language/UploadResultsTray.jsx` | Upload results tray |
+| `design-language/AutocompleteInput.jsx` | Debounced autocomplete with mini info cards |
+| `design-language/motion.js` | Shared animation primitives |
+
+### Frontend — Components
+| File | Purpose |
+|------|---------|
+| `components/Layout.jsx` | Top bar, nav, user dropdown, scratchpad, chat widget |
+| `components/ChatWidget.jsx` | Floating chat FAB/panel/fullscreen + voice controls, `onDrop()` |
+| `components/ChatMessages.jsx` | Message list — streaming, thinking blocks, tool results |
+| `components/ChatSidebar.jsx` | Conversation list + delete |
+| `components/ScorecardCard.jsx` | Composite health scoring gauge card |
+| `components/MetricTile.jsx` | Metric chart tile — value, trend, sparkline, expanded chart |
+| `components/DashboardTiles.jsx` | `NuggetTile`, `DataSourcesSummary`, `DocumentCard`, `LabPanelTile` |
+| `components/UploadResults.jsx` | `UploadResultTile` + `CategoryBadge` + extracted data tables |
+| `components/PageShell.jsx` | Shared embedded/page wrapper |
+| `components/DeviceTester.jsx` | Mic/speaker test bar |
+| `components/ErrorBoundary.jsx` | React error boundary |
+
+### Frontend — Hooks
+| File | Purpose |
+|------|---------|
+| `hooks/useFileUpload.js` | `uploadFile()`, `uploadFiles()` — FormData, toast progress, 409/413/timeout |
+| `hooks/useChat.js` | Conversations, messages, SSE streaming, transcripts |
+| `hooks/useVoiceStream.js` | WebSocket voice streaming, recording, TTS, mic levels |
+| `hooks/useDeviceSelector.js` | MediaDevice enumeration and selection |
+| `hooks/useLocalStorage.js` | Generic localStorage hook with JSON serialisation |
+| `hooks/useTriggerTile.js` | Insight/report trigger tile logic — load, generate, remove |
+| `hooks/useIsMobile.js` | Mobile breakpoint detection |
+| `hooks/useOnlineStatus.js` | Online/offline detection |
+| `hooks/useTileHoverExpansion.js` | Tile hover expansion behaviour |
+
+### Frontend — Pages
+| File | Purpose |
+|------|---------|
+| `pages/Dashboard.jsx` | Main dashboard — tiles, upload dropzone, accordions |
+| `pages/Login.jsx` | Login/register page |
+| `pages/Chat.jsx` | Full-page chat view |
+| `pages/Insights.jsx` | AI insights — generate, list, view |
+| `pages/Stack.jsx` | Supplement stack management |
+| `pages/Integrations.jsx` | Integration management — Gmail, Drive, wearables |
+| `pages/HealthCorrelation.jsx` | Metric correlation explorer |
+| `pages/Reports.jsx` | AI reports — generate, list, view |
+| `pages/Diagnoses.jsx` | Diagnosis tracking |
+| `pages/Medications.jsx` | Medication tracking |
+| `pages/About.jsx` | About / legal pages |
+
+### Frontend — Infrastructure
+| File | Purpose |
+|------|---------|
+| `services/api.js` | Axios instance — auth + 429 interceptors |
+| `services/authBus.js` | Auth event bus, `performLogout`, `fetchWsTicket` |
+| `services/logger.js` | Console wrapper (`[app]` prefix) |
+| `context/AuthContext.jsx` | Auth state provider |
+| `context/ProcessingContext.jsx` | Pub/sub broker — `notifySectionData()`, `sectionStates`, mutation tracking (`markMutationStarted`/`markMutationFinished`), `mutationKey()` |
+| `context/ConfirmContext.jsx` | Confirmation dialog provider |
+| `voice/audioEngine.js` | `VoiceAudioEngine` — MediaSource queue, sequential stream playback, FFT |
+| `voice/audioInteractionManager.js` | AudioContext unlock on user gesture |
+| `voice/safeStorage.js` | Try/catch localStorage wrapper |
+| `utils/metrics.js` | `METRIC_LABELS`, `METRIC_CATEGORIES`, `getDisplayValue()`, `smoothSMA()` |
+| `utils/unitConvert.js` | Unit conversion utilities |
+| `utils/clientIds.js` | OAuth client ID configuration |
+
+## Key Patterns
+
+### Document Ingestion
+
+Generic files (uploads, Gmail, Drive) → `ingest_document_bytes(db, user_id, content, filename, notes?, recorded_at?, full_name?)`. Returns `None` if duplicate; caller commits. `create_health_document()` is valid directly for synthetic documents and manual domain events. Do not hand-roll HealthDocument rows.
+
+### Progress / WebSocket
+
+`ProgressTracker(user_id, job_id, "insights", "Full Analysis")` from `services/processing_hub.py`. Call `.started()`, `.stage(msg, percent)`, `.completed(result)`, `.failed(msg)`. Mutation nudges are automatic — never call `hub.emit()` manually.
+
+### Thumbnail Pipeline
+
+Two async paths → same cache file `{upload_dir}/{user_id}/{doc_id}.thumb.jpg`. Upload path: fire-and-forget `asyncio.create_task(asyncio.to_thread(...ensure_thumbnail_from_bytes...))`. Universal path: `asyncio.to_thread(ensure_thumbnail_from_storage)`. `DocThumbnail` fetches via authenticated Axios — never raw `<img src>`.
+
+### Unified Upload — Two Dropzones
+
+Dashboard (primary) and Chat panel (secondary) share the same `useFileUpload` hook and `/documents/upload` endpoint. Chat drop injects file cards via `ChatMessage.attachments` JSONB and auto-sends an AI message. Supports drag-and-drop and paste (Ctrl+V).
+
+### Chat Tool Handler
+
+`async def _tool_name(args: dict, user_id: str, db: AsyncSession) -> dict | list:` — unused params use `_` prefix. Never remove them, they're called positionally.
+
+### Universal Autocomplete Cache
+
+Three-tier lookup: exact hash (MD5, <1ms) → semantic (cosine ≥0.95, ~5ms) → trigram (n-gram ≥0.80, ~2ms) → Gemini flash-lite on miss. Persisted in PostgreSQL + JSON backups. Survives DB wipes. `GET /api/search/autocomplete?q=&category=&limit=`.
+
+## Frontend Conventions
+
+### Unified Theme System (SSOT)
+
+`design-language/theme.js` is the SSOT for every icon, label, and colour. `getCategory(id)` returns `{ icon, label, color }`. `<Tile category="iron_studies">` sets `data-category` and `--tile-color`. CSS has ONE rule via `[data-category]` with `color-mix()`. Adding a category requires zero CSS changes.
+
+**Deleted — never reintroduce:** `RATING_COLORS`, `icons.js`, `PANEL_META`, `PANEL_LABELS`, `CATEGORY_EMOJI`, `getDocIcon()`, hardcoded hex colours, per-category CSS.
+
+### Tile Design System (SSOT)
+
+Every card uses `Tile` + `TileGrid`. All tiles MUST pass a `category` prop. Widths: `quarter` (default), `half`, `full`. `TileGrid` accepts `minTileWidth` (default 280px) and `gap`. Optional `onRemove` (DeleteButton, hover-only) and `onClick`. Before writing any card, ask "Can this be a Tile?"
+
+### Content-Driven UI — Mute, Glow, Auto-Expand
+
+Panels grey out until prerequisite data exists. No empty-state messages — the muted state IS the indicator.
+
+**Accordion states:** Muted (no data → 45% opacity, always collapsed), Active (expandable), Glow (transition → green pulse via `glowKey`). `isOpen = muted ? false : localStorage[accordion-{id}]`. `defaultExpanded = hasData`.
+
+### Unified CSS Variables
+
+All colours/spacing/borders use CSS custom properties from `:root`: `--text`, `--text-secondary`, `--text-muted`, `--border`, `--border-visible`, `--surface`, `--surface-raised`, `--accent`, `--danger`, `--warning`, `--success`, `--font-mono` plus semantic variants (`--danger-surface`, `--danger-border`, `--danger-text`, etc.). Tile tints use `--tile-color` — not `--cat-*` directly.
+
+### Unified Feedback States
+
+| Class | Purpose |
+|-------|---------|
+| `.loading` | Centred muted text spinner — data is fetching |
+| `.empty-state` | Dashed border card — no data exists yet |
+| `.alert .alert-error` | Red alert banner — fetch/operation failed |
+
+Loading states must be shown for every async fetch. Error states must show a message + Retry button. Never silently swallow errors with just `logger.error()`.
+
+### Page Pattern
+
+`<PageShell embedded={embedded} pageClass="my-page">` wraps page content. Modals go as siblings outside PageShell.
+
+## CRITICAL Conventions
+
+- **Roles**: DB stores `role="assistant"` (never `"model"`). Gemini API maps assistant→model, tool→user.
+- **System prompt**: Pass via `system_instruction` in `GenerateContentConfig`, NOT as a Content part.
+- **auto_migrate()**: Runs on startup. Only adds columns, never drops/alters.
+- **ORM event signatures**: SQLAlchemy passes args positionally. Unused params → `_` prefix. Never omit.
+- **Exception handling**: Narrowed tuples only — `(ValueError, RuntimeError, OSError)`, not bare `except Exception`.
+- **Imports**: Never `from backend.*` — Docker root is `backend/`. Use `from core.*`, `from models.*`, etc.
+
+## Naming Conventions
+
+- Backend: `snake_case` files, functions, variables, DB columns
+- Frontend: `camelCase` variables, `PascalCase` components
+- API routes: `kebab-case`
+- DB roles: `user`, `assistant`, `tool`
+- Integration functions: `integrations_{service}_{action}`
+- ORM event handlers: `_on_` prefix (`_on_doc_inserted`, `_on_commit`, `_on_flush`)
+
+## Key Reminders
+
+- Check wearable/drive sync function signatures before wiring — `start_integrations_drive_sync` and `start_integrations_fitbit_sync` differ in params.
+- WebSocket completion events fire AFTER `db.commit()`.
+- NamedTemporaryFile on Windows: `delete=False`, wrap `os.remove()` in try/except.
+- Accordion state: localStorage key `accordion-{id}`. **Muted sections are always collapsed regardless of localStorage.**

@@ -1,0 +1,64 @@
+# Environment & secrets
+.env
+backend/keys/
+
+# User data
+uploads/
+backend/uploads/
+backend/uploads_data/
+memories/
+
+# Testing data with real PDFs
+/testing_data/
+
+# Logs
+*.log
+log.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+backend/.venv/
+venv/
+ENV/
+env/
+.venv
+
+# Node
+frontend/node_modules/
+frontend/dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# IDEs
+.claude/
+.codex_tmp/
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Screenshots / temp files in root
+/*.png
+/*.jpg
+/*.jpeg
+/*.gif
+/*.webp
+/*.pdf
+/*.zip
+
+# Runtime data (autocomplete cache, voice audio/vectors)
+backend/data/
+
+# Docker volumes (if ever committed)
+postgres_data/
+redis_data/

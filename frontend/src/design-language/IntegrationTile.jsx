@@ -1,0 +1,290 @@
+import { useState } from 'react'
+import { Settings, Plus, RefreshCw, Archive, SearchCheck, MessageSquarePlus, CalendarDays } from 'lucide-react'
+import { Tile } from './Tile'
+import Tooltip from './Tooltip'
+import { getCategory, createCSSInjector } from './theme'
+
+const maskEmail = (email) => {
+  if (!email) return null
+  const [name, domain] = email.split('@')
+  if (!domain) return email
+  if (name.length <= 5) return name.slice(0, 1) + '•••@' + domain
+  return name.slice(0, 3) + '•••' + name.slice(-2) + '@' + domain
+}
+
+const CSS = `
+.integration-tile { cursor: pointer; transition: padding var(--transition); }
+.integration-tile:not(.expanded) { padding: 0.9rem 1rem; }
+.integration-tile.expanded { padding: 1rem 1.25rem; cursor: default; }
+.integration-tile.expanded:hover { transform: none; }
+
+.int-preview { display: flex; flex-direction: column; align-items: center; gap: 0.55rem; text-align: center; }
+.int-preview-icon { width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; }
+.int-preview-name { font-size: 0.92rem; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 0.35rem; }
+.int-preview-status { font-size: 0.72rem; color: var(--text-muted); }
+.int-preview-status.connected { color: var(--success); font-weight: 600; }
+.int-preview-stats { display: flex; gap: 0.85rem; font-size: 0.75rem; color: var(--text-secondary); }
+.int-preview-stats span { display: inline-flex; align-items: center; gap: 0.3rem; }
+
+.int-tile-top { display: flex; align-items: flex-start; gap: 1rem; }
+.int-tile-icon { width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: #fff; }
+.int-tile-center { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.int-tile-name { font-size: 0.95rem; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 0.4rem; }
+.int-tile-sub { font-size: 0.78rem; color: var(--text-muted); }
+.int-tile-emails { font-size: 0.82rem; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.int-tile-emails.disconnected { color: var(--text-muted); font-weight: 400; }
+.int-tile-stats { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin-top: 0.1rem; font-size: 0.75rem; color: var(--text-secondary); }
+.int-tile-stats span { display: inline-flex; align-items: center; gap: 0.25rem; }
+.int-tile-actions { display: flex; gap: 0.4rem; flex-shrink: 0; align-items: center; }
+.int-count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; font-size: 0.7rem; font-weight: 700; background: var(--accent); color: #fff; }
+.int-tile-expand { width: 100%; margin-top: 0.85rem; border-top: 1px solid var(--border); padding-top: 0.85rem; }
+.int-account-row { display: flex; align-items: center; gap: 0.65rem; padding: 0.35rem 0; }
+.int-account-row:not(:last-child) { border-bottom: 1px solid rgba(255,255,255,0.04); }
+.int-account-email { flex: 1; font-size: 0.82rem; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.int-account-date { font-size: 0.72rem; color: var(--text-muted); white-space: nowrap; }
+.int-query-row { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.5rem; flex-wrap: wrap; }
+.int-query-icon { color: var(--text-muted); flex-shrink: 0; }
+.int-query-chip { font-size: 0.7rem; padding: 0.2rem 0.5rem; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 3px; color: var(--text-secondary); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.int-query-more { font-size: 0.7rem; color: var(--text-muted); }
+.int-emails-list { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.int-email-row { display: flex; align-items: center; gap: 0.5rem; font-size: 0.78rem; padding: 0.25rem 0; }
+.int-email-row:not(:last-child) { border-bottom: 1px solid rgba(255,255,255,0.03); }
+.int-email-subject { flex: 1; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.int-email-sender { color: var(--text-muted); font-size: 0.72rem; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.int-email-date { color: var(--text-muted); font-size: 0.7rem; white-space: nowrap; }
+.int-email-badge { font-size: 0.65rem; padding: 0.1rem 0.35rem; border-radius: 3px; background: rgba(255,255,255,0.06); color: var(--text-muted); white-space: nowrap; }
+.int-email-badge.attachments { color: var(--accent); }
+.int-email-badge.processed { background: rgba(34,197,94,0.12); color: var(--success); }
+
+.modal-tabs { display: flex; gap: 0; margin-bottom: 1.25rem; border-bottom: 1px solid var(--border); }
+.modal-tab { padding: 0.5rem 1rem; font-size: 0.82rem; font-weight: 500; color: var(--text-muted); background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer; display: inline-flex; align-items: center; gap: 0.35rem; transition: color var(--transition), border-color var(--transition); }
+.modal-tab:hover { color: var(--text); }
+.modal-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.profile-form { display: flex; flex-direction: column; gap: 0.75rem; margin: 1.25rem 0; padding: 1rem; background: rgba(30,40,65,0.3); backdrop-filter: blur(8px); border-radius: var(--radius); }
+.form-row { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+.form-row input, .form-row select { flex: 1; min-width: 200px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem; color: var(--text); font-size: 0.9rem; }
+.form-row input:focus, .form-row select:focus { outline: none; border-color: var(--accent); }
+.profile-list { list-style: none; display: flex; flex-direction: column; gap: 0.5rem; margin-top: 1rem; }
+.profile-item { display: flex; justify-content: space-between; align-items: center; background: rgba(30,40,65,0.4); backdrop-filter: blur(6px); border-radius: var(--radius-sm); padding: 0.75rem 1rem; }
+.profile-item.deleting { opacity: .52; filter: saturate(.65); pointer-events: none; }
+.query-tag { font-size: 0.8rem; background: var(--bg); color: var(--accent); padding: 0.15rem 0.5rem; border-radius: var(--radius-sm); margin-left: 0.5rem; }
+.email-list { list-style: none; display: flex; flex-direction: column; gap: 0.5rem; margin-top: 1rem; }
+.email-item { background: rgba(30,40,65,0.4); backdrop-filter: blur(6px); border-radius: var(--radius-sm); padding: 0.75rem 1rem; }
+.email-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem; }
+.email-meta { display: flex; gap: 0.75rem; font-size: 0.8rem; color: var(--text-muted); }
+.badge.processed { background: rgba(34,197,94,0.15); color: var(--success); }
+`
+
+const inject = createCSSInjector(CSS)
+
+
+export default function IntegrationTile({
+  provider,
+  subtitle,
+  connected,
+  accounts = [],
+  stats,
+  profiles = [],
+  emails = [],
+  events = [],
+  loading,
+  syncing = {},
+  onConnect,
+  onDisconnect,
+  onSync,
+  onOpenSettings,
+  onRefine,
+  className = '',
+  ...tileProps
+}) {
+  inject()
+  const [expanded, setExpanded] = useState(false)
+  const meta = getCategory(provider)
+  const Icon = meta.icon
+  const hasAccounts = accounts.length > 0
+  const hasSettings = provider === 'gmail' || provider === 'drive' || provider === 'calendar'
+
+  const toggle = (e) => {
+    if (e.target.closest('button')) return
+    setExpanded((p) => !p)
+  }
+
+  const previewStats = stats ? [
+    { icon: stats.events != null ? CalendarDays : Archive, value: stats.emails ?? stats.files ?? stats.events ?? 0, label: stats.emails != null ? 'emails' : stats.files != null ? 'files' : 'events' },
+    ...(stats.queries > 0 ? [{ icon: SearchCheck, value: stats.queries, label: 'queries' }] : []),
+  ] : []
+
+  return (
+    <Tile
+      category={provider}
+      width={expanded ? 'half' : 'quarter'}
+      watermark
+      className={`integration-tile${expanded ? ' expanded' : ''} ${className}`.trim()}
+      onClick={toggle}
+      {...tileProps}
+    >
+      {!expanded ? (
+        <div className="int-preview">
+          <div className="int-preview-icon" style={{ background: meta.color }}>
+            <Icon size={22} />
+          </div>
+          <div className="int-preview-name">
+            {meta.label}
+            {hasAccounts && accounts.length > 1 && (
+              <span className="int-count-badge">{accounts.length}</span>
+            )}
+          </div>
+          <div className={`int-preview-status${connected ? ' connected' : ''}`}>
+            {connected ? (hasAccounts ? `${accounts.length} account${accounts.length > 1 ? 's' : ''}` : 'Connected') : 'Not connected'}
+          </div>
+          {previewStats.length > 0 && connected && (
+            <div className="int-preview-stats">
+              {previewStats.map((s, i) => {
+                const SIcon = s.icon
+                return <span key={i}><SIcon size={12} /> {s.value}</span>
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+      <div className="int-tile-top">
+        <div className="int-tile-icon" style={{ background: meta.color }}>
+          <Icon size={20} />
+        </div>
+        <div className="int-tile-center">
+          <div className="int-tile-name">
+            {meta.label}
+            {hasAccounts && accounts.length > 1 && (
+              <span className="int-count-badge">{accounts.length}</span>
+            )}
+          </div>
+          <div className="int-tile-sub">{subtitle}</div>
+          {connected && hasAccounts ? (
+            <div className="int-tile-emails">
+              {accounts.map((a) => a.account_email ? maskEmail(a.account_email) : a.id?.slice(0, 8)).join(', ')}
+            </div>
+          ) : connected && !hasAccounts ? (
+            <div className="int-tile-emails">Connected</div>
+          ) : (
+            <div className="int-tile-emails disconnected">Not connected</div>
+          )}
+          {stats && (
+            <div className="int-tile-stats">
+              {stats.emails != null && <span><Archive size={12} /> {stats.emails} emails</span>}
+              {stats.files != null && <span><Archive size={12} /> {stats.files} files</span>}
+              {stats.events != null && <span><CalendarDays size={12} /> {stats.events} events</span>}
+              {stats.queries > 0 && <span><SearchCheck size={12} /> {stats.queries} queries</span>}
+            </div>
+          )}
+        </div>
+        <div className="int-tile-actions" onClick={(e) => e.stopPropagation()}>
+          {connected && hasAccounts && (
+            <>
+              {hasSettings && onRefine && (
+                <Tooltip content="Refine with AI"><button className="btn-small btn-icon" onClick={onRefine}>
+                  <MessageSquarePlus size={14} />
+                </button>
+                </Tooltip>
+              )}
+              {hasSettings && (
+                <Tooltip content="Settings"><button className="btn-small btn-icon" onClick={onOpenSettings}>
+                  <Settings size={14} />
+                </button>
+                </Tooltip>
+              )}
+              <button className="btn-small btn-primary" onClick={onConnect} disabled={loading}>
+                <Plus size={14} /> Add
+              </button>
+            </>
+          )}
+          {connected && !hasAccounts && (
+            <>
+              <button className="btn-small btn-secondary" onClick={() => onSync()} disabled={syncing[provider]}>
+                <RefreshCw size={12} /> {syncing[provider] ? '…' : 'Sync'}
+              </button>
+              <button className="btn-small btn-ghost" onClick={() => onDisconnect()} disabled={loading}>Disconnect</button>
+            </>
+          )}
+          {!connected && (
+            <button className="btn-small btn-primary" onClick={onConnect} disabled={loading}>Connect</button>
+          )}
+        </div>
+      </div>
+      )}
+
+      {expanded && (
+        <div className="int-tile-expand" onClick={(e) => e.stopPropagation()}>
+          {hasAccounts && accounts.map((acct) => {
+            const key = `${provider}-${acct.id}`
+            return (
+              <div key={acct.id} className="int-account-row">
+                <span className="int-account-email">{acct.account_email || `Account ${acct.id?.slice(0, 8)}`}</span>
+                <span className="int-account-date">{acct.connected_at?.slice(0, 10)}</span>
+                <button className="btn-small btn-secondary" onClick={() => onSync(acct.id)} disabled={syncing[key]}>
+                  <RefreshCw size={12} /> {syncing[key] ? '…' : provider === 'drive' ? 'Scan' : 'Sync'}
+                </button>
+                <button className="btn-small btn-ghost" onClick={() => onDisconnect(acct.id)} disabled={loading}>Disconnect</button>
+              </div>
+            )
+          })}
+          {hasAccounts && profiles.length > 0 && (
+            <div className="int-query-row">
+              <SearchCheck size={13} className="int-query-icon" />
+              {profiles.slice(0, 3).map((p) => (
+                <Tooltip key={p.id} content={p.query}><span className="int-query-chip">
+                  {p.display_name}: {p.query}
+                </span>
+                </Tooltip>
+              ))}
+              {profiles.length > 3 && (
+                <span className="int-query-more">+{profiles.length - 3} more</span>
+              )}
+            </div>
+          )}
+          {emails.length > 0 && (
+            <div className="int-emails-list">
+              {emails.slice(0, 5).map((e) => (
+                <div key={e.id} className="int-email-row">
+                  <span className="int-email-subject">{e.subject || '(no subject)'}</span>
+                  <span className="int-email-sender">{e.from_address}</span>
+                  <span className="int-email-date">{e.date?.slice(0, 10)}</span>
+                  {e.attachment_count > 0 && <span className="int-email-badge attachments">{e.attachment_count} att.</span>}
+                  {e.ai_processed_at && <span className="int-email-badge processed">done</span>}
+                </div>
+              ))}
+              {emails.length > 5 && (
+                <div className="int-email-row">
+                  <span className="int-email-subject" style={{ color: 'var(--text-muted)' }}>+{emails.length - 5} more — view all in settings</span>
+                </div>
+              )}
+            </div>
+          )}
+          {events.length > 0 && (
+            <div className="int-emails-list">
+              {events.slice(0, 5).map((event) => (
+                <div key={event.id} className="int-email-row">
+                  <span className="int-email-subject">{event.title || '(busy)'}</span>
+                  <span className="int-email-sender">{event.location || event.calendar_summary || event.organizer_email}</span>
+                  <span className="int-email-date">{event.start_at?.slice(0, 10)}</span>
+                  {event.is_health_related && <span className="int-email-badge processed">health</span>}
+                </div>
+              ))}
+              {events.length > 5 && (
+                <div className="int-email-row">
+                  <span className="int-email-subject" style={{ color: 'var(--text-muted)' }}>+{events.length - 5} more - view all in settings</span>
+                </div>
+              )}
+            </div>
+          )}
+          {!hasAccounts && connected && (
+            <div className="int-account-row">
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                Sync to pull your latest health data.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </Tile>
+  )
+}
