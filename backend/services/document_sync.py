@@ -1,5 +1,4 @@
 import asyncio
-import json
 import re as _re
 import uuid as _uuid
 from datetime import datetime, timezone
@@ -22,7 +21,6 @@ from core.document_filesystem import (
     document_space_for_directory,
     normalize_document_directory,
 )
-from services.llm_service import LLMTask, llm_generate, get_system_cache
 from db.database import async_session_maker
 from models.health_record import HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList
 from models.document import HealthDocument
@@ -183,98 +181,6 @@ async def find_active_duplicate(
             return row
     return None
 
-def _gather_raw_items(extracted_data: dict) -> list[dict]:
-    items: list[dict] = []
-    inner = extracted_data.get("extracted") or {}
-
-    for m in inner.get("medications") or []:
-        items.append({
-            "source": "medication_extraction",
-            "raw_text": m.get("name", "").strip(),
-            "brand": m.get("brand"),
-            "dosage": m.get("dosage"),
-            "frequency": m.get("frequency"),
-        })
-
-    for order in inner.get("orders") or []:
-        for item in order.get("items") or []:
-            name = item.get("name", "").strip()
-            if name:
-                items.append({
-                    "source": "order_item",
-                    "raw_text": name,
-                    "order_quantity": item.get("quantity"),
-                })
-
-    return items
-
-def _gather_structured_supplements(extracted_data: dict) -> list[dict]:
-    inner = extracted_data.get("extracted") or {}
-    items: list[dict] = []
-    for s in inner.get("supplements") or []:
-        name = (s.get("name") or "").strip()
-        if not name:
-            continue
-        items.append({
-            "clean_name": name,
-            "raw_text": name,
-            "brand": s.get("brand"),
-            "dosage": s.get("dosage"),
-            "dose_mg": s.get("dose_mg"),
-            "form": s.get("form"),
-            "quantity": s.get("quantity"),
-            "order_quantity": s.get("order_quantity") or s.get("quantity_ordered"),
-            "frequency": s.get("frequency"),
-            "purchase_date": s.get("purchase_date"),
-            "started_at": s.get("started_at"),
-            "stopped_at": s.get("stopped_at"),
-            "source": "supplement_extraction",
-        })
-    return items
-
-async def _ai_classify_json(system: str, user_content: str) -> list[dict]:
-    cached = await get_system_cache("LLM_EXTRACTION", system, task=LLMTask.DOC_SYNC_EXTRACT.value)
-    try:
-        raw = await llm_generate(
-            spec="LLM_EXTRACTION",
-            system=system,
-            cached_content=cached,
-            prompt=user_content,
-            json_mode=True,
-            task=LLMTask.DOC_SYNC_EXTRACT.value,
-        )
-        text = raw.strip() if raw else "[]"
-        parsed = json.loads(text)
-        if isinstance(parsed, list):
-            return parsed
-        if isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
-            return parsed["items"]
-        return []
-    except (ValueError, RuntimeError, OSError):
-        return []
-
-async def _ai_classify_supplements(items: list[dict]) -> list[dict]:
-    if not items:
-        return []
-
-    system = """You are a supplement/medication classifier. Given raw items extracted from a health document, return clean supplement structs.
-
-Rules:
-- Skip non-health items (shipping, bags, snacks, toiletries, books, gift cards, discounts).
-- For each valid item: clean_name, brand, dose_mg (numeric only, null if unknown), form (capsule/tablet/powder/liquid, null if unknown), quantity (null if unknown), frequency (null if unknown), purchase_date (YYYY-MM-DD or null), started_at (YYYY-MM-DD or null), stopped_at (YYYY-MM-DD or null).
-- quantity means the total usable supply count across purchased containers: capsules, tablets, softgels, servings, sachets, mL doses, etc. It is NEVER the raw order line count, number of bottles purchased, or cart quantity. If the raw item shows 2 bottles of 60 capsules, return quantity 120. If it only says order_quantity: 1 or 2 and does not show package count, return quantity null.
-- purchase_date is the order/receipt/dispense date when shown.
-- started_at is the likely date the user began this supply. Infer it from explicit start/opened text, delivery/shipping estimates, shipping status, or ordinary delivery time from purchase_date when needed. Prefer a reasonable human estimate over null.
-- stopped_at is only for explicit stop/discontinue/pause/end instructions. Never compute stopped_at from quantity, frequency, or run-out.
-- Normalise the name: clean_name is the supplement/medication identity, not a product title. Put manufacturer/label names in brand, not clean_name. Remove dose strengths, serving counts, dosage units, delivery form words, and marketing/benefit phrases from clean_name when they are not the active ingredient identity.
-- If raw dosage/dose text is present, use it as source evidence only. Convert to dose_mg where possible; keep mixed or non-mg label dose text in original_dose. Never include dose text in clean_name.
-- Return ONLY a JSON array. No markdown.
-
-Return format:
-[{"clean_name": "string", "brand": "string|null", "dose_mg": number|null, "original_dose": "string|null", "form": "string|null", "quantity": number|null, "frequency": "string|null", "purchase_date": "YYYY-MM-DD|null", "started_at": "YYYY-MM-DD|null", "stopped_at": "YYYY-MM-DD|null", "is_medication": true|false}]"""
-    user_content = "Raw items:\n" + json.dumps(items, indent=2, default=str)
-    return await _ai_classify_json(system, user_content)
-
 async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
     name = (item.get("clean_name") or "").strip()
     if not name:
@@ -298,23 +204,6 @@ async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
     if not enriched.get("frequency"):
         enriched["frequency"] = suggestion.get("suggested_frequency") or "daily"
     return enriched
-
-def _gather_raw_lab_metrics(extracted_data: dict) -> list[dict]:
-    items: list[dict] = []
-    inner = extracted_data.get("extracted") or {}
-    for m in inner.get("metrics") or []:
-        name = (m.get("name") or "").strip()
-        if not name:
-            continue
-        items.append({
-            "raw_name": name,
-            "raw_value": m.get("value"),
-            "unit": m.get("unit"),
-            "reference_range": m.get("reference_range"),
-            "flag": m.get("flag"),
-            "date": m.get("date"),
-        })
-    return items
 
 async def _existing_lab_context(user_id: str, db: AsyncSession) -> dict[str, Any]:
     result = await db.execute(
@@ -340,43 +229,6 @@ async def _existing_lab_context(user_id: str, db: AsyncSession) -> dict[str, Any
         "canonical": {k: sorted(v) for k, v in canonical.items()},
         "panels": sorted(panels),
     }
-
-async def _ai_classify_lab_metrics(items: list[dict], existing: dict[str, Any] | None = None) -> list[dict]:
-    if not items:
-        return []
-
-    existing = existing or {"canonical": {}, "panels": []}
-
-    existing_block = ""
-    if existing["canonical"]:
-        rows = []
-        for canonical_name, aliases in sorted(existing["canonical"].items()):
-            alias_str = f" (aliases: {', '.join(aliases)})" if aliases else ""
-            rows.append(f"  - {canonical_name}{alias_str}")
-        existing_block += "\nUser's existing canonical metric_types — REUSE these when the new entry refers to the same biomarker:\n" + "\n".join(rows) + "\n"
-    if existing["panels"]:
-        existing_block += "\nUser's existing panels — REUSE when fitting:\n  " + ", ".join(existing["panels"]) + "\n"
-
-    system = """You are a clinical lab metric classifier. For each raw biomarker entry, return a clean struct with:
-  - `metric_type`: snake_case canonical name (e.g. "hemoglobin", "ldl_cholesterol")
-  - `aliases`: ALL other names the same biomarker is commonly known by — full names, abbreviations, alternative spellings. Examples:
-      * Hemoglobin → aliases: ["hgb", "hb", "haemoglobin"]
-      * Glycated Hemoglobin → metric_type: "hba1c", aliases: ["a1c", "hemoglobin a1c", "glycohemoglobin", "glycated hemoglobin"]
-      * LDL Cholesterol → aliases: ["ldl", "ldl-c"]
-    Always include the raw name from the document AND every other reasonable name a clinician would use. Lowercase. This is how we deduplicate across uploads — be generous with aliases.
-  - `panel`: short snake_case grouping slug — e.g. "cbc" (complete blood count), "lipid_panel" (cholesterol/triglycerides), "liver_function" (ALT, AST, ALP, GGT, bilirubin, albumin), "kidney_function" (creatinine, egfr, urea), "electrolytes" (sodium, potassium, chloride, calcium, magnesium), "thyroid" (tsh, t3, t4), "diabetes" (glucose, hba1c), "iron_studies" (iron, ferritin, transferrin), "vitamins" (vitamin_d, vitamin_b12, folate), "inflammation" (crp, esr), "coagulation" (inr, pt, aptt), "cardiac" (troponin), "other".
-  - `value`: numeric float when possible. If qualitative ("<5", "positive"), set value=null and put the raw in `original_value`.
-  - `unit`: as written.
-  - `reference_range`, `flag`, `date`: pass through.
-
-Skip non-biomarker entries (notes, headings, comments).
-
-Return ONLY a JSON array. No markdown.
-
-Return format:
-[{"metric_type": "snake_case", "aliases": ["..."], "panel": "snake_case", "value": number|null, "original_value": "string|null", "unit": "string|null", "reference_range": "string|null", "flag": "normal|high|low|critical|null", "date": "YYYY-MM-DD|null"}]"""
-    user_content = f"{existing_block}\nRaw items:\n" + json.dumps(items, indent=2, default=str)
-    return await _ai_classify_json(system, user_content)
 
 async def _has_existing_lab_metric(
     user_id: str,
@@ -456,16 +308,13 @@ def _compute_flag(value: float, reference_range: str | None) -> str | None:
         return None
 
 async def _promote_lab_metrics(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[HealthMetric]:
-    raw_items = _gather_raw_lab_metrics(extracted)
-    if not raw_items:
+    inner = extracted.get("extracted") or extracted
+    classified = inner.get("metrics") or []
+    if not classified:
         return []
 
     user_id = str(doc.user_id)
     context = await _existing_lab_context(user_id, db)
-
-    classified = await _ai_classify_lab_metrics(raw_items, existing=context)
-    if not classified:
-        return []
     if not await _document_exists(db, doc):
         return []
 
@@ -668,12 +517,10 @@ async def is_duplicate_file(db: AsyncSession, user_id: str | UUID, file_sha256: 
     return result.scalar_one_or_none() is not None
 
 async def _promote_supplements(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[SupplementStack]:
-    structured = _gather_structured_supplements(extracted)
-    raw_items = _gather_raw_items(extracted)
-    if not raw_items:
-        summary = extracted.get("raw_summary", "")
-        if summary and not structured:
-            raw_items.append({"source": "summary", "raw_text": summary})
+    inner = extracted.get("extracted") or extracted
+    supplements = inner.get("supplements") or []
+    if not supplements:
+        return []
 
     user_id = str(doc.user_id)
     effective_date = _resolve_date(extracted, doc.recorded_at)
@@ -727,15 +574,22 @@ async def _promote_supplements(doc: HealthDocument, extracted: dict, db: AsyncSe
         await db.refresh(supp)
         created.append(supp)
 
-    classified_structured = await _ai_classify_supplements(structured) if structured else []
-    for item in (classified_structured or structured):
-        await _upsert_item(item)
-
-    classified = await _ai_classify_supplements(raw_items)
-    if not await _document_exists(db, doc):
-        return created
-    for item in classified:
-        await _upsert_item(item)
+    for s in supplements:
+        if not await _document_exists(db, doc):
+            return created
+        await _upsert_item({
+            "clean_name": (s.get("name") or "").strip(),
+            "brand": s.get("brand"),
+            "dose_mg": s.get("dose_mg"),
+            "original_dose": s.get("dosage"),
+            "form": s.get("form"),
+            "quantity": s.get("quantity"),
+            "frequency": s.get("frequency"),
+            "purchase_date": s.get("purchase_date"),
+            "started_at": s.get("started_at"),
+            "stopped_at": s.get("stopped_at"),
+            "source": "supplement_extraction",
+        })
 
     return created
 

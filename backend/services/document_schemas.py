@@ -174,8 +174,12 @@ class DocumentExtraction(_Soft):
 
 EXTRACTED_ITEM_SCHEMAS: dict[str, Any] = {
     "metrics": {
-        "name": "string",
+        "name": "string (raw name exactly as printed on the document)",
+        "metric_type": "string (canonical snake_case name, e.g. 'hemoglobin', 'ldl_cholesterol', 'hba1c')",
+        "aliases": ["string (lowercase; ALL names/abbreviations/spellings for this biomarker; MUST include the raw name — used to dedupe the same metric across uploads)"],
+        "panel": "string or null (snake_case grouping slug, e.g. 'cbc', 'lipid_panel', 'liver_function', 'thyroid', 'iron_studies')",
         "value": "number or string",
+        "original_value": "string or null (raw value when qualitative, e.g. '<5', 'positive')",
         "unit": "string",
         "reference_range": "string or null",
         "flag": "normal|high|low|critical|null",
@@ -265,7 +269,16 @@ def extraction_review_fields(key: str) -> tuple[str, ...]:
 CATEGORY_GUIDANCE: dict[str, str] = {
     "lab_results": (
         "Blood work and biomarker panels. Fill `metrics` with each value, including "
-        "`reference_range` and `flag` where the document shows them. Only fill "
+        "`reference_range` and `flag` where the document shows them. For every metric also "
+        "produce canonicalisation fields so the same biomarker deduplicates across uploads: "
+        "`metric_type` is the canonical snake_case name (e.g. 'hemoglobin', 'ldl_cholesterol', "
+        "'hba1c'); `aliases` is the lowercase list of ALL names a lab might use — full names, "
+        "abbreviations, alternative spellings — and MUST include the raw name from the document "
+        "(be generous, this is how we match across labs, e.g. Hemoglobin -> ['hemoglobin','hgb','hb','haemoglobin']); "
+        "`panel` is a short snake_case grouping slug (cbc, lipid_panel, liver_function, "
+        "kidney_function, electrolytes, thyroid, diabetes, iron_studies, vitamins, inflammation, "
+        "coagulation, cardiac, other). For qualitative results ('<5', 'positive') set value=null "
+        "and put the raw in `original_value`. Only fill "
         "`diagnoses` when a diagnosis is EXPLICITLY stated by a clinician (e.g. "
         "'Impression: Diabetes', 'Assessment: CKD stage 2'). Never infer a diagnosis "
         "from abnormal lab values alone — abnormal values belong in `metrics.flag`, "
@@ -274,7 +287,8 @@ CATEGORY_GUIDANCE: dict[str, str] = {
     "medication": (
         "Prescription medications. Fill `medications` with the same supply facts where "
         "available: name, brand, dosage, dose_mg, form, quantity, frequency, purchase_date, "
-        "started_at, and stopped_at. purchase_date is the order/dispense date. Infer "
+        "started_at, and stopped_at. `name` is the clean medication identity, not the product "
+        "or brand title — put manufacturer/brand names in `brand`. purchase_date is the order/dispense date. Infer "
         "started_at like a human would from pickup/delivery/start instructions or normal "
         "timing when no explicit start date is shown. stopped_at is only for explicit "
         "stop/discontinue/pause/end instructions, never computed run-out. quantity means "
@@ -286,7 +300,12 @@ CATEGORY_GUIDANCE: dict[str, str] = {
     "supplement": (
         "Supplement receipts, orders, or self-reported stack entries. Fill "
         "`supplements` with only label/document facts: name, brand, dose_mg, form, "
-        "quantity, frequency, purchase_date, started_at, and stopped_at. quantity means "
+        "quantity, frequency, purchase_date, started_at, and stopped_at. `name` is the "
+        "clean supplement/ingredient identity, NOT the product title — put manufacturer/label "
+        "names in `brand`, and strip dose strengths, serving counts, units, delivery-form "
+        "words, and marketing phrases from `name` when they are not the active ingredient. "
+        "If an item is actually a prescription or OTC medication, put it in `medications` "
+        "instead. quantity means "
         "the total usable supply count across purchased containers (capsules, tablets, "
         "servings, etc.), never the raw number of bottles/items bought in an order line. "
         "Product titles often contain this as text like '500 mg, 120 Veg Capsules' "

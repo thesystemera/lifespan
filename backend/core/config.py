@@ -27,9 +27,9 @@ class Settings(BaseSettings):
     # -- LLM Domains: each owns its spec, temperature, and max_tokens.
     # Change provider/model/tuning per domain via .env — zero scaffolding changes.
     LLM_EXTRACTION:              str   = "gemini:gemini-2.5-flash-lite"
-    LLM_EXTRACTION_TEMPERATURE:  float = 0.1
+    LLM_EXTRACTION_TEMPERATURE:  float = 0.0
     LLM_EXTRACTION_MAX_TOKENS:   int   = 32768
-    LLM_EXTRACTION_THINKING_BUDGET: int = 4096
+    LLM_EXTRACTION_THINKING_BUDGET: int = -1
 
     LLM_RESEARCH:              str   = "deepseek:deepseek-v4-pro,gemini:gemini-3.5-flash"
     LLM_RESEARCH_TEMPERATURE:  float = 0.2
@@ -100,7 +100,7 @@ class Settings(BaseSettings):
         "LLM_CHAT_HIGH",
     ]
 
-    GEMINI_THINKING_BUDGET: int = 2048
+    GEMINI_THINKING_BUDGET: int = -1
 
     # Script / creative constants (not tied to a domain)
     LLM_TEMPERATURE_CREATIVE: float = 0.9
@@ -175,7 +175,7 @@ class Settings(BaseSettings):
     EXTRACTION_TOOL_LOOP_MAX_CALLS: int = 8
     EXTRACTION_TOOL_LOOP_MAX_CROPS: int = 8
     EXTRACTION_TOOL_LOOP_MAX_TOKENS: int = 32768
-    EXTRACTION_TOOL_LOOP_THINKING_BUDGET: int = 4096
+    EXTRACTION_TOOL_LOOP_THINKING_BUDGET: int = -1
     EXTRACTION_TOOL_LOOP_MAX_SCALE: float = 6.0
     EXTRACTION_TOOL_LOOP_DEFAULT_SCALE: float = 3.0
     EXTRACTION_TOOL_LOOP_JPEG_QUALITY: int = 88
