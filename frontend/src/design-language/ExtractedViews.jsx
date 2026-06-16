@@ -1,17 +1,3 @@
-export function CategoryBadge({ category, subcategory, confidence }) {
-  return (
-    <div className="category-badge">
-      <span className="badge cat">{category || 'other'}</span>
-      {subcategory && <span className="sub">{subcategory}</span>}
-      {confidence != null && (
-        <span className={`conf ${confidence < 0.4 ? 'low' : confidence > 0.8 ? 'high' : ''}`}>
-          {Math.round(confidence * 100)}%
-        </span>
-      )}
-    </div>
-  )
-}
-
 export function ExtractedTable({ title, icon, items, columns }) {
   if (!items || items.length === 0) return null
   return (

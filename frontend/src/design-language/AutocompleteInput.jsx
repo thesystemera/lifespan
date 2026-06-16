@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import api from '../services/api'
 import { logger } from '../services/logger'
 import { createCSSInjector, getCategoryColor } from './theme'
+import SignalBadge from './SignalBadge'
 
 const CSS = `
 .autocomplete-wrap{position:relative;flex:1;min-width:140px}
@@ -16,8 +17,7 @@ const CSS = `
 .autocomplete-item.has-rating.active,.autocomplete-item.has-rating:hover{background:color-mix(in srgb,var(--item-rating) 14%,var(--surface-raised))}
 .autocomplete-item-header{display:flex;align-items:center;gap:.5rem;min-width:0}
 .autocomplete-name{font-size:.88rem;font-weight:600;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.autocomplete-rating{font-size:.6rem;padding:.1rem .35rem;text-transform:uppercase;letter-spacing:.03em;flex-shrink:0}
-.autocomplete-unresearched{font-size:.6rem;padding:.1rem .35rem;background:var(--surface-raised);color:var(--text-muted);text-transform:uppercase;flex-shrink:0}
+.autocomplete-item-header .signal-badge{flex-shrink:0}
 .autocomplete-aliases{font-size:.7rem;color:var(--text-muted);margin-top:.15rem;font-style:italic;line-height:1.35}
 .autocomplete-summary{font-size:.75rem;color:var(--text-secondary);margin-top:.2rem;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .autocomplete-meta{padding:.35rem .75rem;font-size:.65rem;color:var(--text-muted);border-top:1px solid var(--border);text-align:right}
@@ -110,8 +110,8 @@ export default function AutocompleteInput({
 
     if (prevResults.length > 0 && qLower.startsWith(prevQ) && qLower !== prevQ) {
       const filtered = prevResults.filter((s) =>
-        s.name.toLowerCase().includes(qLower) ||
-        s.canonical.toLowerCase().includes(qLower) ||
+        (s.name || '').toLowerCase().includes(qLower) ||
+        (s.canonical || '').toLowerCase().includes(qLower) ||
         (s.aliases || []).some((a) => a.toLowerCase().includes(qLower))
       )
       if (filtered.length > 0) {
@@ -229,15 +229,12 @@ export default function AutocompleteInput({
             <div className="autocomplete-item-header">
               <span className="autocomplete-name">{s.name}</span>
               {s.scientific_rating && (
-                <span
-                  className="badge autocomplete-rating"
-                  style={{ background: ratingColor || 'var(--text-muted)', color: '#000' }}
-                >
+                <SignalBadge tone="meta" variant="rating" color={ratingColor} size="sm">
                   {s.scientific_rating}
-                </span>
+                </SignalBadge>
               )}
               {!s.in_research_db && (
-                <span className="badge autocomplete-unresearched">new</span>
+                <SignalBadge tone="muted" variant="status" size="sm">new</SignalBadge>
               )}
             </div>
             {s.aliases?.length > 0 && (

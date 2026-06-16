@@ -9,6 +9,18 @@ function normaliseMessageText(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
 }
 
+function mergeIntelligence(base, incoming) {
+  const out = { ...(base || {}) }
+  for (const key in (incoming || {})) {
+    const v = incoming[key]
+    const empty = v === null || v === undefined
+      || (typeof v === 'string' && v.trim() === '')
+      || (Array.isArray(v) && v.length === 0)
+    if (!empty) out[key] = v
+  }
+  return out
+}
+
 export function useChat({ autoOpenFirst } = {}) {
   const [conversations, setConversations] = useState([])
   const [activeConversationId, setActiveConversationId] = useState(null)
@@ -171,7 +183,7 @@ export function useChat({ autoOpenFirst } = {}) {
     streamAbortRef.current = controller
     setLoading(true)
     setStreaming(null)
-    const requestConversationId = conversationId ?? activeConversationId
+    let requestConversationId = conversationId ?? activeConversationId
 
     if (!skipUserMsg) {
       const userMsg = { id: 'user-' + Date.now(), role: 'user', content: displayContent ?? userContent, input_method: 'text', attachments }
@@ -242,6 +254,23 @@ export function useChat({ autoOpenFirst } = {}) {
       const streamTurnId = pendingVoiceTurnId || `stream-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       let streamEvents = pendingVoiceTurnId ? [...pendingVoiceEventsRef.current] : []
       let streamEventId = 0
+
+      const ensureConversationShell = (conversationId) => {
+        if (!conversationId) return
+        const updatedAt = new Date().toISOString()
+        setConversations((prev) => {
+          if (prev.some((conv) => conv.id === conversationId)) return prev
+          return [{
+            id: conversationId,
+            title: 'New conversation',
+            summary: null,
+            mood: null,
+            tone: null,
+            is_active: true,
+            updated_at: updatedAt,
+          }, ...prev]
+        })
+      }
 
       const streamTurn = (overrides = {}) => ({
         id: streamTurnId,
@@ -334,7 +363,11 @@ export function useChat({ autoOpenFirst } = {}) {
           try {
             const event = JSON.parse(line.slice(6))
 
-            if (event.type === 'context_intelligence_start') {
+            if (event.type === 'conversation') {
+              requestConversationId = event.conversation_id || requestConversationId
+              ensureConversationShell(requestConversationId)
+              if (!activeConversationId && requestConversationId) setActiveConversationId(requestConversationId)
+            } else if (event.type === 'context_intelligence_start') {
               contextIntelligenceStatus = 'checking'
               syncStreamTurn()
             } else if (event.type === 'context_intelligence_skipped') {
@@ -342,8 +375,12 @@ export function useChat({ autoOpenFirst } = {}) {
               contextIntelligenceSkippedReason = event.reason
               syncStreamTurn()
             } else if (event.type === 'context_intelligence') {
-              contextIntelligence = event.context_intelligence
+              contextIntelligence = mergeIntelligence(contextIntelligence, event.context_intelligence)
               contextIntelligenceStatus = contextIntelligence?.cache_hit ? 'cache' : 'llm'
+              updateConversationFromIntelligence(requestConversationId, contextIntelligence)
+              syncStreamTurn()
+            } else if (event.type === 'context_enrich') {
+              contextIntelligence = mergeIntelligence(contextIntelligence, event.context_enrich)
               updateConversationFromIntelligence(requestConversationId, contextIntelligence)
               syncStreamTurn()
             } else if (event.type === 'context_thinking') {
@@ -379,7 +416,7 @@ export function useChat({ autoOpenFirst } = {}) {
       }
 
       if (doneData) {
-        const intelligence = doneData.context_intelligence || contextIntelligence
+        const intelligence = mergeIntelligence(contextIntelligence, doneData.context_intelligence)
         const doneConversationId = doneData.conversation_id || requestConversationId
         updateConversationFromIntelligence(doneConversationId, intelligence)
         if (!activeConversationId && doneConversationId) {

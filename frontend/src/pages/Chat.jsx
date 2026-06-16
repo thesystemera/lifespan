@@ -13,27 +13,17 @@ import ChatMessages from '../components/ChatMessages'
 
 export default function Chat() {
   const chat = useChat()
-  const { setMessages } = chat
   const [selectedDoc, setSelectedDoc] = useState(null)
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null
+  const handleTranscriptDraft = useCallback((text) => chat.showDraftTranscript(text), [chat])
+  const handleTranscript = useCallback((text) => chat.finalizeTranscript(text), [chat])
   const handleChatMessage = useCallback((content, msgId, merge) => {
-    if (merge) {
-      setMessages((prev) => {
-        const idx = prev.findIndex((m) => m.id === msgId)
-        if (idx >= 0) {
-          const copy = [...prev]
-          copy[idx] = { ...copy[idx], content }
-          return copy
-        }
-        return [...prev, { id: msgId, role: 'assistant', content, input_method: 'voice' }]
-      })
-    } else {
-      setMessages((prev) => [...prev, { id: msgId || 'voice-' + Date.now(), role: 'assistant', content, input_method: 'voice' }])
-    }
-  }, [setMessages])
+    chat.addVoiceMessage(content, msgId, merge)
+  }, [chat])
   const voice = useVoiceStream({
     token,
-    onTranscript: (text) => chat.doSend(text),
+    onTranscript: handleTranscript,
+    onTranscriptDraft: handleTranscriptDraft,
     onChatMessage: handleChatMessage,
   })
   const { startRecording, stopRecording } = voice

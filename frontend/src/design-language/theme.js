@@ -51,6 +51,24 @@ export const CHART_TOOLTIP_STYLE = {
   fontSize: '.75rem',
 }
 
+export const SLEEP_COLORS = { deep: '#1e40af', light: '#60a5fa', rem: '#06b6d4', awake: '#f59e0b' }
+
+export const HR_COLORS = { resting: '#a855f7', avg: '#38bdf8', max: '#ef4444', min: '#22c55e' }
+
+export const VITALITY_COLORS = { activity: '#f59e0b', sleep: '#3b82f6', shr: '#06b6d4', shrv: '#a855f7' }
+
+export const CORRELATION_SERIES_COLORS = [
+  '#5eead4', '#f472b6', '#fbbf24', '#60a5fa', '#a78bfa',
+  '#fb923c', '#34d399', '#f87171', '#38bdf8', '#c084fc',
+]
+
+export const VALENCE_COLORS = {
+  positive: '#34d399',
+  negative: '#f472b6',
+  mixed: '#fbbf24',
+  neutral: '#60a5fa',
+}
+
 export const SMOOTH_OPTIONS = [
   { label: 'Daily', value: 1 },
   { label: '7-day', value: 7 },
@@ -189,6 +207,11 @@ const SUBS = {
   gmail_searches:  { icon: SearchCheck, label: 'Searches',        master: 'integrations', color: '#ef4444' },
   archived_emails: { icon: Archive,     label: 'Archived Emails',  master: 'integrations', color: '#f59e0b' },
 
+  iherb:            { icon: ShoppingCart, label: 'iHerb',             master: 'integrations', color: '#5aa700' },
+  vitacost:         { icon: ShoppingCart, label: 'Vitacost',          master: 'integrations', color: '#e4002b' },
+  myprotein:        { icon: ShoppingCart, label: 'Myprotein',         master: 'integrations', color: '#1d1d1b' },
+  chemistwarehouse: { icon: ShoppingCart, label: 'Chemist Warehouse', master: 'integrations', color: '#e2001a' },
+
   insight_full:           { icon: SearchCheck, label: 'Full Analysis',        master: 'insights', color: '#ec4899' },
   insight_sleep:          { icon: Moon,        label: 'Sleep Deep-Dive',      master: 'insights', color: '#8b5cf6' },
   insight_supplement:     { icon: Pill,        label: 'Supplement Review',    master: 'insights', color: '#6366f1' },
@@ -277,6 +300,20 @@ export function getCategoryIcon(id) {
 
 export function getCategoryColor(id) {
   return getCategory(id).color
+}
+
+const NAME_PALETTE = [
+  '#5eead4', '#f472b6', '#fbbf24', '#60a5fa', '#a78bfa',
+  '#fb923c', '#34d399', '#f87171', '#38bdf8', '#c084fc',
+  '#facc15', '#14b8a6',
+]
+
+export function colorFromString(str) {
+  const s = String(str || '').toLowerCase().trim()
+  if (!s) return NAME_PALETTE[0]
+  let hash = 0
+  for (let i = 0; i < s.length; i++) hash = ((hash << 5) - hash + s.charCodeAt(i)) | 0
+  return NAME_PALETTE[Math.abs(hash) % NAME_PALETTE.length]
 }
 
 const MOOD = {

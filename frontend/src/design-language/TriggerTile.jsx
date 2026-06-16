@@ -4,6 +4,8 @@ import { Tile } from './Tile'
 import useTileHoverExpansion from '../hooks/useTileHoverExpansion'
 import { getCategory, createCSSInjector } from './theme'
 import { ANIM, DURATION, EASING, initMotion } from './motion'
+import MetaStrip from './MetaStrip'
+import SignalBadge from './SignalBadge'
 
 const CSS = `
 .tile.tile-trigger[data-category] {
@@ -118,6 +120,12 @@ const TriggerTile = memo(function TriggerTile({
   const rating = latest && getRating ? getRating(latest) : null
   const summary = latest && getSummary ? getSummary(latest) : null
   const metaChips = latest && getMeta ? getMeta(latest) : null
+  const metaItems = Array.isArray(metaChips)
+    ? [
+      latest?.created_at && { key: 'created', content: fmtDate(latest.created_at), tone: 'muted' },
+      ...metaChips,
+    ].filter(Boolean)
+    : null
   const hasContent = !!(latest && (rating || summary))
   const isGenerating = loading && job
   const hasProgress = !!(job?.stage || (job?.tools?.length > 0))
@@ -220,12 +228,14 @@ const TriggerTile = memo(function TriggerTile({
                 <div className="trigger-detail">
                   {summary && <p className="trigger-summary">{summary}</p>}
                   {(metaChips || latest?.created_at) && (
-                    <div className="trigger-meta">
-                      {latest?.created_at && (
-                        <span className="meta-chip muted">{fmtDate(latest.created_at)}</span>
-                      )}
-                      {metaChips}
-                    </div>
+                    metaItems ? (
+                      <MetaStrip className="trigger-meta" items={metaItems} size="sm" />
+                    ) : (
+                      <MetaStrip className="trigger-meta" size="sm">
+                        {latest?.created_at && <SignalBadge tone="muted" size="sm">{fmtDate(latest.created_at)}</SignalBadge>}
+                        {metaChips}
+                      </MetaStrip>
+                    )
                   )}
                 </div>
               </div>

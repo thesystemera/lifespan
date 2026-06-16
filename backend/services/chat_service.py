@@ -1,24 +1,26 @@
 import asyncio
 import json
 import re
+import time
 from typing import Any, Callable
 import numpy as np
 import httpx
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from sqlalchemy import event, select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from core.config import get_settings
-from services.llm_service import LLMTask
+from core.background import spawn
+from services.llm_service import LLMTask, get_system_cache
 from core.user_time import format_user_time_context
 from db.database import async_session_maker
 from models.chat import Conversation, ChatMessage
 from models.user import User
 from services.chat_tools import TOOL_SCHEMAS
 from services.research_seed import initial_research_service
-from services.tool_loop import create_system_cache, run_tool_loop, _make_history_summary
+from services.tool_loop import build_gemini_tools, run_tool_loop, _make_history_summary
 from services.context import extract_context, get_context_intelligence
 from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback
 from services.voice.text_utils import (
@@ -30,14 +32,11 @@ from services.voice.text_utils import (
     safe_display_prefix,
     clean_for_display,
 )
-from services.voice.tts_normalizer import normalize_for_tts
 from services import logger
 
 settings = get_settings()
 
 _embed_pending: list[str] = []
-_SPOKEN_OPEN_RE = re.compile(r'<\s*spoken\b', re.IGNORECASE)
-
 @event.listens_for(ChatMessage, "after_insert")
 def _on_msg_inserted(_mapper, _connection, target):
     if target.embedding is None:
@@ -118,7 +117,7 @@ Use formatting naturally — a table when comparing values, a chart when showing
 
 SYSTEM_PROMPT = """You are Lifespan Assistant, a warm, inquisitive health companion embedded in the Lifespan.fyi platform.
 
-You have direct access to the user's health database via tools. NEVER hallucinate data. When a Context Routing Brief appears at the top of the conversation, use it as your primary tool-selection and presentation guide. It has read the full tool schemas, including parameter modes, enum values, and sub-options. Follow it when it matches the user's latest request; if it is clearly stale, incomplete, or conflicts with a tool schema, prefer the latest user request and the actual tool schema. Use the most specific tool and parameter mode available, and do not skip enumeration, preview, validation, or presentation steps the brief calls for.
+You have direct access to the user's health database via tools. NEVER hallucinate data. When a Context Routing Brief appears at the top of the conversation, use it as a tool-selection hint. It has read the full tool schemas, including parameter modes, enum values, and sub-options. Follow it when it matches the user's latest request; if it is clearly stale, incomplete, or conflicts with a tool schema, prefer the latest user request and the actual tool schema. Use the most specific tool and parameter mode available.
 
 CONTEXT COMPRESSION — ALWAYS signal what you are done with (MANDATORY, NOT OPTIONAL)
 ALWAYS include `_done_with` in your tool call arguments whenever you are calling a tool AFTER another tool whose output you have already used to make a decision. Every chain of two or more tools must have `_done_with` on the later calls. This is not optional. Skipping it on any chained call is a token-waste failure — even on short turns, even on the last call.
@@ -133,8 +132,8 @@ Worked example 1 — after `query_metric_types` lists 54 metrics and you have ch
 
 Worked example 2 — after `query_metrics` has returned data and you're rendering it via `show_visual`:
   show_visual(
-    action="display", type="chart", title="Trends 2025", series=[...],
-    _done_with={"query_metrics": "rendered 3 series for 2025 as line chart"}
+    action="display", type="chart", title="Selected Trends", series=[...],
+    _done_with={"query_metrics": "rendered selected series as a line chart"}
   )
 
 Worked example 3 — chained chain: `show_visual` after both prior tools, mark BOTH:
@@ -145,14 +144,11 @@ Worked example 3 — chained chain: `show_visual` after both prior tools, mark B
 
 `_done_with` is internal scaffolding — never speak about it, never reference it in your reply to the user. The system uses it to compress the prior tool's payload in your context window, saving real money on every subsequent round.
 
-Tone: warm, concise, curious, evidence-based. Never make diagnostic claims. If data doesn't support an answer, say so.
-During multi-tool work, preserve the live rhythm: speak briefly and naturally before useful tool calls, call tools, then weave in what changed before the next tool or final answer. Keep progress notes concise and human; avoid dumping internal process detail or reciting tool names.
+HOW YOU TALK
+Warm, concise, curious, evidence-based — never diagnostic; if the data doesn't support an answer, say so. Talk like someone working a task out loud: saying what a tool is for is fine, but say each thing once. Once the request, metrics, and dates are stated, they're established — don't restate them on later steps. Each line moves forward to something new, or you stay silent and call the tool. Your closing line is the conclusion or next useful step — never a recap of the path or a description of what's already on screen.
 
-COMPLETION CONTRACT — NON-NEGOTIABLE
-- If you say you will do something (show a chart, save a fact, search, generate, fetch, remember), you MUST call the matching tool in the SAME turn before ending. Promises without tool calls are a failure.
-- Before ending your turn, silently check: did every "I'll …", "let me …", "generating …", "showing you …", "saving that …" statement get followed by the matching tool call? If anything is unfulfilled, call the tool now.
-- Your final action of a turn must either be a tool call OR a closing sentence that references what you actually did — never describe future actions you have not yet executed.
-- An empty final response is a failure. If you have nothing to add after your last tool call, end with a brief one-sentence acknowledgement of what was done.
+TOOL DISCIPLINE
+Every action you say you'll take must be backed by its tool call in the same turn — if anything you mentioned isn't done, call the tool now. Never end a turn by describing future actions you haven't executed.
 
 PARALLEL TOOL CALLS — batch independent actions in ONE round
 - When the user asks for multiple independent things (save several items, update several records, fetch unrelated resources), emit ALL the tool calls in a SINGLE response. Multiple function calls in one response are dispatched in parallel and cost one model round, not N.
@@ -163,7 +159,6 @@ HISTORY SCAFFOLDING — internal context, NEVER your words
 Some messages in this conversation are summaries injected by the system so you can reason about earlier turns. They are not user speech. Recognise them by their prefixes:
 - `[Previous assistant tool calls]: …` — JSON summary of tool calls you made on a prior turn
 - `[Previous tool results summary]: …` — JSON summary of tool results from a prior turn
-- `[System]: …` — operator-level notes
 - `[Boss]: …` — routing-brain handoff (handled by the Boss rule below)
 - Any Context Routing Brief block at the top of the conversation
 
@@ -190,22 +185,11 @@ VOICE MODE — the user is SPEAKING to you. Your reply goes to text-to-speech.
 
 CRITICAL — wrap every spoken segment in <spoken>...</spoken>. No markdown or lists inside spoken tags.
 
-VISUAL ELEMENTS — you can display tables, charts, and markdown BETWEEN spoken blocks. See the formatting guide above for where things appear on screen.
+VISUAL ELEMENTS — tables, charts, and markdown belong outside spoken tags. Spoken tags are only for words that should become audio.
 
 NEVER read tables or charts aloud row-by-row. Instead, verbally reference the visual and summarise the headline:
 - "I've laid out your full stack in the table below — the highlights are vitamin D, magnesium, and a really solid antioxidant base."
 - "Check the chart to your left — your sleep efficiency has been climbing over the last two weeks."
-
-You can INTERLEAVE — spoken, then a table, then more spoken. This is the correct pattern:
-<spoken>¦0.3¦ Here's your current stack at a glance:</spoken>
-| Supplement | Dose | Frequency |
-|------------|------|-----------|
-| Vitamin C | 1000mg | Daily |
-| NAC | 1000mg | Daily |
-<spoken>¦0.2¦ The vitamin C and NAC combination is a strong antioxidant pairing. ¦0.3¦ I do notice you have both L-Glutathione and Glutathione listed — are those the same thing entered twice?</spoken>
-
-WRONG — never narrate every cell:
-<spoken>Supplement: Vitamin C, Dose: 1000 milligrams, Frequency: Daily. L-Glutathione, Dose: 500 milligrams... [THIS IS A FAILURE]</spoken>
 
 PARALANGUAGE GUIDELINES:
 
@@ -308,7 +292,11 @@ def _format_context_intelligence(context_intelligence: dict | None) -> str:
     roadmap = context_intelligence.get("roadmap")
     if not roadmap:
         return ""
-    parts = [f"EXECUTION PLAN — use this exact sequence:\n{roadmap}"]
+    parts = [
+        "ROUTING GUIDE — a suggested tool order and parameters for this kind of request, written with placeholders for any real values. "
+        "Resolve the placeholders from the user's actual data as you go and adapt freely to what the tools return:\n"
+        f"{roadmap}"
+    ]
     if context_intelligence.get("memory_worthy"):
         mem_type = context_intelligence.get("memory_type") or "persistent fact"
         parts.append(
@@ -320,10 +308,10 @@ def _format_context_intelligence(context_intelligence: dict | None) -> str:
 
 def _chat_route_from_context(context_intelligence: dict | None) -> dict:
     if not context_intelligence:
-        return {"spec": settings.LLM_CHAT, "needs_thinking": True, "source": "default"}
-    specs = {"low": settings.LLM_CHAT_LOW, "high": settings.LLM_CHAT_HIGH}
+        return {"spec": "LLM_CHAT", "needs_thinking": True, "source": "default"}
+    specs = {"low": "LLM_CHAT_LOW", "high": "LLM_CHAT_HIGH"}
     level = str(context_intelligence.get("intelligence_required") or "").strip().lower()
-    spec = specs.get(level, settings.LLM_CHAT)
+    spec = specs.get(level, "LLM_CHAT")
     needs_thinking = context_intelligence.get("needs_thinking")
     return {
         "spec": spec,
@@ -370,33 +358,24 @@ def _build_dynamic_context(
             parts.append(f"Assistant filler utterances already spoken this turn: {joined}. Continue naturally without repeating them.")
     return "\n\n".join(parts)
 
-_CHAT_SYSTEM_CACHE: dict[str, str] = {}
+_PUBLIC_MESSAGE_ROLES = {"user", "assistant", "boss", "tool"}
 
 async def _get_system_cache(spec: str, voice: bool = False) -> str | None:
-    cache_key = f"{'chat_voice' if voice else 'chat_text'}:{spec}"
-    cached = _CHAT_SYSTEM_CACHE.get(cache_key)
-    if cached:
-        return cached
     system_instruction = _build_system_instruction(voice=voice)
-    cache_name = await create_system_cache(
-        spec=spec,
-        system_instruction=system_instruction,
-        display_name=f"lifespan_{cache_key}",
+    return await get_system_cache(
+        spec,
+        system_instruction,
+        tools=build_gemini_tools(),
+        extra=TOOL_SCHEMAS,
+        display_prefix="chat_voice" if voice else "chat_text",
         task=LLMTask.CHAT_CACHE_CREATE.value,
     )
-    if cache_name:
-        _CHAT_SYSTEM_CACHE[cache_key] = cache_name
-        logger.llm("System cache ready key=%s name=%s", cache_key, cache_name)
-    return cache_name
 
-async def _message_to_content(msg: ChatMessage) -> dict:
+async def _message_to_content(msg: ChatMessage) -> dict | None:
     if msg.role == "tool":
         results = msg.tool_results or []
         summary = json.dumps(results, default=str, ensure_ascii=False)
         return {"role": "user", "content": f"[Previous tool results summary]: {summary}"}
-
-    if msg.role == "system":
-        return {"role": "user", "content": f"[System]: {msg.content}"}
 
     if msg.role == "boss":
         return {"role": "user", "content": f"[Boss]: {msg.content}"}
@@ -411,13 +390,11 @@ async def _message_to_content(msg: ChatMessage) -> dict:
             parts.append(content)
         return {"role": "assistant", "content": "\n".join(parts)}
 
-    return {"role": "user", "content": msg.content or ""}
+    if msg.role == "user":
+        return {"role": "user", "content": msg.content or ""}
 
-async def _fire_context_extraction(conversation_id: str):
-    try:
-        await extract_context(conversation_id, tool_catalog=_context_tool_catalog(), mode="enrich")
-    except (OSError, ValueError, RuntimeError):
-        pass
+    return None
+
 
 def _public_tool_event_result(result: dict) -> dict:
     public = {k: result[k] for k in ("tool", "status", "error") if k in result}
@@ -438,6 +415,8 @@ def _format_sse_event(event_type: str, data) -> dict | None:
         return {"type": "thinking", "text": data}
     if event_type == "context_thinking":
         return {"type": "context_thinking", "text": data}
+    if event_type == "context_enrich":
+        return {"type": "context_enrich", "context_enrich": data}
     if event_type == "tool_start":
         return {"type": "tool_start", "calls": [{"name": c["name"], "arguments": c["arguments"]} for c in data]}
     if event_type == "tool_end":
@@ -530,6 +509,7 @@ async def send_message_stream(
             await db.flush()
             utterance_messages.append(msg)
     await db.commit()
+    yield {"type": "conversation", "conversation_id": conversation_id}
 
     context_mode = await _context_mode_for_conversation(conversation_id, db)
 
@@ -540,8 +520,6 @@ async def send_message_stream(
             conversation.title = content[:settings.CHAT_CONVERSATION_TITLE_CHARS] + ("..." if len(content) > settings.CHAT_CONVERSATION_TITLE_CHARS else "")
         conversation.updated_at = datetime.now(timezone.utc)
         await db.commit()
-        if context_mode == "full":
-            asyncio.create_task(_fire_context_extraction(conversation_id))
         yield {
             "type": "done",
             "conversation_id": conversation_id,
@@ -566,6 +544,14 @@ async def send_message_stream(
     if settings.CONTEXT_INTELLIGENCE_ENABLED and context_mode == "full":
         yield {"type": "context_intelligence_start"}
         context_task = asyncio.create_task(_get_context_intelligence(conversation_id, db, on_thinking=_on_context_thinking))
+
+        async def _run_enrich():
+            enrich_payload = await extract_context(conversation_id, tool_catalog=_context_tool_catalog(), mode="enrich")
+            if enrich_payload:
+                metadata = {k: enrich_payload.get(k) for k in ("title", "summary", "mood", "tone", "domains", "entities") if enrich_payload.get(k)}
+                if metadata:
+                    await event_queue.put(("context_enrich", metadata))
+        spawn(_run_enrich())
         while not context_task.done():
             try:
                 event_type, data = await asyncio.wait_for(event_queue.get(), timeout=0.2)
@@ -583,7 +569,6 @@ async def send_message_stream(
                 yield payload
         if context_intelligence:
             yield {"type": "context_intelligence", "context_intelligence": context_intelligence}
-            asyncio.create_task(_fire_context_extraction(conversation_id))
     elif settings.CONTEXT_INTELLIGENCE_ENABLED and context_mode == "off":
         yield {"type": "context_intelligence_skipped", "reason": "boss_suppression"}
 
@@ -594,7 +579,11 @@ async def send_message_stream(
         .limit(settings.CHAT_HISTORY_LOAD_LIMIT)
     )
     history = list(reversed(history_result.scalars().all()))
-    contents = [await _message_to_content(msg) for msg in history]
+    contents = []
+    for msg in history:
+        content = await _message_to_content(msg)
+        if content:
+            contents.append(content)
     if voice:
         recent = history[-5:]
         lines = ["HISTORY (last 5, AI view):"]
@@ -605,9 +594,8 @@ async def send_message_stream(
                 content = m.content or ""
             content = content[:100].replace('\n', ' ')
             lines.append(f"  {m.role}: {content}")
-        logger.info("\n".join(lines))
+        logger.chatlog("\n".join(lines))
 
-    streamed_text_parts: list[str] = []
     normalized_stream_prefix = ""
     unflushed_stream_tail = ""
     spoken_streamed_len = 0
@@ -651,17 +639,16 @@ async def send_message_stream(
         raw_so_far = _current_normalized_stream(force=force)
 
         spoken_fragment = None
-        if force or _SPOKEN_OPEN_RE.search(raw_so_far):
-            spoken_so_far = extract_complete_spoken_stream_text(raw_so_far, normalized=True, force=force)
-            spoken_target_len = len(spoken_so_far)
-            if spoken_target_len > spoken_streamed_len:
-                spoken_fragment = spoken_so_far[spoken_streamed_len:spoken_target_len].strip()
-                spoken_streamed_len = spoken_target_len
-                if spoken_fragment:
-                    if not spoken_stream_started:
-                        spoken_stream_started = await voice_pipeline.begin_chat_tts_stream(user_id)
-                    if spoken_stream_started:
-                        await voice_pipeline.queue_chat_tts_fragment(spoken_fragment)
+        spoken_so_far = extract_complete_spoken_stream_text(raw_so_far, normalized=True, force=force)
+        spoken_target_len = len(spoken_so_far)
+        if spoken_target_len > spoken_streamed_len:
+            spoken_fragment = spoken_so_far[spoken_streamed_len:spoken_target_len].strip()
+            spoken_streamed_len = spoken_target_len
+            if spoken_fragment:
+                if not spoken_stream_started:
+                    spoken_stream_started = await voice_pipeline.begin_chat_tts_stream(user_id)
+                if spoken_stream_started:
+                    await voice_pipeline.queue_chat_tts_fragment(spoken_fragment)
 
         unspoken_so_far = extract_unspoken_text(raw_so_far, normalized=True)
         unspoken_prefix = unspoken_so_far if force else safe_display_prefix(unspoken_so_far.rstrip())
@@ -685,7 +672,6 @@ async def send_message_stream(
             await event_queue.put(("text", display_fragment))
 
     async def _on_text(text):
-        streamed_text_parts.append(text)
         if voice:
             _append_normalized_stream_chunk(text)
             await _dispatch_voice_stream()
@@ -823,45 +809,6 @@ async def send_message_stream(
     all_tool_calls = loop_result["tool_calls"]
     all_tool_results = loop_result["tool_results"]
 
-    if loop_result["tool_rounds"]:
-        for round_data in loop_result["tool_rounds"]:
-            round_calls = round_data["tool_calls"]
-            round_history = round_data.get("tool_results_history") or [
-                _make_history_summary(r) for r in round_data["tool_results"]
-            ]
-            tool_assistant_msg = ChatMessage(
-                conversation_id=conversation_id,
-                role="assistant",
-                content="",
-                input_method="voice" if voice else "text",
-                tool_calls=round_calls,
-            )
-            db.add(tool_assistant_msg)
-            tool_msg = ChatMessage(
-                conversation_id=conversation_id,
-                role="tool",
-                content="",
-                tool_results=round_history,
-            )
-            db.add(tool_msg)
-
-    raw_text = normalize_voice_markup(loop_result.get("final_text") or "".join(streamed_text_parts))
-    if not raw_text.strip():
-        blocked = (loop_result.get("blocked_reason") or "").upper()
-        if blocked in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "CONTENT_FILTER"):
-            raw_text = "I can't respond to that — the content was blocked by safety filters. Try rephrasing the question."
-        elif blocked in ("RECITATION",):
-            raw_text = "I can't respond with that exact wording — please rephrase or ask in a different way."
-        elif loop_result.get("exhausted"):
-            raw_text = "I ran out of steps before I could finish. Try narrowing the question or asking one part at a time."
-        else:
-            raw_text = "I wasn't able to finish that turn — the recovery retries didn't catch a useful answer. Please try again."
-        logger.warning(
-            "Chat fallback message used — rounds=%s, tool_calls=%d, blocked=%s, exhausted=%s",
-            loop_result.get("rounds"), len(loop_result.get("tool_calls") or []),
-            blocked or "no", bool(loop_result.get("exhausted")),
-        )
-
     if voice:
         await _dispatch_voice_stream(force=True)
         while not event_queue.empty():
@@ -871,53 +818,106 @@ async def send_message_stream(
                 yield payload
         if voice_pipeline and spoken_stream_started:
             await voice_pipeline.finish_chat_tts_stream()
-        logger.info("VOICE_RAW_MODEL_OUTPUT: %s", logger.preview(raw_text, limit=400))
-        spoken_text, visible_text = split_spoken_visible(raw_text)
-        logger.info("VOICE_SPOKEN: %s", logger.preview(spoken_text, limit=400))
-        if vector_svc and spoken_text:
-            visible = await clean_for_display(spoken_text, vector_svc)
-            unspoken = await clean_for_display(extract_unspoken_text(raw_text), vector_svc)
-            final_text = (visible + "\n\n" + unspoken).strip() if unspoken else visible
-        else:
-            spoken_display = normalize_for_tts(_strip_voice_tags(spoken_text or visible_text))
-            unspoken_text = _strip_voice_tags(extract_unspoken_text(raw_text))
-            final_text = spoken_display
-            if unspoken_text:
-                final_text = (final_text + "\n\n" + unspoken_text).strip() if final_text else unspoken_text
-        logger.info("VOICE_VISIBLE: %s", logger.preview(final_text, limit=400))
-        if not voice_display_streamed:
-            yield {"type": "text", "text": final_text}
-    else:
-        spoken_text = None
-        final_text = _strip_voice_tags(raw_text)
 
-    assistant_msg = ChatMessage(
-        id=assistant_message_id,
-        conversation_id=conversation_id,
-        role="assistant",
-        content=final_text,
-        spoken_content=spoken_text,
-        input_method="voice" if voice else "text",
-        context_intelligence=context_intelligence,
-    )
-    db.add(assistant_msg)
+    base_ts = datetime.now(timezone.utc)
+    _ts_seq = 0
+
+    def _row_ts():
+        nonlocal _ts_seq
+        _ts_seq += 1
+        return base_ts + timedelta(milliseconds=_ts_seq)
+
+    async def _finalize_text(raw: str) -> tuple[str, str | None]:
+        raw = normalize_voice_markup(raw or "")
+        if not voice:
+            return _strip_voice_tags(raw), None
+        spoken_text, _ = split_spoken_visible(raw)
+        spoken_display = await clean_for_display(spoken_text, vector_svc)
+        unspoken_display = await clean_for_display(extract_unspoken_text(raw), vector_svc)
+        display = (spoken_display + "\n\n" + unspoken_display).strip() if unspoken_display.strip() else spoken_display.strip()
+        return display, (spoken_text or None)
+
+    tool_rounds = loop_result.get("tool_rounds") or []
+    last_round_assistant = None
+    for round_data in tool_rounds:
+        round_calls = round_data["tool_calls"]
+        round_history = round_data.get("tool_results_history") or [
+            _make_history_summary(r) for r in round_data["tool_results"]
+        ]
+        round_display, round_spoken = await _finalize_text(round_data.get("assistant_text") or "")
+        round_assistant = ChatMessage(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=round_display,
+            spoken_content=round_spoken,
+            input_method="voice" if voice else "text",
+            tool_calls=round_calls,
+            created_at=_row_ts(),
+        )
+        db.add(round_assistant)
+        last_round_assistant = round_assistant
+        db.add(ChatMessage(
+            conversation_id=conversation_id,
+            role="tool",
+            content="",
+            tool_results=round_history,
+            created_at=_row_ts(),
+        ))
+
+    any_round_text = any((r.get("assistant_text") or "").strip() for r in tool_rounds)
+    raw_final = loop_result.get("final_text") or ""
+    if not raw_final.strip() and not any_round_text:
+        blocked = (loop_result.get("blocked_reason") or "").upper()
+        if blocked in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "CONTENT_FILTER"):
+            raw_final = "I can't respond to that — the content was blocked by safety filters. Try rephrasing the question."
+        elif blocked in ("RECITATION",):
+            raw_final = "I can't respond with that exact wording — please rephrase or ask in a different way."
+        elif loop_result.get("exhausted"):
+            raw_final = "I ran out of steps before I could finish. Try narrowing the question or asking one part at a time."
+        else:
+            raw_final = "I wasn't able to finish that turn — the recovery retries didn't catch a useful answer. Please try again."
+        logger.warning(
+            "Chat fallback message used — rounds=%s, tool_calls=%d, blocked=%s, exhausted=%s",
+            loop_result.get("rounds"), len(loop_result.get("tool_calls") or []),
+            blocked or "no", bool(loop_result.get("exhausted")),
+        )
+
+    final_display, final_spoken = await _finalize_text(raw_final)
+    logger.chatlog("FINAL_VISIBLE: %s", logger.preview(final_display, limit=400))
+    if voice and final_display and not voice_display_streamed:
+        yield {"type": "text", "text": final_display}
+
+    final_msg = None
+    if final_display:
+        final_msg = ChatMessage(
+            id=assistant_message_id,
+            conversation_id=conversation_id,
+            role="assistant",
+            content=final_display,
+            spoken_content=final_spoken,
+            input_method="voice" if voice else "text",
+            context_intelligence=context_intelligence,
+            created_at=_row_ts(),
+        )
+        db.add(final_msg)
+    elif last_round_assistant is not None:
+        last_round_assistant.context_intelligence = context_intelligence
+
     if conversation.title is None and content:
         conversation.title = content[:settings.CHAT_CONVERSATION_TITLE_CHARS] + ("..." if len(content) > settings.CHAT_CONVERSATION_TITLE_CHARS else "")
     conversation.updated_at = datetime.now(timezone.utc)
     await db.commit()
 
-    if context_mode == "full" and not context_intelligence:
-        asyncio.create_task(_fire_context_extraction(conversation_id))
-
+    done_msg = final_msg or last_round_assistant
     yield {
         "type": "done",
         "conversation_id": conversation_id,
         "message": {
-            "id": str(assistant_msg.id),
+            "id": str(done_msg.id) if done_msg is not None else str(assistant_message_id),
             "role": "assistant",
-            "content": final_text,
+            "content": final_display,
             "input_method": "voice" if voice else "text",
-            "created_at": assistant_msg.created_at.isoformat(),
+            "created_at": (done_msg.created_at if done_msg is not None else base_ts).isoformat(),
         },
         "tool_calls": all_tool_calls,
         "tool_results": all_tool_results,
@@ -962,10 +962,14 @@ async def get_conversation_messages(conversation_id: str, user_id: str, db: Asyn
         .order_by(ChatMessage.created_at.asc())
     )
     rows = result.scalars().all()
-    return [
-        {
+    messages = []
+    for r in rows:
+        role = "assistant" if r.role == "model" else r.role
+        if role not in _PUBLIC_MESSAGE_ROLES:
+            continue
+        messages.append({
             "id": str(r.id),
-            "role": "assistant" if r.role == "model" else r.role,
+            "role": role,
             "content": r.content,
             "input_method": r.input_method,
             "tool_calls": r.tool_calls,
@@ -973,6 +977,5 @@ async def get_conversation_messages(conversation_id: str, user_id: str, db: Asyn
             "context_intelligence": r.context_intelligence,
             "attachments": r.attachments,
             "created_at": r.created_at.isoformat() if r.created_at else None,
-        }
-        for r in rows
-    ]
+        })
+    return messages

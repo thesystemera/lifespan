@@ -1,6 +1,7 @@
 import re
 
-_SPOKEN_BLOCK_RE = re.compile(r'<\s*spoken\b[^>]*>(.*?)(?:<\s*/\s*spoken\s*>|$)', re.DOTALL | re.IGNORECASE)
+_SPOKEN_STREAM_BLOCK_RE = re.compile(r'<\s*spoken\b[^>]*>(.*?)(?:<\s*/\s*spoken\s*>|$)', re.DOTALL | re.IGNORECASE)
+_SPOKEN_COMPLETE_BLOCK_RE = re.compile(r'<\s*spoken\b[^>]*>(.*?)<\s*/\s*spoken\s*>', re.DOTALL | re.IGNORECASE)
 _SPOKEN_TAG_RE = re.compile(r'<\s*/?\s*spoken\b[^>]*>', re.IGNORECASE)
 _PARA_RE = re.compile(r'~[^~\n]+~')
 PROXIMITY_RE = re.compile(r'¦\s*\d+\s*(?:\.\s*\d+)?\s*¦')
@@ -70,9 +71,10 @@ def extract_unspoken_text(text: str, normalized: bool = False) -> str:
     if not _SPOKEN_TAG_RE.search(text or ''):
         return ""
     rescued = []
-    for match in _SPOKEN_BLOCK_RE.finditer(text or ''):
+    for match in _SPOKEN_COMPLETE_BLOCK_RE.finditer(text or ''):
         rescued.extend(_extract_visuals(match.group(1)))
-    text = _SPOKEN_BLOCK_RE.sub('', text or '')
+    text = _SPOKEN_COMPLETE_BLOCK_RE.sub('', text or '')
+    text = re.sub(r'<\s*spoken\b[^>]*>.*$', '', text or '', flags=re.DOTALL | re.IGNORECASE)
     outside = strip_spoken_tags(text).strip()
     if rescued:
         rescued_text = "\n\n".join(v.strip() for v in rescued if v.strip())
@@ -84,20 +86,20 @@ def extract_spoken_stream_text(raw: str, normalized: bool = False) -> str:
     if not raw:
         return ""
     segments = []
-    for match in _SPOKEN_BLOCK_RE.finditer(raw):
+    for match in _SPOKEN_STREAM_BLOCK_RE.finditer(raw):
         clean = strip_visual_markdown(strip_spoken_tags(match.group(1))).strip()
         if clean:
             segments.append(clean)
     if not segments:
         return strip_visual_markdown(raw).strip()
-    return "".join(segments)
+    return " ".join(segments)
 
 def split_spoken_visible(raw: str) -> tuple[str, str]:
     raw = normalize_voice_markup(raw)
     if not raw:
         return "", ""
     segments = []
-    for match in _SPOKEN_BLOCK_RE.finditer(raw):
+    for match in _SPOKEN_STREAM_BLOCK_RE.finditer(raw):
         clean = strip_visual_markdown(strip_spoken_tags(match.group(1))).strip()
         if clean:
             segments.append(clean)

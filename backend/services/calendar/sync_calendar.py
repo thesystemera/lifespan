@@ -8,12 +8,14 @@ from sqlalchemy import select as db_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
+from core.background import spawn
 from db.database import async_session_maker
 from models.document import HealthDocument
 from models.integration import CalendarEventArchive, UserIntegration
 from services import logger
 from services.calendar.client_calendar import CalendarClient
 from services.document_ingest import create_generated_document
+from services.health_utils import clean_text
 from services.processing_hub import ProgressTracker, make_group_key
 
 settings = get_settings()
@@ -85,8 +87,7 @@ def _parse_google_dt(value: dict[str, Any]) -> tuple[datetime | None, bool]:
 def _clean_text(value: str | None, limit: int = 4000) -> str | None:
     if not value:
         return None
-    cleaned = " ".join(str(value).split())
-    return cleaned[:limit] if cleaned else None
+    return clean_text(value, limit) or None
 
 
 def _calendar_is_syncable(calendar: dict) -> bool:
@@ -382,7 +383,7 @@ async def start_integrations_calendar_sync(
             logger.exception("Calendar sync failed for user %s", user_id)
             await tracker.failed("Calendar sync failed - check token and try reconnecting")
 
-    asyncio.create_task(_run())
+    spawn(_run())
     return {
         "message": "Calendar sync started. Progress will appear as toast notifications.",
         "job_id": job_id,

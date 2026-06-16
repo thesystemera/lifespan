@@ -1,31 +1,22 @@
 import { useEffect, useState, useMemo, useCallback } from 'react'
 import {
-  ResponsiveContainer, LineChart, Line, XAxis, YAxis,
-  CartesianGrid, Tooltip, Customized, ReferenceLine,
+  LineChart, Line, XAxis, YAxis,
+  CartesianGrid, Customized, ReferenceLine, Tooltip,
 } from 'recharts'
 import { Gauge, Zap } from 'lucide-react'
 import { logger } from '../services/logger'
 import api from '../services/api'
 import { useDataVersion } from '../context/ProcessingContext'
-import { getCategoryIcon, getCategoryColor, getCategory, CHART, CHART_MARGIN, CHART_TICK, CHART_TOOLTIP_STYLE, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS } from '../design-language/theme'
+import { getCategoryIcon, getCategoryColor, getCategory, CHART, CHART_MARGIN, CHART_TICK, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS, CORRELATION_SERIES_COLORS, VALENCE_COLORS } from '../design-language/theme'
 import ChipSelector from '../design-language/ChipSelector'
 import ChartSection from '../design-language/ChartSection'
+import { chartTooltipProps, ChartViewport } from '../design-language/ChartShell'
 import ToggleLegend from '../design-language/ToggleLegend'
 import PageShell from '../components/PageShell'
 import LoadingState from '../design-language/LoadingState'
 import EmptyState from '../design-language/EmptyState'
+import ErrorState from '../design-language/ErrorState'
 
-const METRIC_COLORS = [
-  '#5eead4', '#f472b6', '#fbbf24', '#60a5fa', '#a78bfa',
-  '#fb923c', '#34d399', '#f87171', '#38bdf8', '#c084fc',
-]
-
-const VALENCE_COLORS = {
-  positive: '#34d399',
-  negative: '#f472b6',
-  mixed: '#fbbf24',
-  neutral: '#60a5fa',
-}
 
 
 function anomalyFlagText(detail) {
@@ -198,11 +189,10 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
       {loading ? (
         <LoadingState>Loading correlation data...</LoadingState>
       ) : error ? (
-        <EmptyState>
+        <ErrorState actionLabel="Retry" onAction={() => { setError(''); load(); }}>
           <p><strong>Could not load correlation data</strong></p>
           <p>{error}</p>
-          <button className="btn-primary" onClick={() => { setError(''); load(); }} style={{ marginTop: '0.75rem' }}>Retry</button>
-        </EmptyState>
+        </ErrorState>
       ) : !data || metricTypes.length === 0 ? (
         <EmptyState>
           <p>Not enough daily data yet. Upload wearable exports or add metrics to see correlations.</p>
@@ -217,7 +207,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
         >
           <div>
           <div style={{ position: 'relative' }}>
-            <ResponsiveContainer width="100%" height={380}>
+            <ChartViewport size="xl">
               <LineChart
                 data={chartData}
                 margin={{ ...CHART_MARGIN, top: 24, bottom: 0 }}
@@ -242,11 +232,12 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                   width={36}
                 />
                 <Tooltip
-                  contentStyle={CHART_TOOLTIP_STYLE}
-                  formatter={(value, name) => {
-                    if (name === 'Lifespan Score') return [`${Number(value).toFixed(1)}`, name]
-                    return [`${Number(value).toFixed(1)}`, data?.metrics?.[name]?.label || name]
-                  }}
+                  {...chartTooltipProps({
+                    formatter: (value, name) => {
+                      if (name === 'Lifespan Score') return [`${Number(value).toFixed(1)}`, name]
+                      return [`${Number(value).toFixed(1)}`, data?.metrics?.[name]?.label || name]
+                    },
+                  })}
                 />
 
                 <Line
@@ -277,7 +268,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                     type="monotone"
                     dataKey={mt}
                     name={mt}
-                    stroke={METRIC_COLORS[i % METRIC_COLORS.length]}
+                    stroke={CORRELATION_SERIES_COLORS[i % CORRELATION_SERIES_COLORS.length]}
                     strokeWidth={1}
                     strokeOpacity={0.35}
                     dot={false}
@@ -377,7 +368,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                   )
                 }} />
               </LineChart>
-            </ResponsiveContainer>
+            </ChartViewport>
 
             {hoveredCluster && (
               <div
@@ -427,7 +418,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                 key: mt,
                 icon: CatIcon,
                 tooltip,
-                color: METRIC_COLORS[i % METRIC_COLORS.length],
+                color: CORRELATION_SERIES_COLORS[i % CORRELATION_SERIES_COLORS.length],
                 checked: toggled[mt] || false,
                 onChange: (v) => setToggled((p) => ({ ...p, [mt]: v })),
               }
@@ -460,7 +451,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
             {anomalies.anomalies.slice(0, 5).map(a => (
               <div key={a.week_start} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                <span style={{ minWidth: '5.5rem', color: 'var(--text-primary)' }}>{a.week_start}</span>
+                <span style={{ minWidth: '5.5rem', color: 'var(--text)' }}>{a.week_start}</span>
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: VALENCE_COLORS[a.valence] || VALENCE_COLORS.neutral }} />
                 <span>{(a.flag_details?.length ? a.flag_details : (a.flags || []).map(f => ({ key: f }))).map(anomalyFlagText).join(', ')}</span>
                 {a.similar_to_week && <span style={{ color: 'var(--text-muted)', marginLeft: 'auto' }}>Matches {a.similar_to_week}</span>}

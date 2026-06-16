@@ -153,9 +153,27 @@ async def _query_population_norms(args: dict, user_id: str, db: AsyncSession) ->
     if missing:
         logger.info("Norms cache miss — researching %d series for %s %s/%s", len(missing), bracket, sex, user_id)
         researched = await _research_norms(missing, age, sex, bracket)
-        await _save_norms(missing, bracket, sex, researched, db)
-        for sk, data in researched.items():
+        matched = [sk for sk in missing if sk in researched]
+        if not matched:
+            sample = ", ".join(sorted(researched.keys())[:8]) if researched else "none"
+            raise ValueError(
+                f"Population norms research returned no usable rows for requested series. "
+                f"requested={len(missing)} returned_keys={sample}"
+            )
+        inserted, updated = await _save_norms(missing, bracket, sex, researched, db)
+        if inserted + updated == 0:
+            raise ValueError(
+                f"Population norms research produced rows but saved none for {bracket}/{sex}"
+            )
+        for sk in matched:
+            data = researched[sk]
             cached[sk] = data
+
+    returned_norms = {
+        sk: _format_norm(cached[sk]) for sk in series_keys if sk in cached
+    }
+    if missing and not returned_norms:
+        raise ValueError(f"Population norms cache is empty after research for {bracket}/{sex}")
 
     if cached:
         await _emit_norms_ready(user_id, series_keys, bracket, sex, len(missing) if missing else 0)
@@ -167,24 +185,27 @@ async def _query_population_norms(args: dict, user_id: str, db: AsyncSession) ->
         "age_bracket": bracket,
         "total_metrics": len(series_keys),
         "cache_hits": len(series_keys) - len(missing) if missing else len(series_keys),
-        "researched_now": len(missing) if missing else 0,
-        "norms": {
-            sk: _format_norm(cached[sk]) for sk in series_keys if sk in cached
-        },
+        "researched_now": len([sk for sk in missing if sk in cached]) if missing else 0,
+        "norms": returned_norms,
     }
 
 async def _research_norms(metric_types: list[str], age: int, sex: str, bracket: str) -> dict:
     prompt = _NORMS_PROMPT.format(age=age, sex=sex, metric_list="\n".join(f"- {m}" for m in metric_types))
 
-    text = await llm_generate(spec=settings.LLM_RESEARCH, prompt=prompt, json_mode=True, task=LLMTask.NORMS_LOOKUP.value)
+    text = await llm_generate(spec="LLM_RESEARCH", prompt=prompt, json_mode=True, task=LLMTask.NORMS_LOOKUP.value)
     if not text:
         logger.error("Norms research returned empty for %s", bracket)
-        return {}
+        raise ValueError(f"Population norms research returned empty output for {bracket}")
 
     result = parse_llm_json(text)
     if not result or "_error" in result:
-        logger.error("Norms research parse failed for %s: %s", bracket, result.get("_error", "unknown"))
-        return {}
+        detail = result.get("_parse_error") or result.get("_error", "unknown")
+        context = result.get("_parse_error_context")
+        if context:
+            logger.error("Norms research parse failed for %s: %s context=%s", bracket, detail, context)
+        else:
+            logger.error("Norms research parse failed for %s: %s", bracket, detail)
+        raise ValueError(f"Population norms research returned invalid JSON for {bracket}: {detail}")
 
     clean = {}
     for key, val in result.items():
@@ -218,6 +239,8 @@ async def _research_norms(metric_types: list[str], age: int, sex: str, bracket: 
             logger.warning("Norms research — skipping %s: %s", key, e)
 
     logger.info("Norms research — got %d/%d metrics from research model", len(clean), len(metric_types))
+    if not clean:
+        raise ValueError(f"Population norms research returned no valid rows for {bracket}")
     return clean
 
 def _num(val) -> float | None:
@@ -252,7 +275,7 @@ def _parse_conversions(raw) -> dict | None:
             continue
     return out if out else None
 
-async def _save_norms(series_keys: list[str], bracket: str, sex: str, researched: dict, db: AsyncSession):
+async def _save_norms(series_keys: list[str], bracket: str, sex: str, researched: dict, db: AsyncSession) -> tuple[int, int]:
     existing_result = await db.execute(
         select(MetricNorm).where(
             MetricNorm.metric_type.in_(series_keys),
@@ -286,6 +309,7 @@ async def _save_norms(series_keys: list[str], bracket: str, sex: str, researched
     if inserted or updated:
         await db.commit()
     logger.info("Norms — inserted %d, updated %d rows for %s/%s", inserted, updated, bracket, sex)
+    return inserted, updated
 
 async def _emit_norms_ready(user_id: str, metric_types: list[str], bracket: str, sex: str, researched_now: int):
     label = "researched" if researched_now else "ready"

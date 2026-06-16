@@ -46,7 +46,7 @@ async def _chat_event_stream(
     user_id = str(current_user.id)
     pipeline = get_instance("pipeline")
     voice_mode = False if force_text else data.voice or (pipeline.is_connected(user_id) if pipeline else False)
-    logger.info("CHAT mode=%s user=%s", "voice" if voice_mode else "text", user_id)
+    logger.chatlog("CHAT mode=%s user=%s", "voice" if voice_mode else "text", user_id)
     para_tags_str = ""
     prior_utterances = []
     vector_svc = None

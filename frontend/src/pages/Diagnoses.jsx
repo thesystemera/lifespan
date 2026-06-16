@@ -1,5 +1,7 @@
 import { Tile } from '../design-language/Tile'
-import { getCategory, getCategoryColor } from '../design-language/theme'
+import SignalBadge from '../design-language/SignalBadge'
+import MetaStrip from '../design-language/MetaStrip'
+import { getCategory } from '../design-language/theme'
 import TrackedItemPage from '../design-language/TrackedItemPage'
 
 function normaliseKey(value) {
@@ -16,14 +18,21 @@ function ratingCategory(rating) {
   return 'rating_diag_' + rating.toLowerCase()
 }
 
-function statusColor(status) {
+function statusCategory(status) {
   switch (status) {
-    case 'active': return getCategoryColor('medications')
-    case 'monitoring': return getCategoryColor('insights')
-    case 'resolved': return getCategoryColor('metrics')
-    case 'remission': return getCategoryColor('other')
-    default: return '#9ca3af'
+    case 'active': return 'medications'
+    case 'monitoring': return 'insights'
+    case 'resolved': return 'metrics'
+    case 'remission': return 'other'
+    default: return ''
   }
+}
+
+function severityTone(severity) {
+  if (severity === 'severe') return 'danger'
+  if (severity === 'moderate') return 'warning'
+  if (severity === 'mild') return 'success'
+  return 'meta'
 }
 
 const STATUS_OPTIONS = ['active', 'monitoring', 'resolved', 'remission']
@@ -54,16 +63,21 @@ const domain = {
   insightHint: 'AI-powered review — research quality, treatment alignment, and comorbidity analysis.',
   insightViewIcon: 'diagnoses',
   insightViewTitle: 'Condition Review',
-  insightMeta: (r) => (
-    <>
-      {r.insights?.treatment_gaps?.length > 0 && (
-        (() => { const Icon = getCategory('medication_flag').icon; return <span className="meta-chip warning"><Icon size={12} /> {r.insights.treatment_gaps.length} treatment gap{r.insights.treatment_gaps.length !== 1 ? 's' : ''}</span> })()
-      )}
-      {r.insights?.comorbidity_flags?.length > 0 && (
-        (() => { const IntIcon = getCategory('interaction').icon; return <span className="meta-chip"><IntIcon size={12} /> {r.insights.comorbidity_flags.length} comorbidity flag{r.insights.comorbidity_flags.length !== 1 ? 's' : ''}</span> })()
-      )}
-    </>
-  ),
+  insightMeta: (r) => [
+    r.insights?.treatment_gaps?.length > 0 && {
+      key: 'treatment-gaps',
+      icon: getCategory('medication_flag').icon,
+      category: 'medication_flag',
+      tone: 'warning',
+      content: `${r.insights.treatment_gaps.length} treatment gap${r.insights.treatment_gaps.length !== 1 ? 's' : ''}`,
+    },
+    r.insights?.comorbidity_flags?.length > 0 && {
+      key: 'comorbidity-flags',
+      icon: getCategory('interaction').icon,
+      category: 'interaction',
+      content: `${r.insights.comorbidity_flags.length} comorbidity flag${r.insights.comorbidity_flags.length !== 1 ? 's' : ''}`,
+    },
+  ].filter(Boolean),
   reportCategory: 'report_condition_summary',
   reportType: 'condition_summary',
   reportLabel: 'Condition Summary',
@@ -101,37 +115,37 @@ const domain = {
       <Tile width="half" category="diagnoses" className="supp-card">
         <div className="stack-gauge-wrap">
           <strong className="supp-name">Condition Summary</strong>
-          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
+          <MetaStrip>
             {card?.active_count > 0 && (
-              <span className="badge" style={{ background: statusColor('active') + '22', color: statusColor('active'), borderColor: statusColor('active') }}>
+              <SignalBadge variant="status" category={statusCategory('active')}>
                 {card.active_count} active
-              </span>
+              </SignalBadge>
             )}
             {card?.monitoring_count > 0 && (
-              <span className="badge" style={{ background: statusColor('monitoring') + '22', color: statusColor('monitoring'), borderColor: statusColor('monitoring') }}>
+              <SignalBadge variant="status" category={statusCategory('monitoring')}>
                 {card.monitoring_count} monitoring
-              </span>
+              </SignalBadge>
             )}
             {card?.researched_count > 0 && (
-              <span className="badge">{card.researched_count} researched</span>
+              <SignalBadge tone="info">{card.researched_count} researched</SignalBadge>
             )}
-          </div>
+          </MetaStrip>
         </div>
       </Tile>
     ) : null
   ),
   renderItemMeta: (d) => (
     <>
-      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.2rem' }}>
+      <MetaStrip>
         {d.status && (
-          <span className="badge" style={{ background: statusColor(d.status) + '22', color: statusColor(d.status), borderColor: statusColor(d.status), fontSize: '0.7rem' }}>
+          <SignalBadge variant="status" category={statusCategory(d.status)} size="sm">
             {d.status}
-          </span>
+          </SignalBadge>
         )}
         {d.severity && (
-          <span className="badge" style={{ fontSize: '0.7rem' }}>{d.severity}</span>
+          <SignalBadge tone={severityTone(d.severity)} variant="status" size="sm">{d.severity}</SignalBadge>
         )}
-      </div>
+      </MetaStrip>
       {d.diagnosed_at && <span className="supp-dose">Diagnosed {new Date(d.diagnosed_at).toLocaleDateString()}</span>}
     </>
   ),

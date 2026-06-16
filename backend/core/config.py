@@ -33,15 +33,19 @@ class Settings(BaseSettings):
 
     LLM_RESEARCH:              str   = "deepseek:deepseek-v4-pro,gemini:gemini-3.5-flash"
     LLM_RESEARCH_TEMPERATURE:  float = 0.2
-    LLM_RESEARCH_MAX_TOKENS:   int   = 8192
+    LLM_RESEARCH_MAX_TOKENS:   int   = 32768
 
     LLM_AUTOCOMPLETE:              str   = "gemini:gemini-2.5-flash-lite,deepseek:deepseek-v4-flash"
     LLM_AUTOCOMPLETE_TEMPERATURE:  float = 0.3
-    LLM_AUTOCOMPLETE_MAX_TOKENS:   int   = 2048
+    LLM_AUTOCOMPLETE_MAX_TOKENS:   int   = 8192
 
-    LLM_CONTEXT:              str   = "deepseek:deepseek-v4-pro,gemini:gemini-2.5-flash"
+    LLM_CONTEXT:              str   = "gemini:gemini-3.5-flash,deepseek:deepseek-v4-pro"
     LLM_CONTEXT_TEMPERATURE:  float = 0.2
     LLM_CONTEXT_MAX_TOKENS:   int   = 8192
+
+    LLM_CONTEXT_ENRICH:              str   = "gemini:gemini-2.5-flash-lite"
+    LLM_CONTEXT_ENRICH_TEMPERATURE:  float = 0.3
+    LLM_CONTEXT_ENRICH_MAX_TOKENS:   int   = 2048
 
     LLM_ANALYSIS:              str   = "deepseek:deepseek-v4-pro,gemini:gemini-3.5-flash"
     LLM_ANALYSIS_TEMPERATURE:  float = 0.3
@@ -49,7 +53,7 @@ class Settings(BaseSettings):
 
     LLM_VOICE:              str   = "gemini:gemini-2.5-flash-lite"
     LLM_VOICE_TEMPERATURE:  float = 0.7
-    LLM_VOICE_MAX_TOKENS:   int   = 2048
+    LLM_VOICE_MAX_TOKENS:   int   = 8192
 
     LLM_CHAT:              str   = "gemini:gemini-2.5-flash,deepseek:deepseek-v4-flash"
     LLM_CHAT_TEMPERATURE:  float = 0.7
@@ -68,6 +72,7 @@ class Settings(BaseSettings):
         "LLM_RESEARCH": "Research model",
         "LLM_AUTOCOMPLETE": "Autocomplete model",
         "LLM_CONTEXT": "Context model",
+        "LLM_CONTEXT_ENRICH": "Context enrich model",
         "LLM_ANALYSIS": "Analysis model",
         "LLM_CHAT": "Chat model",
         "LLM_CHAT_LOW": "Chat model",
@@ -78,6 +83,7 @@ class Settings(BaseSettings):
         "LLM_RESEARCH",
         "LLM_AUTOCOMPLETE",
         "LLM_CONTEXT",
+        "LLM_CONTEXT_ENRICH",
         "LLM_ANALYSIS",
         "LLM_CHAT",
         "LLM_CHAT_LOW",
@@ -218,8 +224,20 @@ class Settings(BaseSettings):
     IHERB_MAX_SEARCH_RESULTS: int = 360
     IHERB_MAX_SEARCH_PAGES: int = 15
     IHERB_SEARCH_PAGE_CONCURRENCY: int = 4
+    IHERB_STACK_FETCH_CONCURRENCY: int = 4
     IHERB_STACK_BACKGROUND_FETCH_LIMIT: int = 25
     IHERB_DETAIL_HYDRATE_LIMIT: int = 0
+    PROVIDER_HTTP_TIMEOUT: float = 15.0
+    PROVIDER_SCRAPER_MODE: str = "rendered"
+    PROVIDER_SEARCH_CACHE_TTL_HOURS: int = 720
+    PROVIDER_DETAIL_CACHE_TTL_HOURS: int = 2160
+    PROVIDER_MAX_SEARCH_RESULTS: int = 240
+    PROVIDER_MAX_SEARCH_PAGES: int = 6
+    PROVIDER_SEARCH_PAGE_CONCURRENCY: int = 3
+    PROVIDER_SEARCH_FANOUT_CONCURRENCY: int = 3
+    VITACOST_ENABLED: bool = True
+    MYPROTEIN_ENABLED: bool = True
+    CHEMISTWAREHOUSE_ENABLED: bool = True
 
     # Rate limiting
     REDIS_RETRY_INTERVAL: int = 30
@@ -369,7 +387,7 @@ class Settings(BaseSettings):
 
     # Context intelligence / conversation routing brain
     CONTEXT_CACHE_ENABLED: bool = True
-    CONTEXT_CACHE_SIMILARITY_THRESHOLD: float = 0.93
+    CONTEXT_CACHE_SIMILARITY_THRESHOLD: float = 0.85
     CONTEXT_INITIAL_MESSAGE_COUNT: int = 4
     CONTEXT_REFRESH_MESSAGE_COUNT: int = 10
     CONTEXT_MESSAGE_WINDOW: int = 6

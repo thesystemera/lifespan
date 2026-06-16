@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
+from core.background import spawn
 from core.security import encrypt_token, decrypt_token
 from db.database import get_db
 from models.health_record import HealthMetric
@@ -60,7 +61,7 @@ async def sync_stale(current_user: User = Depends(get_current_user), db: AsyncSe
             profiles = profiles_result.scalars().all()
             if not profiles:
                 continue
-            asyncio.create_task(gmail_run_pull(
+            spawn(gmail_run_pull(
                 str(current_user.id),
                 str(integ.id),
                 integ.access_token_encrypted,

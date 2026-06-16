@@ -23,9 +23,13 @@ def normalise_name(name: str) -> str:
     n = _re.sub(r"\s+", " ", n).strip()
     for word in ["premium", "advanced formula", "best seller", "veggie capsules",
                  "veg capsules", "capsules", "capsule", "tablets", "powder",
-                 "reduced", "hci", "complex", "extract", "supplement"]:
+                 "reduced", "hci", "hcl", "complex", "extract", "supplement"]:
         n = _re.sub(rf"\b{_re.escape(word)}\b", "", n)
     return _re.sub(r"\s+", " ", n).strip()
+
+def clean_text(value: Any, limit: int | None = None) -> str:
+    text = _re.sub(r"\s+", " ", str(value or "")).strip()
+    return text[:limit] if limit else text
 
 def parse_iso_date(raw: str) -> datetime:
     dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))

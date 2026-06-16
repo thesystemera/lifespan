@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { Ruler, Droplets, Zap, Activity } from 'lucide-react'
 import { CompositionBar } from './CompositionBar'
+import SignalBadge from './SignalBadge'
 import { createCSSInjector } from './theme'
 
 const CSS = `
@@ -13,12 +14,7 @@ const CSS = `
 .body-comp-hero .bc-weight-num{font-size:1.85rem;font-weight:750;color:var(--text);line-height:1;font-variant-numeric:tabular-nums}
 .body-comp-hero .bc-weight-unit{font-size:.72rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;margin-left:.2rem}
 .body-comp-chips{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.35rem}
-.bc-chip{display:inline-flex;align-items:center;gap:.3rem;padding:.22rem .5rem;border-radius:999px;font-size:.7rem;font-weight:650;font-variant-numeric:tabular-nums;border:1px solid transparent;white-space:nowrap}
-.bc-chip.bc-ok{background:rgba(34,197,94,.12);color:#22c55e;border-color:rgba(34,197,94,.25)}
-.bc-chip.bc-warn{background:rgba(245,158,11,.12);color:#f59e0b;border-color:rgba(245,158,11,.25)}
-.bc-chip.bc-high{background:rgba(239,68,68,.12);color:#ef4444;border-color:rgba(239,68,68,.25)}
-.bc-chip.bc-neutral{background:rgba(255,255,255,.06);color:var(--text-secondary);border-color:var(--border)}
-.bc-chip svg{opacity:.7}
+.body-comp-chips .signal-badge{font-variant-numeric:tabular-nums}
 .bc-compact-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.45rem}
 .bc-compact-stat{min-width:0;padding:.45rem .5rem;border:1px solid color-mix(in srgb,var(--tile-color,#3b82f6) 16%,var(--border));border-radius:var(--radius-sm);background:rgba(0,0,0,.13)}
 .bc-compact-label{display:block;font-size:.55rem;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -33,12 +29,12 @@ const CSS = `
 
 const inject = createCSSInjector(CSS)
 
-function bmiColor(bmi) {
-  if (bmi == null) return 'bc-neutral'
-  if (bmi < 18.5) return 'bc-warn'
-  if (bmi < 25) return 'bc-ok'
-  if (bmi < 30) return 'bc-warn'
-  return 'bc-high'
+function bmiTone(bmi) {
+  if (bmi == null) return 'meta'
+  if (bmi < 18.5) return 'warning'
+  if (bmi < 25) return 'success'
+  if (bmi < 30) return 'warning'
+  return 'danger'
 }
 
 function fmt(value, unit = '') {
@@ -92,8 +88,8 @@ export default function BodyCompositionTile({ weight, bmi, bodyFat, muscle, body
             <span className="bc-weight-num">{weightVal != null ? fmt(weightVal) : '-'}<span className="bc-weight-unit">kg</span></span>
           </div>
           <div className="body-comp-chips">
-            {bmiVal != null && <span className={`bc-chip ${bmiColor(bmiVal)}`}><Ruler size={12} />BMI {fmt(bmiVal)}</span>}
-            {heightCm != null && <span className="bc-chip bc-neutral"><Ruler size={12} />{fmt(heightCm)}cm</span>}
+            {bmiVal != null && <SignalBadge tone={bmiTone(bmiVal)} icon={Ruler}>BMI {fmt(bmiVal)}</SignalBadge>}
+            {heightCm != null && <SignalBadge tone="meta" icon={Ruler}>{fmt(heightCm)}cm</SignalBadge>}
           </div>
         </div>
 

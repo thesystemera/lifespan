@@ -177,9 +177,14 @@ export default function useChatUploads(chat) {
         okResults.push(r)
         chat.updateMessage(e.msgId, {
           _uploading: false,
-          role: 'system',
+          role: 'user',
           _fileName: e.name,
           _fileIcon: e.icon,
+          attachments: [{
+            doc_id: r.data.id,
+            file_name: e.name,
+            document_type: r.data.document_type,
+          }],
           _doc: {
             id: r.data.id,
             document_type: r.data.document_type,
@@ -193,7 +198,7 @@ export default function useChatUploads(chat) {
       } else if (r.isDuplicate) {
         chat.updateMessage(e.msgId, {
           _uploading: false,
-          role: 'system',
+          role: 'user',
           _fileName: e.name,
           _fileIcon: e.icon,
           content: `${e.name} - already imported`,
@@ -201,7 +206,7 @@ export default function useChatUploads(chat) {
       } else {
         chat.updateMessage(e.msgId, {
           _uploading: false,
-          role: 'system',
+          role: 'user',
           _fileName: e.name,
           _fileIcon: e.icon,
           content: `${e.name} - upload failed: ${r.error || 'Unknown error'}`,

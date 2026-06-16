@@ -1,19 +1,19 @@
 import asyncio
-import hashlib
 import json
 import time
 from typing import Any, Callable
 
 import numpy as np
-from sqlalchemy import select, func
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from core.config import get_settings
-from services.llm_service import LLMTask, llm_json
+from services.llm_service import LLMTask, llm_json, get_system_cache
 from db.database import async_session_maker
-from models.chat import Conversation, ChatMessage, ContextCache
+from models.chat import Conversation, ContextCache
 from services import logger
 from services.chat_history import build_context_text
+from services.semantic_cache import embed_text, match_semantic, md5_hex, normalise_ws, trigram_similarity
 from services.vector_index import AnnoyVectorIndex
 
 settings = get_settings()
@@ -68,36 +68,14 @@ def set_context_embed_model(model):
     global _embed_model
     _embed_model = model
 
-def _normalise(text: str) -> str:
-    return " ".join(text.lower().split())
-
-def _hash_context(text: str) -> str:
-    return hashlib.md5(_normalise(text).encode()).hexdigest()
-
 def _cache_source(mode: str = "route") -> str:
-    suffix = "enrich-v2" if mode == "enrich" else "route-v2"
-    return f"context:LLM_CONTEXT:thinking:{suffix}"
+    return f"context:LLM_CONTEXT:thinking:{mode}"
 
 def _cache_hash(text: str, mode: str = "route") -> str:
-    return _hash_context(f"{_cache_source(mode)}\n{text}")
-
-def _trigram_similarity(a: str, b: str) -> float:
-    def _trigrams(s):
-        s = "  " + s.lower() + " "
-        return {s[i : i + 3] for i in range(len(s) - 2)}
-
-    ta = _trigrams(a)
-    tb = _trigrams(b)
-    if not ta or not tb:
-        return 0.0
-    return len(ta & tb) / min(len(ta), len(tb))
+    return md5_hex(normalise_ws(f"{_cache_source(mode)}\n{text}"))
 
 async def _embed(text: str) -> np.ndarray | None:
-    if _embed_model is None:
-        return None
-    return await asyncio.to_thread(
-        _embed_model.encode, text, convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False
-    )
+    return await embed_text(_embed_model, text)
 
 def _string_list(value, max_items: int = 8) -> list[str]:
     if isinstance(value, str):
@@ -277,106 +255,62 @@ async def _lookup_cache(context_text: str, embedding, db, mode: str = "route") -
     global _semantic_hits, _trigram_hits
     context_hash = _cache_hash(context_text, mode)
     source = _cache_source(mode)
-
-    if embedding is None:
-        return None
-
-    threshold = settings.CONTEXT_CACHE_SIMILARITY_THRESHOLD
-    candidates = await _get_context_index().query_async(embedding, top_n=10)
-    if not candidates:
-        return None
-
-    candidate_keys = [key for key, _sim in candidates]
-    match_result = await db.execute(
-        select(ContextCache).where(
-            ContextCache.context_hash.in_(candidate_keys),
-            ContextCache.source == source,
-        )
-    )
-    rows_by_hash = {row.context_hash: row for row in match_result.scalars().all()}
     current_turn = _extract_current_turn_context(context_text)
 
-    scored_candidates = []
-    for key, similarity in candidates:
-        row = rows_by_hash.get(key)
-        if row is None:
-            continue
-        current_similarity = _trigram_similarity(
-            current_turn,
-            _extract_current_turn_context(row.context_text),
+    async def _resolve(keys: list[str]) -> dict:
+        result = await db.execute(
+            select(ContextCache).where(
+                ContextCache.context_hash.in_(keys),
+                ContextCache.source == source,
+            )
         )
-        scored_candidates.append((key, similarity, current_similarity, row))
+        return {row.context_hash: row for row in result.scalars().all()}
 
-    if scored_candidates:
-        logger.context(
-            "Context: vector candidates %s",
-            logger.preview_json(
-                [
-                    {
-                        "hash": key[:8],
-                        "sim": round(similarity, 3),
-                        "current": round(current_similarity, 3),
-                        "title": row.payload.get("title"),
-                    }
-                    for key, similarity, current_similarity, row in scored_candidates[:5]
-                ],
-                limit=900,
-            ),
-        )
+    def _trigram_of(row) -> float:
+        return trigram_similarity(current_turn, _extract_current_turn_context(row.context_text))
 
-    _best_key, best_similarity, best_current_similarity, best_match = scored_candidates[0] if scored_candidates else (None, 0.0, 0.0, None)
-    current_threshold = 0.45
+    match = await match_semantic(
+        _get_context_index(),
+        embedding,
+        semantic_threshold=settings.CONTEXT_CACHE_SIMILARITY_THRESHOLD,
+        trigram_threshold=0.75,
+        semantic_min_trigram=0.45,
+        resolve=_resolve,
+        trigram_of=_trigram_of,
+    )
+    if match is None:
+        near = await _get_context_index().query_async(embedding, top_n=1)
+        if near:
+            near_key, near_sim = near[0]
+            near_rows = await _resolve([near_key])
+            near_row = near_rows.get(near_key)
+            near_tri = _trigram_of(near_row) if near_row is not None else 0.0
+            logger.context(
+                "Context NEAR-MISS request_hash=%s best_hash=%s sim=%.3f trigram=%.3f (need sim>=%.2f & tri>=0.45, or sim>=%.2f & tri>0.75)",
+                context_hash[:8], near_key[:8], near_sim, near_tri,
+                settings.CONTEXT_CACHE_SIMILARITY_THRESHOLD,
+                settings.CONTEXT_CACHE_SIMILARITY_THRESHOLD * 0.85,
+            )
+        return None
 
-    if best_match and best_similarity >= threshold and best_current_similarity >= current_threshold:
+    row = match.row
+    row.times_reused += 1
+    row.last_used = time.time()
+    if match.tier == "semantic":
         _semantic_hits += 1
-        best_match.times_reused += 1
-        best_match.last_used = time.time()
         logger.context(
             "Context RETURN semantic request_hash=%s match_hash=%s sim=%.3f current=%.3f title=%s",
-            context_hash[:8],
-            best_match.context_hash[:8],
-            best_similarity,
-            best_current_similarity,
-            best_match.payload.get("title"),
+            context_hash[:8], row.context_hash[:8], match.similarity, match.trigram, row.payload.get("title"),
         )
-        _log_context_text("RETURN semantic text", best_match.context_text)
-        _log_context_stats()
-        return best_match.payload
-
-    if best_match and best_similarity >= threshold * 0.85:
-        def _trigram_search(rows):
-            ranked = [
-                (
-                    row,
-                    _trigram_similarity(
-                        current_turn,
-                        _extract_current_turn_context(row.context_text),
-                    ),
-                )
-                for row in rows
-            ]
-            ranked.sort(key=lambda item: item[1], reverse=True)
-            if ranked and ranked[0][1] > 0.75:
-                return ranked[0]
-            return None, 0.0
-
-        trigram_row, trigram_sim = await asyncio.to_thread(_trigram_search, list(rows_by_hash.values()))
-        if trigram_row is not None:
-            _trigram_hits += 1
-            trigram_row.times_reused += 1
-            trigram_row.last_used = time.time()
-            logger.context(
-                "Context RETURN trigram request_hash=%s match_hash=%s current=%.3f title=%s",
-                context_hash[:8],
-                trigram_row.context_hash[:8],
-                trigram_sim,
-                trigram_row.payload.get("title"),
-            )
-            _log_context_text("RETURN trigram text", trigram_row.context_text)
-            _log_context_stats()
-            return trigram_row.payload
-
-    return None
+    else:
+        _trigram_hits += 1
+        logger.context(
+            "Context RETURN trigram request_hash=%s match_hash=%s current=%.3f title=%s",
+            context_hash[:8], row.context_hash[:8], match.trigram, row.payload.get("title"),
+        )
+    _log_context_text(f"RETURN {match.tier} text", row.context_text)
+    _log_context_stats()
+    return row.payload
 
 async def _save_cache(context_text: str, embedding, payload: dict, db, mode: str = "route"):
     context_hash = _cache_hash(context_text, mode)
@@ -514,42 +448,11 @@ async def _llm_extract_context(
     mode: str = "route",
     on_thinking: Callable[[str], Any] | None = None,
 ) -> dict | None:
-    tool_text = await _build_tool_catalog_text(tool_catalog)
-    prompt = (
-        "You are a tool orchestrator. Given tool schemas and a conversation, produce an execution plan with conversation metadata.\n\n"
-        f"TOOL SCHEMAS:\n{tool_text or '[]'}\n\n"
-        f"CONVERSATION:\n{context_text}\n\n"
-        "OUTPUT — JSON object with these fields:\n"
-        "- title: 3-6 word title specific to the health topics discussed\n"
-        "- summary: one sentence summarizing what the user is asking about or working on\n"
-        "- mood: one of curious, concerned, relieved, frustrated, neutral, happy, anxious, determined\n"
-        "- tone: one of clinical, casual, educational, reassuring, investigative\n"
-        "- intent: the likely user goal in one concise sentence\n"
-        "- domains: short array of likely data domains, e.g. metrics, documents, supplements, medications, diagnoses, memories, reports, integrations, visuals\n"
-        "- entities: short array of concrete health topics mentioned, e.g. sleep, HRV, magnesium, LDL\n"
-        "- preferred_tools: ordered array of exact tool names from the schema list above. Empty for casual chat.\n"
-        "- tool_hints: array of {name: exact_tool_name, reason: key_params_and_mode}. Fill reason for every entry — never empty.\n"
-        "- roadmap: Numbered execution order as imperative function calls with parameters. Use concrete values from conversation where known. Use placeholders like <metric_types>, <from_step_1> where values depend on prior results. e.g. 1. query_metric_types()  2. query_metrics(metric_types=<from_step_1>, start_date=\"2025-01-01\")  3. show_visual(action=\"display\", type=\"chart\", title=\"...\", series=<step_2_data>). Terse. Authoritative.\n"
-        "- confidence: low, medium, or high\n"
-        "- intelligence_required: low, medium, or high. Low for simple/no-tool replies, medium for normal tool-backed questions, high for deep synthesis, research, or complex multi-step reasoning.\n"
-        "- needs_thinking: boolean. Default TRUE. The assistant uses thinking time for tool-backed work, data interpretation, transcribing data between tools, multi-step reasoning, and any work involving real values. Set FALSE only for trivial small-talk replies (greetings, brief acknowledgements, no tools). When in doubt, leave TRUE.\n"
-        "- no_tools_needed: boolean. Default FALSE. Set TRUE *only* when you are CERTAIN this turn requires zero tool calls — pure social/emotional reply, generic acknowledgement, off-topic chat, no health data lookup, no memory save, no visual. FALSE when you are unsure, when the user mentions any health concept, or when a tool *might* help. An empty roadmap or empty preferred_tools by itself does NOT mean no_tools_needed=TRUE. This flag is the only signal the assistant uses to drop tools entirely — when in doubt, leave FALSE so tools remain available.\n"
-        "- memory_worthy: boolean. TRUE if this turn contains identity-grade or persistent factual content the user just shared. FALSE otherwise. Do not name specifics � just flag the pattern.\n"
-        "- memory_type: when memory_worthy is TRUE, a short snake_case category label describing the KIND of fact (no specifics, no names). Examples � pet, family, occupation, hobby, lifestyle, diet, medical_provider, condition, allergy, medication_history, goal, preference, location, sleep_environment, exercise_routine, travel, religion, etc. Generic category only. Empty/null when memory_worthy is FALSE.\n"
-        "- When memory_worthy is TRUE you MUST also: (1) include 'manage_memory' in tool_hints with reason='save the {memory_type} fact the user just shared', (2) ensure roadmap contains a step like manage_memory(action='save', filename=<descriptive>, content=<merged>) AFTER any read step, (3) set intelligence_required to at least 'medium' and needs_thinking to TRUE so the assistant can execute the save.\n\n"
-        "[IMPORTANT]\n"
-        "- Never invent or guess metric types, supplement names, medication names, or diagnosis names. These are runtime values — they do not exist in the schemas. Only use names the user spoke in conversation. Otherwise use placeholders.\n"
-        "- When a tool has a 'requires' field, that prerequisite MUST appear in the roadmap before the tool with concrete values. If the prerequisite is not yet satisfied, use placeholders.\n"
-        "- Match tool cost to request depth: brief/quick/summary → prefer cost='low'. deep/full/extensive → cost='high' is OK.\n"
-        "- Prefer the most specific parameter mode or enum over a generic call.\n"
-        "- Include show_visual when a chart, table, or note would help.\n\n"
-        "Return ONLY valid JSON, nothing else."
-    )
-
     if mode == "enrich":
-        prompt = (
+        spec = "LLM_CONTEXT_ENRICH"
+        thinking = False
+        system_instruction = (
             "You are a conversation metadata enricher. Given a conversation, produce compact metadata only.\n\n"
-            f"CONVERSATION:\n{context_text}\n\n"
             "OUTPUT - JSON object with these fields:\n"
             "- title: 3-6 word title specific to the health topics discussed\n"
             "- summary: one sentence summarizing what the user is asking about or working on\n"
@@ -562,16 +465,18 @@ async def _llm_extract_context(
             "Do not choose tools. Do not produce an execution plan. Return ONLY valid JSON, nothing else."
         )
     else:
+        spec = "LLM_CONTEXT"
+        thinking = True
         tool_text = await _build_tool_catalog_text(tool_catalog)
-        prompt = (
-            "You are the routing Brain for a health-data chat. Think carefully, then produce the smallest execution payload the chat needs to start.\n\n"
+        system_instruction = (
+            "You are the routing Brain for a health-data chat. Think carefully, then produce the payload the chat needs to start.\n\n"
             f"TOOL SCHEMAS:\n{tool_text or '[]'}\n\n"
-            f"CONVERSATION:\n{context_text}\n\n"
-            "OUTPUT - JSON object with these fields only:\n"
-            "- intent: the likely user goal in one concise sentence\n"
+            "GENERALITY CONTRACT (critical): this payload is cached and reused across many users, so every runtime value is a placeholder - ages, sex, names, dates, measured numbers, specific metric/supplement/medication/diagnosis names, and literal strings like chart titles or series labels. It must read like a reusable guide for this KIND of request, never a record of one user's data.\n\n"
+            "OUTPUT - one flat JSON object (no nested objects) with these exact top-level keys, in this order:\n"
+            "- intent: the KIND of goal in one concise, generic sentence. e.g. 'See population percentile norms for the user's available metrics' - NOT 'norms for a 44-year-old male'.\n"
             "- preferred_tools: ordered array of exact tool names from the schema list above. Empty for casual chat.\n"
-            "- tool_hints: array of {name: exact_tool_name, reason: key_params_and_mode}. Fill reason for every entry - never empty.\n"
-            "- roadmap: Numbered execution order as imperative function calls with parameters. Use concrete values from conversation where known. Use placeholders like <metric_types>, <from_step_1> where values depend on prior results. Terse. Authoritative.\n"
+            "- tool_hints: array of {name: exact_tool_name, reason: which params/mode and why}. Fill reason for every entry - never empty.\n"
+            "- roadmap: a bare numbered list of function-call steps - a syntax reference, NOT a walkthrough. Each step is `function_name(param=<placeholder>)` and nothing else. Rules: (a) NO prose, narrative steps, '(e.g. ...)', or example data. (b) EVERY value is a placeholder - including titles, labels, colors, and numbers. (c) Placeholder NAMES are generic role or positional names like <metric_types>, <date_range>, <start_date>, <series>, <title>, <item_1> - NEVER named after this request's topic (<blood_label>, <metric_types_blood_and_activity> are WRONG). (d) Collapse every array or object argument to a SINGLE placeholder: write series=<series>, NEVER an expanded list with literal colors or topic labels. GOOD: '1. query_metric_types()  2. query_metrics(metric_types=<metric_types>, start_date=<start_date>, end_date=<end_date>, normalize=false)  3. show_visual(action='display', type='chart', title=<title>, series=<series>)'. BAD: '2. query_metrics(metric_types=<metric_types_blood_and_activity>, ...)  3. show_visual(title=<chart_title>, series=[{label=<blood_label>, color='#60a5fa', data=<blood_data>}, ...])'.\n"
             "- confidence: low, medium, or high\n"
             "- intelligence_required: low, medium, or high. Low for simple/no-tool replies, medium for normal tool-backed questions, high for deep synthesis, research, or complex multi-step reasoning.\n"
             "- needs_thinking: boolean. Default TRUE. Use thinking for tool-backed work, data interpretation, transcribing data between tools, multi-step reasoning, and any work involving real values. Set FALSE only for trivial small-talk replies.\n"
@@ -579,21 +484,26 @@ async def _llm_extract_context(
             "- memory_worthy: boolean. TRUE if this turn contains identity-grade or persistent factual content the user just shared. FALSE otherwise. Do not name specifics - just flag the pattern.\n"
             "- memory_type: when memory_worthy is TRUE, a short snake_case category label describing the KIND of fact. Empty/null when memory_worthy is FALSE.\n\n"
             "[IMPORTANT]\n"
-            "- Never invent or guess metric types, supplement names, medication names, or diagnosis names. These are runtime values - they do not exist in the schemas. Only use names the user spoke in conversation. Otherwise use placeholders.\n"
-            "- When a tool has a 'requires' field, that prerequisite MUST appear in the roadmap before the tool with concrete values. If the prerequisite is not yet satisfied, use placeholders.\n"
+            "- When a tool has a 'requires' field, that prerequisite MUST appear in the roadmap before the tool. If the prerequisite is not yet satisfied, use a placeholder for its output.\n"
             "- Match tool cost to request depth: brief/quick/summary -> prefer cost='low'. deep/full/extensive -> cost='high' is OK.\n"
             "- Include show_visual when a chart, table, or note would help.\n"
             "- If memory_worthy is TRUE, include the memory save step in the roadmap after any read/merge step and set needs_thinking TRUE.\n\n"
             "Return ONLY valid JSON, nothing else."
         )
 
+    user_content = f"CONVERSATION:\n{context_text}"
+    cached = await get_system_cache(spec, system_instruction, task=LLMTask.CONTEXT_BRAIN.value)
+
     try:
         payload = await asyncio.wait_for(
             llm_json(
-                prompt,
-                spec=settings.LLM_CONTEXT,
+                user_content,
+                spec=spec,
+                system=system_instruction,
+                cached_content=cached,
                 task=LLMTask.CONTEXT_BRAIN.value,
-                thinking=True,
+                thinking=thinking,
+                ground_with_search=False,
                 on_thinking=on_thinking,
             ),
             timeout=60.0,
@@ -607,43 +517,4 @@ async def _llm_extract_context(
     except (OSError, ValueError, RuntimeError) as e:
         logger.error("LLM[context_brain] failed: %s: %s", type(e).__name__, e)
         return None
-
-async def maybe_extract_context(
-    conversation_id: str,
-    tool_catalog: list[dict] | None = None,
-):
-    if not settings.CONTEXT_INTELLIGENCE_ENABLED:
-        return
-
-    try:
-        async with async_session_maker() as db:
-            count_result = await db.execute(
-                select(func.count(ChatMessage.id)).where(
-                    ChatMessage.conversation_id == conversation_id,
-                    ChatMessage.role.in_(["user", "assistant"]),
-                )
-            )
-            msg_count = count_result.scalar()
-
-            conv = await db.get(Conversation, conversation_id)
-            if conv is None:
-                return
-
-            initial = settings.CONTEXT_INITIAL_MESSAGE_COUNT
-            refresh = settings.CONTEXT_REFRESH_MESSAGE_COUNT
-            has_title = conv.title and conv.title != "New conversation"
-
-            if not has_title:
-                if msg_count < initial:
-                    return
-            else:
-                if msg_count < initial + refresh:
-                    return
-                if (msg_count - initial) % refresh >= 2:
-                    return
-
-    except (OSError, ValueError, RuntimeError):
-        return
-
-    asyncio.create_task(extract_context(conversation_id, tool_catalog=tool_catalog))
 

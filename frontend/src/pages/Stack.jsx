@@ -1,6 +1,7 @@
 import { Package } from 'lucide-react'
 import { Tile } from '../design-language/Tile'
 import HealthGauge from '../design-language/HealthGauge'
+import SignalBadge from '../design-language/SignalBadge'
 import { getCategory } from '../design-language/theme'
 import TrackedItemPage from '../design-language/TrackedItemPage'
 import {
@@ -32,6 +33,13 @@ function supplyLabel(supply, quantity) {
   return ''
 }
 
+function supplyTone(status) {
+  if (status === 'ok') return 'success'
+  if (status === 'soon') return 'warning'
+  if (status === 'low' || status === 'out') return 'danger'
+  return 'meta'
+}
+
 const domain = {
   entity: 'supplement',
   entityLabel: 'Supplement',
@@ -57,16 +65,21 @@ const domain = {
   insightHint: 'Generate an AI-powered review of your stack — interactions, medication checks, and evidence quality.',
   insightViewIcon: 'stack',
   insightViewTitle: 'Supplement Stack Review',
-  insightMeta: (r) => (
-    <>
-      {r.insights?.interactions?.length > 0 && (
-        (() => { const IntIcon = getCategory('interaction').icon; return <span className="meta-chip"><IntIcon size={12} /> {r.insights.interactions.length} interaction{r.insights.interactions.length !== 1 ? 's' : ''}</span> })()
-      )}
-      {r.insights?.medication_flags?.length > 0 && (
-        (() => { const FlagIcon = getCategory('medication_flag').icon; return <span className="meta-chip warning"><FlagIcon size={12} /> {r.insights.medication_flags.length} medication flag{r.insights.medication_flags.length !== 1 ? 's' : ''}</span> })()
-      )}
-    </>
-  ),
+  insightMeta: (r) => [
+    r.insights?.interactions?.length > 0 && {
+      key: 'interactions',
+      icon: getCategory('interaction').icon,
+      category: 'interaction',
+      content: `${r.insights.interactions.length} interaction${r.insights.interactions.length !== 1 ? 's' : ''}`,
+    },
+    r.insights?.medication_flags?.length > 0 && {
+      key: 'medication-flags',
+      icon: getCategory('medication_flag').icon,
+      category: 'medication_flag',
+      tone: 'warning',
+      content: `${r.insights.medication_flags.length} medication flag${r.insights.medication_flags.length !== 1 ? 's' : ''}`,
+    },
+  ].filter(Boolean),
   reportCategory: 'report_supplement',
   reportType: 'supplement_report',
   reportLabel: 'Supplement Report',
@@ -109,16 +122,16 @@ const domain = {
         {[s.brand, s.form, s.dose_mg ? `${s.dose_mg}mg` : '', s.frequency].filter(Boolean).join(' · ')}
       </span>
       {s.supply?.status && s.supply.status !== 'unknown' && (
-        <span className={`badge supply-badge ${s.supply.status}`}>
-          <Package size={12} /> {supplyLabel(s.supply, s.quantity)}
-        </span>
+        <SignalBadge tone={supplyTone(s.supply.status)} icon={Package}>
+          {supplyLabel(s.supply, s.quantity)}
+        </SignalBadge>
       )}
       {s.supply?.status === 'unknown' && supplyLabel(s.supply, s.quantity) && (
-        <span className="badge supply-badge unknown">
-          <Package size={12} /> {supplyLabel(s.supply, s.quantity)}
-        </span>
+        <SignalBadge tone="meta" icon={Package}>
+          {supplyLabel(s.supply, s.quantity)}
+        </SignalBadge>
       )}
-      {s.stopped_at && <span className="stopped-badge">Stopped {new Date(s.stopped_at).toLocaleDateString()}</span>}
+      {s.stopped_at && <SignalBadge tone="danger" variant="status" size="sm">Stopped {new Date(s.stopped_at).toLocaleDateString()}</SignalBadge>}
     </>
   ),
 }

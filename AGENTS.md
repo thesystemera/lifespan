@@ -69,7 +69,7 @@ Domain nouns: `document_sync.py` not `supplement_sync.py`.
 
 ### 8. Integration Naming
 
-`integrations_{service}_{action}` — `integrations_gmail_search`, `integrations_fitbit_sync`.
+Provider sync function names use `start_integrations_{service}_sync()` (for example `start_integrations_calendar_sync`). Chat integration tools are consolidated by provider (`integrations_gmail`, `integrations_drive`, `integrations_calendar`, `integrations_wearable`) with action params inside the tool.
 
 ### 9. No Code Comments
 
@@ -115,14 +115,14 @@ Every LLM result gets cached — including empty ones (`suggestions: []`). The `
 
 ### 15. Chat Tool Consolidation
 
-Supplement tools are exactly four: `query_supplements`, `query_supplement_research`, `create_supplement`, `update_supplement`. No `search_` variant, no `list_researched_` variant.
+The current tool set is registered in `services/chat_tools/__init__.py::_TOOL_ORDER`. Single source of truth - if you're guessing tool names, read that list.
 
-`query_supplement_research` handles all three tiers internally:
-1. `find_canonical()` — local DB exact match (fast)
-2. `autocomplete_service.suggest()` — cached LLM fuzzy match (fast, handles misspellings)
-3. `get_or_research()` — full LLM + web search (slow, only when `auto_research=true`)
+Per-domain entity tools follow the same shape:
+- `query_<domain>` - list/query the user's records (supplements, medications, diagnoses)
+- `manage_<domain>` - create/update/delete a record in one tool (`action` param)
+- `query_entity_research` - shared research lookup across all entity kinds (`kind="supplement" | "medication" | "diagnosis"`)
 
-Pass `supplement_name` as null to list all researched supplements. The tool description tells the AI to use this first for identity resolution, then decide if deep research is warranted based on the user's question depth.
+`query_entity_research` handles all three tiers internally: local canonical match, cached autocomplete fuzzy match, then full research only when `auto_research=true`. Pass an empty name list to enumerate cached research. No separate `search_` or `list_researched_` variants - one tool, one cascade.
 
 ### 16. Chat History — Function Calls Are Messages Too
 
@@ -231,6 +231,23 @@ requirements.txt           ← app code only, no numerical packages
 
 **Adding a type** = one dict entry in `analysis_insights.py` or `analysis_reports.py`. Pages (Insights.jsx, Reports.jsx) and Dashboard tiles auto-discover via API. Zero frontend hardcoding.
 
+### 25. Procurement / Shopping
+
+Procurement is a stack-aware product/value layer, not tracker state. Supplement and medication records keep health facts; procurement maps a canonical stack item to provider product candidates, cached provider facts, and saved purchase picks.
+
+- Provider facts live in `ProcurementProduct`; exact query caches, including negatives/blocked results, live in `ProcurementSearchCache`; user picks live in `ProcurementRecommendation`.
+- iHerb is the current provider. Future stores should follow the provider/ranking flow in `services/procurement.py`, not add frontend scraping or one-off provider logic.
+- Search cache keys are provider + locale + exact query. On cache miss, fetch the provider catalog; do not fall back to broad cached products because cross-contamination is worse than an empty result.
+- Scraping goes through `core/scraper_transport.py`. Rendered Chromium work runs on the scraper worker loop/thread; CPU parsing/ranking uses `asyncio.to_thread()` so the FastAPI event loop stays responsive.
+- Ranking uses Lifespan modes (`overall`, `best_value`, `best_reviewed`, `lowest_price`, `relevance`) from price per active amount/gram, Bayesian review confidence, relevance, dose fit, and availability. iHerb ordering is source data, never authority.
+- Frontend Shopping is stack-aware: canonical autocomplete input, one best row per stack item, expandable alternatives, and a saved purchase shortlist.
+
+### 26. Calendar Integration
+
+Google Calendar is a first-class integration. It uses read-only Calendar OAuth plus userinfo, syncs primary/selected calendars over configured lookback/lookahead windows, and archives events to `CalendarEventArchive`.
+
+Health-looking events create generated appointment `HealthDocument` rows through `create_generated_document()`; generic events stay in the calendar archive for context. `/integrations/sync-stale` includes calendar, and `GET /analysis/sources` exposes calendar counts, health-event counts, and recent events.
+
 ## File Reference
 
 ### Backend Core
@@ -243,6 +260,7 @@ requirements.txt           ← app code only, no numerical packages
 | `core/rate_limit.py` | `RateLimiter` FastAPI dependency |
 | `core/ws_tickets.py` | WebSocket ticket auth |
 | `core/document_filesystem.py` | Document spaces/directories/permissions registry and read/write filters |
+| `core/scraper_transport.py` | Shared HTTP/rendered scraper transport with rotation, pacing, in-flight dedupe, and Chromium worker loop |
 
 ### Backend Models
 | File | Purpose |
@@ -250,7 +268,8 @@ requirements.txt           ← app code only, no numerical packages
 | `models/user.py` | User |
 | `models/health_record.py` | HealthMetric, SupplementStack, SupplementResearch |
 | `models/document.py` | HealthDocument — universal event log, JSONB extracted_data |
-| `models/integration.py` | UserIntegration, EmailSearchProfile, EmailArchive |
+| `models/integration.py` | UserIntegration, EmailSearchProfile, EmailArchive, CalendarEventArchive |
+| `models/procurement.py` | ProcurementProduct, ProcurementSearchCache, ProcurementRecommendation |
 | `models/chat.py` | Conversation, ChatMessage |
 | `models/report.py` | HealthReport |
 | `models/autocomplete.py` | AutocompleteCache (query_hash, embedding, suggestions JSONB) |
@@ -265,21 +284,24 @@ requirements.txt           ← app code only, no numerical packages
 | `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `refresh_credentials()` |
 | `services/processing_hub.py` | `ProgressTracker`, `stage_to_human()`, `ConnectionManager`, `make_group_key()` |
 | `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail_from_storage()`, `generate_filetype_svg()` |
-| `services/supplement_research.py` | `get_or_research()`, `find_canonical()`, `research_supplement()` |
+| `services/research_supplement.py` | `get_or_research()`, `find_canonical()`, `research_supplement()` |
+| `services/procurement.py` | Provider catalog fetch, product normalization, ranking, next-purchase and shortlist logic |
 | `services/autocomplete_service.py` | Universal autocomplete — exact hash + semantic + trigram + LLM, JSON backups |
+| `services/semantic_cache.py` | Shared embedding-cache primitives (`trigram_similarity`, `embed_text`, `md5_hex`, `match_semantic` cascade) reused by Brain context cache and autocomplete |
 | `services/chat_service.py` | `send_message_stream()`, prompt assembly, system cache |
 | `services/tool_loop.py` | `run_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
 | `services/analysis_insights.py` | `INSIGHT_TYPES` — 9 types with label, icon, hint, requires, dashboard_section. `generate_insights_with_tools()`, `_create_insight()` |
 | `services/analysis_reports.py` | `REPORT_TYPES` — 7 types with label, icon, hint, requires, dashboard_section. `generate_report()` |
-| `services/metrics_normalizer.py` | `normalize_metrics_data()` |
+| `services/metric_normalizer.py` | `normalize_metrics_data()` |
 | `services/nuggets.py` | `build_nuggets()` — 13 dashboard nuggets from PSQL aggregates |
 | `services/scorecard.py` | Composite health scoring |
-| `services/anomaly_service.py` | Anomaly detection on metric time series |
+| `services/metric_anomaly_service.py` | Anomaly detection on metric time series |
 | `services/context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
-| `services/diagnosis_research.py` | Diagnosis research pipeline (DeepSeek + web search) |
-| `services/medication_research.py` | Medication research pipeline |
+| `services/research_diagnosis.py` | Diagnosis research pipeline (DeepSeek + web search) |
+| `services/research_medication.py` | Medication research pipeline |
 | `services/research_base.py` | Shared research pipeline base class |
-| `services/integration_setup.py` | Boss prompt-driven setup conversations (Gmail, Drive, Population Norms) |
+| `services/tracked_entity.py` | Shared helpers for supplement/medication/diagnosis grouping, merging, and manual document shapes |
+| `services/boss_conversations.py` | Boss prompt-driven setup conversations (Gmail, Drive, Population Norms) |
 | `services/initial_research.py` | Seed research cache from JSON backups + DB hydration |
 | `services/system_documents.py` | Legal document seeding |
 | `services/unit_normalizer.py` | Unit standardization |
@@ -294,20 +316,24 @@ requirements.txt           ← app code only, no numerical packages
 |------|---------|
 | `chat_tools/__init__.py` | Tool registry, `execute_tool()`, `register_tool()` |
 | `chat_tools/helpers.py` | `TABLE_MODELS`, `_model_to_dict()`, `_sanitize()` |
-| `chat_tools/chat_documents.py` | `query_documents`, `create_document`, `reprocess_document` |
-| `chat_tools/chat_integrations.py` | `integrations_gmail_search`, `integrations_drive_search` |
-| `chat_tools/chat_metrics.py` | `get_metrics`, `get_available_metric_types`, `create_metric` |
-| `chat_tools/chat_supplements.py` | `query_supplements`, `query_supplement_research`, `create_supplement`, `update_supplement` |
-| `chat_tools/chat_medications.py` | `query_medications`, `query_medication_research`, `create_medication`, `update_medication` |
-| `chat_tools/chat_diagnoses.py` | `query_diagnoses`, `query_diagnosis_research`, `create_diagnosis`, `update_diagnosis` |
-| `chat_tools/chat_norms.py` | `query_population_norms` — percentile distributions for age/sex |
-| `chat_tools/chat_anomalies.py` | `query_anomalies` — metric anomaly detection |
-| `chat_tools/chat_system.py` | `describe_table`, `get_record`, `update_record`, `delete_record`, `_resolve_record()` |
-| `chat_tools/chat_visual.py` | `display_visual` (chart/table/note), `clear_scratchpad`, `list_conversations`, `get_messages` |
-| `chat_tools/chat_memory.py` | `list_memories`, `read_memory`, `write_memory`, `delete_memory` |
-| `chat_tools/chat_ui.py` | `get_user_profile`, `get_system_status` |
-| `chat_tools/chat_history.py` | `query_insights`, `query_reports`, `query_chat_history`, `query_document_history`, `delete_document` |
-| `chat_tools/chat_completeness.py` | `query_profile_completeness` |
+| `chat_tools/chat_documents.py` | `query_documents`, `create_document`, `refresh_document` |
+| `chat_tools/chat_integrations.py` | `integrations_gmail`, `integrations_drive`, `integrations_calendar`, `integrations_wearable` |
+| `chat_tools/chat_metrics.py` | `query_metrics`, `query_metric_types`, `create_metric` |
+| `chat_tools/chat_supplements.py` | `query_supplements`, `manage_supplement` |
+| `chat_tools/chat_medications.py` | `query_medications`, `manage_medication` |
+| `chat_tools/chat_diagnoses.py` | `query_diagnoses`, `manage_diagnosis` |
+| `chat_tools/chat_entity_research.py` | `query_entity_research` — unified research lookup across supplement/medication/diagnosis |
+| `chat_tools/chat_procurement.py` | `query_procurement` — product search, product detail, best product, next purchases, saved recommendations; `manage_procurement` — save/remove a saved purchase pick |
+| `chat_tools/chat_norms.py` | `query_metric_norms` — percentile distributions for age/sex |
+| `chat_tools/chat_anomalies.py` | `query_metric_anomalies` — metric anomaly detection |
+| `chat_tools/chat_system.py` | `admin_records` — describe/get/update/delete records by table |
+| `chat_tools/chat_visual.py` | `show_visual` (chart/table/note) |
+| `chat_tools/chat_memory.py` | `query_memories`, `manage_memory` |
+| `chat_tools/chat_ui.py` | `get_user_profile`, `show_app_view` |
+| `chat_tools/chat_history.py` | `query_chat_history`, `query_insights`, `query_reports` |
+| `chat_tools/chat_analysis.py` | `generate_insight`, `generate_report` |
+| `chat_tools/chat_boss.py` | `complete_boss_task` |
+| `chat_tools/chat_completeness.py` | `query_profile_gaps` |
 
 ### Backend Routers
 | File | Purpose |
@@ -319,6 +345,8 @@ requirements.txt           ← app code only, no numerical packages
 | `routers/integrations.py` | `/integrations` — status, sync-stale, disconnect |
 | `routers/gmail.py` | `/integrations/gmail` — OAuth, search, status, setup-chat |
 | `routers/drive.py` | `/integrations/drive` — OAuth, search, status, setup-chat |
+| `routers/calendar.py` | `/integrations/calendar` — OAuth, status, sync, event archive |
+| `routers/procurement.py` | `/procurement` — product search, ranking, next purchases, recommendations |
 | `routers/reports.py` | `/reports` — generate, list, delete |
 | `routers/chat.py` | `/chat` — send, stream, conversations, messages |
 | `routers/voice.py` | `/ws/voice` — WebSocket voice streaming |
@@ -345,9 +373,11 @@ requirements.txt           ← app code only, no numerical packages
 | `services/export_parser/fitbit.py` | Fitbit export parser |
 | `services/export_parser/health_connect.py` | Health Connect export parser |
 
-### Backend — Gmail / Drive / Voice
+### Backend — Calendar / Gmail / Drive / Voice
 | File | Purpose |
 |------|---------|
+| `services/calendar/client_calendar.py` | Google Calendar client — calendars and events |
+| `services/calendar/sync_calendar.py` | Calendar archive sync and health-event document promotion |
 | `services/gmail/client_gmail.py` | `GmailClient` — search, get_message, get_attachment |
 | `services/gmail/parsers.py` | `email_to_markdown()`, `parse_email_date()` |
 | `services/gmail/sync_gmail.py` | `start_integrations_gmail_sync()`, ORM watcher |
@@ -404,6 +434,8 @@ requirements.txt           ← app code only, no numerical packages
 | `design-language/ToggleSwitch.jsx` | Toggle switch component |
 | `design-language/Tooltip.jsx` | Tooltip component |
 | `design-language/TrackedItemPage.jsx` | Unified config-driven page — Stack, Medications, Diagnoses |
+| `design-language/TaskSignal.jsx` | Background task signal indicator |
+| `design-language/AutocompleteInput.jsx` | Debounced autocomplete with portal dropdown and mini info cards |
 | `design-language/UploadProgressList.jsx` | Upload progress list |
 | `design-language/UploadResultTile.jsx` | Upload result card |
 | `design-language/UploadResultsTray.jsx` | Upload results tray |
@@ -423,7 +455,6 @@ requirements.txt           ← app code only, no numerical packages
 | `components/PageShell.jsx` | Shared embedded/page wrapper |
 | `components/DeviceTester.jsx` | Mic/speaker test bar |
 | `components/ErrorBoundary.jsx` | React error boundary |
-| `components/shared/AutocompleteInput.jsx` | Debounced autocomplete with mini info cards |
 
 ### Frontend — Hooks
 | File | Purpose |
@@ -446,7 +477,8 @@ requirements.txt           ← app code only, no numerical packages
 | `pages/Chat.jsx` | Full-page chat view |
 | `pages/Insights.jsx` | AI insights — generate, list, view |
 | `pages/Stack.jsx` | Supplement stack management |
-| `pages/Integrations.jsx` | Integration management — Gmail, Drive, wearables |
+| `pages/Integrations.jsx` | Integration management — Gmail, Drive, Calendar, wearables |
+| `pages/Shopping.jsx` | Stack-aware procurement and product recommendation workspace |
 | `pages/HealthCorrelation.jsx` | Metric correlation explorer |
 | `pages/Reports.jsx` | AI reports — generate, list, view |
 | `pages/Diagnoses.jsx` | Diagnosis tracking |

@@ -62,6 +62,7 @@ _TOOL_ORDER = [
     "manage_supplement",
     "manage_medication",
     "manage_diagnosis",
+    "manage_procurement",
     "manage_memory",
     "generate_insight",
     "generate_report",

@@ -7,15 +7,20 @@ import { getCategory, createCSSInjector } from './theme'
 // Injected once at module load. No CSS file, no build step, no dependency.
 
 const CSS = `
-.tile{background:rgba(18,25,45,.45);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;position:relative;transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut};animation:${ANIM.cardEnter} ${DURATION.slow}ms ${EASING.easeOut} both;will-change:transform}
+.tile{background:rgba(20,28,50,.55);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;position:relative;box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.045);transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut};animation:${ANIM.cardEnter} ${DURATION.slow}ms ${EASING.easeOut} both;will-change:transform}
 .tile[data-category]{border-color:color-mix(in srgb,var(--tile-color,#5eead4) 40%,rgba(255,255,255,.06));background:linear-gradient(145deg,color-mix(in srgb,var(--tile-color,#5eead4) 22%,rgba(18,25,45,.30)) 0%,color-mix(in srgb,var(--tile-color,#5eead4) 6%,rgba(12,18,35,.55)) 100%)}
 .tile[data-category]::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent 0%,var(--tile-color) 20%,var(--tile-color) 80%,transparent 100%);opacity:.55;transition:opacity var(--transition),height ${DURATION.normal}ms;border-radius:var(--radius) var(--radius) 0 0;z-index:1}
 .tile[data-category]:hover::before{opacity:1;height:3px}
 .tile[data-category] h4,.tile[data-category] .tile-header h4,.tile[data-category] .trigger-name{color:var(--tile-color)}
 .tile-inner{position:relative;z-index:1;padding-block:var(--tile-chrome-top-space,0) var(--tile-chrome-bottom-space,0)}
-.tile-watermark{position:absolute;right:-8px;bottom:-8px;opacity:.07;pointer-events:none;z-index:0;transform:rotate(-8deg)}
-.tile-watermarked:hover .tile-watermark{opacity:.12;transition:opacity ${DURATION.slow}ms}
-.tile:hover{border-color:var(--border-visible);box-shadow:var(--shadow-lg);transform:scale(1.01)}
+.tile-backdrop{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.tile-watermark{position:absolute;right:-8px;bottom:-8px;opacity:.09;pointer-events:none;z-index:0;transform:rotate(-8deg);transition:opacity ${DURATION.slow}ms,transform ${DURATION.slow}ms ${EASING.easeSoft}}
+.tile-watermarked:hover .tile-watermark{opacity:.16;transform:rotate(-5deg) scale(1.04)}
+.tile:hover{border-color:var(--border-visible);box-shadow:var(--shadow-lg),inset 0 1px 0 rgba(255,255,255,.045);transform:scale(1.01)}
+.tile[data-category]:hover{border-color:color-mix(in srgb,var(--tile-color,#5eead4) 55%,rgba(255,255,255,.06));box-shadow:var(--shadow-lg),0 0 22px color-mix(in srgb,var(--tile-color,#5eead4) 16%,transparent),inset 0 1px 0 rgba(255,255,255,.045)}
+.tile.tile-clickable{cursor:pointer}
+.tile.tile-clickable:active{transform:scale(.995)}
+.tile.tile-clickable:focus-visible{outline:none;box-shadow:var(--shadow-lg),0 0 0 2px color-mix(in srgb,var(--tile-color,#5eead4) 55%,transparent)}
 .tile.tile-drop-target{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94,234,212,.35),var(--shadow-lg)}
 .tile.tile-drop-target::after{content:'';position:absolute;inset:7px;border:1px dashed rgba(94,234,212,.6);border-radius:calc(var(--radius) - 4px);pointer-events:none;z-index:3;animation:${ANIM.dropTargetPulse} 1s ease-in-out infinite}
 .tile.tile-dragging{opacity:.55;transform:scale(.98)}
@@ -28,6 +33,12 @@ const CSS = `
 .tile.w-half{grid-column:span 2}
 .tile.w-full{grid-column:1/-1}
 .tile.h-tall{grid-row:span 2}
+.tile-grid-flow{display:flex;flex-wrap:wrap;align-items:stretch}
+.tile-grid-flow>.tile{flex:1 1 var(--tile-min,280px);min-width:0;transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut},flex-grow ${DURATION.normal}ms ${EASING.easeSoft},flex-basis ${DURATION.normal}ms ${EASING.easeSoft}}
+.tile-grid-flow>.tile.w-half{flex-grow:2.4}
+.tile-grid-flow>.tile.w-full{flex-basis:100%}
+.tile-grid-flow>.tile:hover{flex-grow:5}
+.tile-grid-flow>.tile:hover~.tile{flex-basis:calc(var(--tile-min,280px) * .5)}
 .tile-position-container{position:absolute;z-index:4;display:flex;gap:.22rem;align-items:center;opacity:0;transition:opacity var(--transition);pointer-events:none}
 .tile-position-container[data-position="top-left"]{top:.25rem;left:.25rem}
 .tile-position-container[data-position="top-right"]{top:.25rem;right:.25rem}
@@ -57,10 +68,10 @@ const CSS = `
 .btn-delete-icon svg{vertical-align:middle}
 .accordion-icon{vertical-align:middle;margin-right:.15rem}
 .spinner-icon{animation:${ANIM.spin} 1.5s linear infinite}
-@media (prefers-reduced-motion:reduce){.tile,.tile.tile-entering,.tile.tile-leaving{animation:none;transition:border-color var(--transition),box-shadow var(--transition)}.tile:hover{transform:none}}
+@media (prefers-reduced-motion:reduce){.tile,.tile.tile-entering,.tile.tile-leaving{animation:none;transition:border-color var(--transition),box-shadow var(--transition)}.tile:hover{transform:none}.tile-watermark{transition:none}.tile-watermarked:hover .tile-watermark{transform:rotate(-8deg)}}
 .tile-spectrum-edge{position:absolute;left:0;top:0;bottom:0;width:7px;background:linear-gradient(to top,hsl(0,85%,42%) 0%,hsl(30,90%,48%) 25%,hsl(52,95%,48%) 50%,hsl(140,55%,42%) 75%,hsl(160,80%,38%) 100%);z-index:2}
 .tile-spectrum-edge .tile-spectrum-dot{position:absolute;left:50%;width:13px;height:13px;border-radius:50%;background:#fff;border:2px solid rgba(0,0,0,.5);transform:translate(-50%,50%);z-index:3;transition:bottom .8s ease}
-@media(max-width:768px){.tile-grid{grid-template-columns:repeat(2,1fr);--tile-gap:0.6rem}.tile{aspect-ratio:1;min-height:0}.tile.w-half,.tile.w-full{grid-column:1/-1;aspect-ratio:auto}.tile.w-half{grid-row:span 2}.tile-grid-compact{grid-template-columns:repeat(4,1fr);grid-auto-rows:auto;--tile-gap:0.4rem}}
+@media(max-width:768px){.tile-grid{grid-template-columns:repeat(2,1fr);--tile-gap:0.6rem}.tile{aspect-ratio:1;min-height:0}.tile.w-half,.tile.w-full{grid-column:1/-1;aspect-ratio:auto}.tile.w-half{grid-row:span 2}.tile-grid-compact{grid-template-columns:repeat(4,1fr);grid-auto-rows:auto;--tile-gap:0.4rem}.tile-grid-flow{--tile-gap:0.6rem}.tile-grid-flow>.tile{flex-basis:calc(50% - 0.3rem);aspect-ratio:1;min-height:0}.tile-grid-flow>.tile.w-half,.tile-grid-flow>.tile.w-full{flex-basis:100%;aspect-ratio:auto}}
 `
 
 const inject = createCSSInjector(CSS)
@@ -113,6 +124,7 @@ export const Tile = memo(function Tile({
   pendingLabel = '',
   edgeSpectrum = null,
   spectrumTitle = '',
+  backdrop = null,
   className = '',
   style: styleProp,
   children,
@@ -129,6 +141,7 @@ export const Tile = memo(function Tile({
     category ? `cat-${category}` : '',
     watermark ? 'tile-watermarked' : '',
     pendingState ? 'tile-pending' : '',
+    rest.onClick ? 'tile-clickable' : '',
     className,
   ].filter(Boolean).join(' ')
 
@@ -227,8 +240,8 @@ export const Tile = memo(function Tile({
     const topCount = actionBuckets['top-left'].length || actionBuckets['top-right'].length
     const bottomCount = actionBuckets['bottom-left'].length || actionBuckets['bottom-right'].length || pendingState
     return {
-      ...styleProp,
       ...(catMeta ? { '--tile-color': catMeta.color } : {}),
+      ...styleProp,
       '--tile-chrome-top-space': topCount ? '2.15rem' : '0px',
       '--tile-chrome-bottom-space': bottomCount ? '2.15rem' : '0px',
     }
@@ -275,6 +288,7 @@ export const Tile = memo(function Tile({
           <span className="tile-spectrum-dot" style={{ bottom: `${edgeSpectrum}%` }} />
         </div>
       )}
+      {backdrop && <div className="tile-backdrop" aria-hidden="true">{backdrop}</div>}
       {watermark && catMeta && (
         <div className="tile-watermark" aria-hidden="true">
           <catMeta.icon size={64} />
@@ -313,6 +327,7 @@ export const TileGrid = memo(function TileGrid({
   orderKey = '',
   reorderable = false,
   motion = true,
+  flow = false,
   style,
   children,
 }) {
@@ -324,6 +339,56 @@ export const TileGrid = memo(function TileGrid({
     key: String(child?.key ?? index),
     index,
   })), [items])
+  const gridRef = useRef(null)
+  const flipState = useRef({ ro: null, rects: new Map() })
+
+  useEffect(() => {
+    if (!motion || typeof ResizeObserver === 'undefined') return undefined
+    if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined
+    const grid = gridRef.current
+    if (!grid) return undefined
+    const state = flipState.current
+    const play = () => {
+      const seen = new Set()
+      for (const el of grid.children) {
+        seen.add(el)
+        const left = el.offsetLeft
+        const top = el.offsetTop
+        const prev = state.rects.get(el)
+        state.rects.set(el, { left, top })
+        if (!prev) continue
+        const dx = prev.left - left
+        const dy = prev.top - top
+        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue
+        if (el.classList.contains('tile-dragging') || el.classList.contains('tile-leaving')) continue
+        el.getAnimations().forEach((animation) => { if (animation.id === 'ls-flip') animation.cancel() })
+        const animation = el.animate([
+          { transform: `translate(${dx}px, ${dy}px)` },
+          { transform: 'none' },
+        ], { duration: 300, easing: EASING.easeSoft })
+        animation.id = 'ls-flip'
+      }
+      for (const el of [...state.rects.keys()]) {
+        if (!seen.has(el)) state.rects.delete(el)
+      }
+    }
+    state.ro = new ResizeObserver(play)
+    state.ro.observe(grid)
+    for (const el of grid.children) state.ro.observe(el)
+    play()
+    return () => {
+      state.ro.disconnect()
+      state.ro = null
+      state.rects.clear()
+    }
+  }, [motion])
+
+  useEffect(() => {
+    const grid = gridRef.current
+    const state = flipState.current
+    if (!grid || !state.ro) return
+    for (const el of grid.children) state.ro.observe(el)
+  })
   const storageKey = orderKey ? `tile-order:${orderKey}` : ''
   const [order, setOrder] = useState([])
   const [draggingKey, setDraggingKey] = useState('')
@@ -502,7 +567,8 @@ export const TileGrid = memo(function TileGrid({
 
   return (
     <div
-      className={`tile-grid ${className}`.trim()}
+      ref={gridRef}
+      className={`tile-grid ${flow ? 'tile-grid-flow' : ''} ${className}`.trim()}
       style={{ ...style, '--tile-min': minTileWidth, '--tile-gap': gap }}
     >
       {rendered}

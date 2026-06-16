@@ -5,7 +5,7 @@ const CSS = `
 
 .chip-selector{display:flex;gap:0.35rem;flex-wrap:wrap}
 .chip-btn{padding:0.25rem 0.65rem;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--text-secondary);font-size:0.75rem;cursor:pointer;transition:all ${DURATION.quick}ms;white-space:nowrap}
-.chip-btn:hover{border-color:rgba(255,255,255,0.2);color:var(--text-primary)}
+.chip-btn:hover{border-color:rgba(255,255,255,0.2);color:var(--text)}
 .chip-btn.active{background:rgba(255,255,255,0.06);border-color:var(--accent);color:var(--accent)}
 `
 

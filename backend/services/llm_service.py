@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import time
 from contextvars import ContextVar
@@ -12,6 +13,7 @@ from google.genai.errors import APIError
 from google.genai.types import HttpOptions
 
 from core.config import get_settings
+from core.background import spawn
 from services import logger
 from services.llm_usage import (
     record_deepseek_usage,
@@ -84,20 +86,17 @@ class LLMCircuitOpen(RuntimeError):
 # ═══════════════════════════════════════════════════════════════════
 
 def resolve_llm(spec: str) -> list[tuple[str, str]]:
-    """Parse "provider:model,provider:model" spec into ordered candidates."""
+    """Resolve a domain field name ("LLM_EXTRACTION") into ordered (provider, model) candidates."""
+    value = getattr(get_settings(), spec)
     return [
         (entry.split(":")[0].strip(), entry.split(":")[1].strip())
-        for entry in spec.split(",")
+        for entry in value.split(",")
         if ":" in entry
     ]
 
 
 def llm_domain_name(spec: str) -> str:
-    s = get_settings()
-    for name in _LLM_DOMAIN_FIELDS:
-        if getattr(s, name, None) == spec:
-            return name
-    return "LLM_UNKNOWN"
+    return spec if spec in _LLM_DOMAIN_FIELDS else "LLM_UNKNOWN"
 
 
 def llm_domain_label(spec: str) -> str:
@@ -166,20 +165,12 @@ def pick_llm(spec: str, task: str = "") -> tuple[str, str]:
 
 
 def _domain_config(spec: str) -> tuple[float, int]:
-    """Return (temperature, max_tokens) owned by this domain spec."""
+    """Return (temperature, max_tokens) owned by this domain field name."""
     s = get_settings()
-    _map = {
-        s.LLM_EXTRACTION:   (s.LLM_EXTRACTION_TEMPERATURE,   s.LLM_EXTRACTION_MAX_TOKENS),
-        s.LLM_RESEARCH:     (s.LLM_RESEARCH_TEMPERATURE,     s.LLM_RESEARCH_MAX_TOKENS),
-        s.LLM_AUTOCOMPLETE: (s.LLM_AUTOCOMPLETE_TEMPERATURE, s.LLM_AUTOCOMPLETE_MAX_TOKENS),
-        s.LLM_CONTEXT:      (s.LLM_CONTEXT_TEMPERATURE,      s.LLM_CONTEXT_MAX_TOKENS),
-        s.LLM_ANALYSIS:     (s.LLM_ANALYSIS_TEMPERATURE,     s.LLM_ANALYSIS_MAX_TOKENS),
-        s.LLM_VOICE:        (s.LLM_VOICE_TEMPERATURE,        s.LLM_VOICE_MAX_TOKENS),
-        s.LLM_CHAT:         (s.LLM_CHAT_TEMPERATURE,         s.LLM_CHAT_MAX_TOKENS),
-        s.LLM_CHAT_LOW:     (s.LLM_CHAT_LOW_TEMPERATURE,     s.LLM_CHAT_LOW_MAX_TOKENS),
-        s.LLM_CHAT_HIGH:    (s.LLM_CHAT_HIGH_TEMPERATURE,    s.LLM_CHAT_HIGH_MAX_TOKENS),
-    }
-    return _map.get(spec, (s.LLM_RESEARCH_TEMPERATURE, s.LLM_RESEARCH_MAX_TOKENS))
+    return (
+        getattr(s, f"{spec}_TEMPERATURE", s.LLM_RESEARCH_TEMPERATURE),
+        getattr(s, f"{spec}_MAX_TOKENS", s.LLM_RESEARCH_MAX_TOKENS),
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -358,6 +349,11 @@ def gemini_thinking_config(model: str, extended_thinking: bool, thinking_budget:
     return types.ThinkingConfig(thinking_budget=0)
 
 
+def _is_cache_missing_error(err: Exception) -> bool:
+    msg = str(err).lower()
+    return "cachedcontent not found" in msg or ("cached" in msg and "permission_denied" in msg)
+
+
 # ═══════════════════════════════════════════════════════════════════
 # Internal: provider-specific stream parsers
 # ═══════════════════════════════════════════════════════════════════
@@ -389,7 +385,7 @@ async def _parse_deepseek_sse_chunk(chunk_data: dict, buffers: dict, on_text, on
         if on_thinking:
             maybe = on_thinking(reasoning)
             if asyncio.iscoroutine(maybe):
-                asyncio.create_task(maybe)
+                spawn(maybe)
     elif buffers.get("debug_first_delta") is None:
         buffers["debug_first_delta"] = sorted(delta.keys())
 
@@ -699,30 +695,45 @@ async def llm_chat(
 
     if provider == "gemini":
         used_model = model
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            max_output_tokens=max_tokens or settings.LLM_CHAT_MAX_TOKENS,
-            thinking_config=thinking_config or gemini_thinking_config(used_model, False),
-        )
-        if cached_content:
-            config.cached_content = cached_content
-        else:
-            config.system_instruction = system_prompt
-            if tools:
-                config.tools = tools
-
         contents = to_gemini_contents(messages) if _needs_gemini_conversion(messages) else messages
         msg_count = len(contents) if isinstance(contents, list) else 1
 
-        async def _call():
-            logger.llm("%s gemini request model=%s msgs=%d tools=%d thinking=%s%s",
-                       task, used_model, msg_count, len(tools) if tools else 0,
-                       thinking_config is not None,
-                       " (cached)" if cached_content else "")
-            return await _stream_gemini(used_model, contents, config, task, on_text, on_thinking, timeout)
+        def _build_config(use_cache: bool) -> types.GenerateContentConfig:
+            config = types.GenerateContentConfig(
+                temperature=temperature,
+                max_output_tokens=max_tokens or settings.LLM_CHAT_MAX_TOKENS,
+                thinking_config=thinking_config or gemini_thinking_config(used_model, False),
+            )
+            if use_cache and cached_content:
+                config.cached_content = cached_content
+            else:
+                config.system_instruction = system_prompt
+                if tools:
+                    config.tools = tools
+            return config
 
-        return await retry_with_backoff(_call, task=task, model=used_model, provider="gemini", on_retry=on_retry,
-                                        max_retries=settings.LLM_CHAT_MAX_RETRIES)
+        async def _run(use_cache: bool):
+            config = _build_config(use_cache)
+
+            async def _call():
+                logger.llm("%s gemini request model=%s msgs=%d tools=%d thinking=%s%s",
+                           task, used_model, msg_count, len(tools) if tools else 0,
+                           thinking_config is not None,
+                           " (cached)" if use_cache and cached_content else "")
+                return await _stream_gemini(used_model, contents, config, task, on_text, on_thinking, timeout)
+
+            return await retry_with_backoff(_call, task=task, model=used_model, provider="gemini", on_retry=on_retry,
+                                            max_retries=settings.LLM_CHAT_MAX_RETRIES)
+
+        if cached_content:
+            try:
+                return await _run(use_cache=True)
+            except (RuntimeError, APIError) as e:
+                if not _is_cache_missing_error(e):
+                    raise
+                logger.warning("%s cached content rejected (expired/evicted) — retrying inline with system prompt", task)
+            return await _run(use_cache=False)
+        return await _run(use_cache=False)
 
     raise ValueError(f"Unknown provider: {provider}")
 
@@ -732,6 +743,7 @@ async def _llm_generate_once(
     spec: str,
     task: str = LLMTask.UNKNOWN.value,
     system: str = "",
+    cached_content: str | None = None,
     prompt: str | None = None,
     images: list[tuple[bytes, str]] | None = None,
     pdfs: list[tuple[bytes, str]] | None = None,
@@ -848,13 +860,15 @@ async def _llm_generate_once(
                     _thinking_budget_for(spec),
                 ) if effective_thinking else None,
             )
-            if system:
+            if cached_content:
+                config.cached_content = cached_content
+            elif system:
                 config.system_instruction = system
             if json_mode or response_schema is not None:
                 config.response_mime_type = "application/json"
             if response_schema is not None:
                 config.response_schema = response_schema
-            if ground_with_search:
+            if ground_with_search and not cached_content:
                 config.tools = [types.Tool(google_search=types.GoogleSearch())]
 
         if (images or pdfs) and contents is None:
@@ -911,6 +925,7 @@ async def llm_generate(
     spec: str,
     task: str = LLMTask.UNKNOWN.value,
     system: str = "",
+    cached_content: str | None = None,
     prompt: str | None = None,
     images: list[tuple[bytes, str]] | None = None,
     pdfs: list[tuple[bytes, str]] | None = None,
@@ -935,6 +950,7 @@ async def llm_generate(
                 spec=spec,
                 task=task,
                 system=system,
+                cached_content=cached_content,
                 prompt=prompt,
                 images=images,
                 pdfs=pdfs,
@@ -968,21 +984,29 @@ async def llm_json(
     *,
     spec: str | None = None,
     task: str = LLMTask.UNKNOWN.value,
+    system: str = "",
+    cached_content: str | None = None,
     thinking: bool | None = None,
+    ground_with_search: bool = True,
     on_thinking: Callable[[str], Any] | None = None,
     on_retry: Callable[[dict], Any] | None = None,
 ) -> dict | None:
-    """Single prompt → parsed JSON dict. Domain spec owns all LLM config."""
-    effective_spec = spec or settings.LLM_RESEARCH
+    """Single prompt → parsed JSON dict. Domain spec owns all LLM config.
+
+    `system` + `cached_content` enable the SSOT system-prompt cache: put the static
+    instructions (and any schema) in `system` and the dynamic input in `prompt`."""
+    effective_spec = spec or "LLM_RESEARCH"
     text = await llm_generate(
         spec=effective_spec,
+        system=system,
+        cached_content=cached_content,
         prompt=prompt,
         task=task,
         json_mode=True,
         thinking=thinking,
         on_thinking=on_thinking,
         on_retry=on_retry,
-        ground_with_search=True,
+        ground_with_search=ground_with_search,
     )
     if not text:
         return None
@@ -1015,6 +1039,64 @@ async def gemini_create_cache(model: str, config, task: str = LLMTask.UNKNOWN.va
         logger.llm("%s cache created model=%s name=%s cached_tokens=%d", task, model, getattr(cache, "name", "?"), cached_tokens)
         return cache
     return await retry_with_backoff(_call, task=task, max_retries=0, model=model, provider="gemini")
+
+
+_SYSTEM_CACHE_MEMO: dict[str, tuple[str | None, float]] = {}
+
+
+def _system_cache_ttl_seconds() -> float:
+    raw = (settings.GEMINI_CACHE_TTL or "").strip().lower().rstrip("s")
+    try:
+        return float(raw)
+    except ValueError:
+        return 86400.0
+
+
+def system_cache_key(system_instruction: str, *, extra: Any = None) -> str:
+    payload = json.dumps({"system": system_instruction, "extra": extra}, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+async def get_system_cache(
+    spec: str,
+    system_instruction: str,
+    *,
+    tools: list | None = None,
+    extra: Any = None,
+    display_prefix: str = "llm",
+    task: str = LLMTask.UNKNOWN.value,
+) -> str | None:
+    """SSOT provider system-prompt cache. Hash-keyed (changing the prompt, schema,
+    or `extra` invalidates), memoized with TTL, gemini-only. Returns the cache name,
+    or None when caching is unavailable (disabled, non-gemini, unsupported model, or
+    the static prefix is below the provider minimum) so the caller proceeds uncached."""
+    if not settings.GEMINI_CACHE_ENABLED or not system_instruction:
+        return None
+    provider, model = pick_llm(spec, task)
+    if provider != "gemini" or model in settings.CHAT_CACHE_UNSUPPORTED_MODELS:
+        return None
+    key = f"{display_prefix}:{spec}:{model}:{system_cache_key(system_instruction, extra=extra)}"
+    memo = _SYSTEM_CACHE_MEMO.get(key)
+    if memo and memo[1] > time.monotonic():
+        return memo[0]
+    ttl_expiry = time.monotonic() + _system_cache_ttl_seconds() * 0.9
+    config = types.CreateCachedContentConfig(
+        system_instruction=system_instruction,
+        tools=tools,
+        display_name=key.replace(":", "_").replace(".", "_")[:120],
+        ttl=settings.GEMINI_CACHE_TTL,
+    )
+    try:
+        cache = await gemini_create_cache(model=model, config=config, task=task)
+    except (httpx.HTTPError, APIError, OSError, RuntimeError, ValueError) as e:
+        logger.llm("system cache skipped spec=%s: %s: %s", spec, type(e).__name__, e)
+        _SYSTEM_CACHE_MEMO[key] = (None, ttl_expiry)
+        return None
+    name = getattr(cache, "name", None) if cache else None
+    _SYSTEM_CACHE_MEMO[key] = (name, ttl_expiry)
+    if name:
+        logger.llm("System cache ready key=%s name=%s", key, name)
+    return name
 
 
 def gemini_create_cache_sync(model: str, config, task: str = LLMTask.UNKNOWN.value):

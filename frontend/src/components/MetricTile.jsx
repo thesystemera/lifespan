@@ -1,13 +1,15 @@
 import { useState, useMemo, memo } from 'react'
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip,
-  ResponsiveContainer, AreaChart, Area, BarChart, Bar,
+  LineChart, Line, XAxis, YAxis, CartesianGrid,
+  ResponsiveContainer, AreaChart, Area, BarChart, Bar, Tooltip,
 } from 'recharts'
 import { Moon, HeartPulse, Activity, Footprints, Flame, Zap, Maximize2 } from 'lucide-react'
-import { createCSSInjector, CHART, CHART_MARGIN, CHART_TICK, CHART_TOOLTIP_STYLE, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS, dateRangeLabel } from '../design-language/theme'
+import { createCSSInjector, CHART, CHART_MARGIN, CHART_TICK, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS, dateRangeLabel, SLEEP_COLORS, HR_COLORS, VITALITY_COLORS } from '../design-language/theme'
 import { ANIM, DURATION, initMotion } from '../design-language/motion'
 import DlTooltip from '../design-language/Tooltip'
 import ChipSelector from '../design-language/ChipSelector'
+import SignalBadge from '../design-language/SignalBadge'
+import { chartTooltipProps, ChartViewport, StaleDataHint } from '../design-language/ChartShell'
 import { CompositionBar, RangeBar } from '../design-language/CompositionBar'
 import HealthGauge from '../design-language/HealthGauge'
 import NightDetailModal from '../design-language/NightDetailModal'
@@ -40,9 +42,6 @@ function xRange(data) {
   return [data[0]?.date, data[data.length - 1]?.date]
 }
 
-const SLEEP_COLORS = { deep: '#1e40af', light: '#60a5fa', rem: '#06b6d4', awake: '#f59e0b' }
-const HR_COLORS = { resting: '#a855f7', avg: '#38bdf8', max: '#ef4444', min: '#22c55e' }
-const VITALITY_COLORS = { activity: '#f59e0b', sleep: '#3b82f6', shr: '#06b6d4', shrv: '#a855f7' }
 const CSS =`
 .metric-tile{--mt-pad:.9rem;--mt-divider:1px solid color-mix(in srgb, var(--tile-color, #5eead4) 12%, var(--border))}
 .metric-tile.expanded{padding-bottom:0}
@@ -51,7 +50,7 @@ const CSS =`
 .rich-row > *{min-width:0}
 .rich-stat{display:flex;flex-direction:column;gap:.1rem;line-height:1.15}
 .rich-stat-label{font-size:.58rem;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);white-space:nowrap}
-.rich-stat-val{font-size:.95rem;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rich-stat-val{font-size:1.08rem;font-weight:650;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rich-stat-sub{font-size:.65rem;color:var(--text-muted);font-variant-numeric:tabular-nums;font-weight:400;margin-left:.2rem}
 .metric-hero{display:flex;align-items:center;gap:1rem;padding:.4rem var(--mt-pad) .8rem;border-bottom:var(--mt-divider)}
 .metric-hero .hero-stack{display:flex;flex-direction:column;gap:.15rem;flex:0 0 auto;min-width:80px}
@@ -60,6 +59,7 @@ const CSS =`
 .metric-section + .metric-section{border-top:var(--mt-divider)}
 .metric-section .section-title{margin:0 0 .65rem;font-size:.65rem;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:600;display:flex;align-items:center;gap:.4rem}
 .metric-section .section-title svg{opacity:.7}
+.metric-section .section-title .chart-stale-hint{margin-left:auto}
 .metric-section .norm-chart-legend{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;margin:-.35rem 0 .65rem;font-size:.62rem;color:var(--text-secondary);font-weight:650}
 .norm-legend-item{display:inline-flex;align-items:center;gap:.28rem;white-space:nowrap}
 .norm-legend-item span{width:18px;height:7px;border-radius:2px;border:1px solid currentColor;display:inline-block}
@@ -69,8 +69,6 @@ const CSS =`
 .norm-legend-item.median span{height:0;border-top:2px dashed currentColor;background:transparent}
 .metric-section .stat-strip{display:flex;flex-wrap:wrap;gap:.55rem 1.1rem;margin-top:.65rem;padding-top:.6rem;border-top:1px dashed color-mix(in srgb, var(--text-muted) 22%, transparent)}
 .metric-footer{border-top:var(--mt-divider);padding:.45rem var(--mt-pad);display:flex;justify-content:flex-end;gap:.7rem;flex-wrap:wrap}
-.expanded-chart-wrap{height:240px;width:100%}
-.expanded-chart-tall{height:300px}
 .norm-sidebar{flex:0 1 auto;min-width:180px;max-width:380px;padding-left:1.25rem;margin-left:.25rem;border-left:1px solid color-mix(in srgb,var(--tile-color,#5eead4) 14%,transparent);animation:${ANIM.fadeIn} ${DURATION.glacial}ms ease .15s backwards;line-height:1.55}
 .norm-sidebar .ns-summary{font-size:.68rem;font-style:italic;color:var(--tile-color,#5eead4);opacity:.55;margin:0 0 .45rem}
 .norm-sidebar .ns-row{display:flex;gap:.4rem;font-size:.64rem;color:var(--text-muted);margin:0 0 .15rem}
@@ -98,7 +96,7 @@ const CSS =`
 .sleep-timeline-axis{display:flex;justify-content:space-between;font-size:.65rem;color:var(--text-muted);font-variant-numeric:tabular-nums;padding:0 .15rem}
 .sleep-timeline-expand{position:absolute;top:6px;right:6px;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:4px;background:rgba(0,0,0,.4);color:var(--text-muted);opacity:0;transition:opacity ${DURATION.quick}ms, color ${DURATION.quick}ms;pointer-events:none}
 .sleep-timeline-bar.clickable:hover .sleep-timeline-expand{opacity:1;color:var(--text)}
-@media(max-width:768px){.metric-tile{--mt-pad:0.5rem}.expanded-chart-wrap{height:200px}.expanded-chart-tall{height:260px}}
+@media(max-width:768px){.metric-tile{--mt-pad:0.5rem}}
 @media (prefers-reduced-motion:reduce){.norm-sidebar,.tile-vit-sub-fill,.sleep-timeline-bar,.sleep-timeline-seg,.sleep-timeline-expand{animation:none;transition:none}}
 `
 
@@ -233,13 +231,20 @@ function buildHalfPanel(metricType, pv, display) {
   }
 }
 
-function SectionTitle({ icon: Icon, children }) {
+function SectionTitle({ icon: Icon, hint, children }) {
   return (
     <h5 className="section-title">
       {Icon && <Icon size={13} />}
       <span>{children}</span>
+      {hint}
     </h5>
   )
+}
+
+function lastPointDate(data) {
+  if (!data?.length) return null
+  const last = data[data.length - 1]
+  return last.fullDate || last.date || null
 }
 
 function commonXAxis(data) {
@@ -351,11 +356,10 @@ const ExpandedSleep = memo(function ExpandedSleep({ data, chartKey, smoothWindow
       )}
       {modalOpen && <NightDetailModal pv={pv} recordedAt={recordedAt} onClose={() => setModalOpen(false)} />}
       <div className="metric-section">
-        <SectionTitle icon={Moon}>Sleep stages — {dateRangeLabel(dateRange)}</SectionTitle>
+        <SectionTitle icon={Moon} hint={<StaleDataHint lastDate={lastPointDate(data)} />}>Sleep stages — {dateRangeLabel(dateRange)}</SectionTitle>
         <NormLegend norm={norm} />
-        <div className="expanded-chart-wrap expanded-chart-tall">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={data} stackOffset="none" margin={CHART_MARGIN}>
+        <ChartViewport tall>
+          <AreaChart data={data} stackOffset="none" margin={CHART_MARGIN}>
               <defs>
                 {Object.entries(SLEEP_COLORS).map(([k, c]) => (
                   <linearGradient key={k} id={`sleep-grad-${chartKey}-${k}`} x1="0" y1="0" x2="0" y2="1">
@@ -367,16 +371,15 @@ const ExpandedSleep = memo(function ExpandedSleep({ data, chartKey, smoothWindow
               <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
               <XAxis {...xAxis} />
               <YAxis {...commonYAxis({ domain: yDomain, tickFormatter: (v) => `${Math.round(v / 60)}h` })} />
-              <RechartsTooltip contentStyle={CHART_TOOLTIP_STYLE} labelFormatter={fmtChartDate} formatter={(v, name) => [fmtMin(v), name]} />
+              <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: (v, name) => [fmtMin(v), name] })} />
               {renderNormBands(norm, metricUnit, yDomain, x1, x2)}
               <Area type="monotone" dataKey="deep_minutes" name="Deep" stackId="1" stroke={SLEEP_COLORS.deep} fill={`url(#sleep-grad-${chartKey}-deep)`} isAnimationActive={false} />
               <Area type="monotone" dataKey="rem_minutes" name="REM" stackId="1" stroke={SLEEP_COLORS.rem} fill={`url(#sleep-grad-${chartKey}-rem)`} isAnimationActive={false} />
               <Area type="monotone" dataKey="light_minutes" name="Light" stackId="1" stroke={SLEEP_COLORS.light} fill={`url(#sleep-grad-${chartKey}-light)`} isAnimationActive={false} />
               <Area type="monotone" dataKey="awake_minutes" name="Awake" stackId="1" stroke={SLEEP_COLORS.awake} fill={`url(#sleep-grad-${chartKey}-awake)`} isAnimationActive={false} />
               {renderNormLines(norm, metricUnit, yDomain)}
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
+          </AreaChart>
+        </ChartViewport>
         <div className="stat-strip">
           <div className="rich-stat"><span className="rich-stat-label" style={{ color: SLEEP_COLORS.deep }}>Deep avg</span><span className="rich-stat-val">{avgs.deep != null ? fmtMin(avgs.deep) : '—'}</span></div>
           <div className="rich-stat"><span className="rich-stat-label" style={{ color: SLEEP_COLORS.rem }}>REM avg</span><span className="rich-stat-val">{avgs.rem != null ? fmtMin(avgs.rem) : '—'}</span></div>
@@ -409,11 +412,10 @@ const ExpandedHR = memo(function ExpandedHR({ data, smoothWindow, onChangeSmooth
   return (
     <>
       <div className="metric-section">
-        <SectionTitle icon={HeartPulse}>Heart rate — {dateRangeLabel(dateRange)}</SectionTitle>
+        <SectionTitle icon={HeartPulse} hint={<StaleDataHint lastDate={lastPointDate(data)} />}>Heart rate — {dateRangeLabel(dateRange)}</SectionTitle>
         <NormLegend norm={norm} />
-        <div className="expanded-chart-wrap expanded-chart-tall">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={data} margin={CHART_MARGIN}>
+        <ChartViewport tall>
+          <AreaChart data={data} margin={CHART_MARGIN}>
               <defs>
                 <linearGradient id="hr-range-grad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor={HR_COLORS.max} stopOpacity={0.25} />
@@ -423,7 +425,7 @@ const ExpandedHR = memo(function ExpandedHR({ data, smoothWindow, onChangeSmooth
               <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
               <XAxis {...xAxis} />
               <YAxis {...commonYAxis({ domain: yDomain })} />
-              <RechartsTooltip contentStyle={CHART_TOOLTIP_STYLE} labelFormatter={fmtChartDate} formatter={tooltipFmt} />
+              <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: tooltipFmt })} />
               {renderNormBands(norm, metricUnit, yDomain, x1, x2)}
               {stats.hasRange && <Area type="monotone" dataKey="max" stackId="band" stroke="none" fill="url(#hr-range-grad)" isAnimationActive={false} />}
               {stats.hasRange && <Area type="monotone" dataKey="min" stackId="band" stroke="none" fill={CHART.tooltipBg} isAnimationActive={false} />}
@@ -432,9 +434,8 @@ const ExpandedHR = memo(function ExpandedHR({ data, smoothWindow, onChangeSmooth
               <Line type="monotone" dataKey="max" name="Max" stroke={HR_COLORS.max} strokeWidth={1} strokeDasharray="3 3" dot={false} isAnimationActive={false} />
               <Line type="monotone" dataKey="min" name="Min" stroke={HR_COLORS.min} strokeWidth={1} strokeDasharray="3 3" dot={false} isAnimationActive={false} />
               {renderNormLines(norm, metricUnit, yDomain)}
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
+          </AreaChart>
+        </ChartViewport>
         <div className="stat-strip">
           {stats.r != null && <div className="rich-stat"><span className="rich-stat-label" style={{ color: HR_COLORS.resting }}>Resting avg</span><span className="rich-stat-val">{Math.round(stats.r)}</span></div>}
           {stats.a != null && <div className="rich-stat"><span className="rich-stat-label" style={{ color: HR_COLORS.avg }}>Daily avg</span><span className="rich-stat-val">{Math.round(stats.a)}</span></div>}
@@ -460,11 +461,10 @@ const ExpandedVitality = memo(function ExpandedVitality({ data, smoothWindow, on
   return (
     <>
       <div className="metric-section">
-        <SectionTitle icon={Zap}>Vitality &amp; sub-scores — {dateRangeLabel(dateRange)}</SectionTitle>
+        <SectionTitle icon={Zap} hint={<StaleDataHint lastDate={lastPointDate(data)} />}>Vitality &amp; sub-scores — {dateRangeLabel(dateRange)}</SectionTitle>
         <NormLegend norm={norm} />
-        <div className="expanded-chart-wrap expanded-chart-tall">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={data} margin={CHART_MARGIN}>
+        <ChartViewport tall>
+          <AreaChart data={data} margin={CHART_MARGIN}>
               <defs>
                 <linearGradient id="vit-grad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#22c55e" stopOpacity={0.45} />
@@ -474,7 +474,7 @@ const ExpandedVitality = memo(function ExpandedVitality({ data, smoothWindow, on
               <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
               <XAxis {...xAxis} />
               <YAxis {...commonYAxis({ domain: [0, 100], width: 36 })} />
-              <RechartsTooltip contentStyle={CHART_TOOLTIP_STYLE} labelFormatter={fmtChartDate} formatter={tooltipFmt} />
+              <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: tooltipFmt })} />
               {renderNormBands(norm, metricUnit, [0, 100], x1, x2)}
               <Area type="monotone" dataKey="total" name="Total" stroke="#22c55e" strokeWidth={2.5} fill="url(#vit-grad)" isAnimationActive={false} />
               <Line type="monotone" dataKey="activity" name="Activity" stroke={VITALITY_COLORS.activity} strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} />
@@ -482,9 +482,8 @@ const ExpandedVitality = memo(function ExpandedVitality({ data, smoothWindow, on
               <Line type="monotone" dataKey="shr" name="SHR" stroke={VITALITY_COLORS.shr} strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} />
               <Line type="monotone" dataKey="shrv" name="SHRV" stroke={VITALITY_COLORS.shrv} strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} />
               {renderNormLines(norm, metricUnit, [0, 100])}
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
+          </AreaChart>
+        </ChartViewport>
         <div className="stat-strip">
           {['activity', 'sleep', 'shr', 'shrv'].map((k) => (
             <div key={k} className="rich-stat">
@@ -520,21 +519,19 @@ const ExpandedSteps = memo(function ExpandedSteps({ data, smoothWindow, onChange
   return (
     <>
       <div className="metric-section">
-        <SectionTitle icon={Footprints}>Daily steps — {dateRangeLabel(dateRange)}</SectionTitle>
+        <SectionTitle icon={Footprints} hint={<StaleDataHint lastDate={lastPointDate(data)} />}>Daily steps — {dateRangeLabel(dateRange)}</SectionTitle>
         <NormLegend norm={norm} />
-        <div className="expanded-chart-wrap expanded-chart-tall">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data} margin={CHART_MARGIN}>
+        <ChartViewport tall>
+          <BarChart data={data} margin={CHART_MARGIN}>
               <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} vertical={false} />
               <XAxis {...xAxis} />
               <YAxis {...commonYAxis({ domain: yDomain, width: 50 })} />
-              <RechartsTooltip contentStyle={CHART_TOOLTIP_STYLE} labelFormatter={fmtChartDate} formatter={(v) => (typeof v === 'number' ? v.toLocaleString() : v)} />
+              <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: (v) => (typeof v === 'number' ? v.toLocaleString() : v) })} />
               {renderNormBands(norm, metricUnit, yDomain, x1, x2)}
               <Bar dataKey="total_steps" name="Steps" fill="#38bdf8" radius={[3, 3, 0, 0]} isAnimationActive={false} />
               {renderNormLines(norm, metricUnit, yDomain)}
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+          </BarChart>
+        </ChartViewport>
         <div className="stat-strip">
           {stats.stepsAvg != null && <div className="rich-stat"><span className="rich-stat-label">Daily avg</span><span className="rich-stat-val">{Math.round(stats.stepsAvg).toLocaleString()}</span></div>}
           {stats.distAvg != null && <div className="rich-stat"><span className="rich-stat-label">Distance avg</span><span className="rich-stat-val">{(stats.distAvg / 1000).toFixed(1)}<span className="rich-stat-sub">km</span></span></div>}
@@ -590,16 +587,15 @@ const GenericExpanded = memo(function GenericExpanded({ data, metricType, smooth
   return (
     <>
       <div className="metric-section">
-        <SectionTitle icon={Icon}>{getDisplayName(metricType)} — {dateRangeLabel(dateRange)}</SectionTitle>
+        <SectionTitle icon={Icon} hint={<StaleDataHint lastDate={lastPointDate(data)} />}>{getDisplayName(metricType)} — {dateRangeLabel(dateRange)}</SectionTitle>
         <NormLegend norm={norm} />
-        <div className="expanded-chart-wrap expanded-chart-tall">
-          <ResponsiveContainer width="100%" height="100%">
-            {series ? (
+        <ChartViewport tall>
+          {series ? (
               <LineChart data={data} margin={CHART_MARGIN}>
                 <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
                 <XAxis {...xAxis} />
                 <YAxis {...commonYAxis({ domain: yDomain })} />
-                <RechartsTooltip contentStyle={CHART_TOOLTIP_STYLE} labelFormatter={fmtChartDate} formatter={tooltipFmt} />
+                <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: tooltipFmt })} />
                 {series.map((s) => (
                   <Line key={s.key} type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
                 ))}
@@ -616,14 +612,13 @@ const GenericExpanded = memo(function GenericExpanded({ data, metricType, smooth
                 <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
                 <XAxis {...xAxis} />
                 <YAxis {...commonYAxis({ domain: yDomain })} />
-                <RechartsTooltip contentStyle={CHART_TOOLTIP_STYLE} labelFormatter={fmtChartDate} formatter={tooltipFmt} />
+                <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: tooltipFmt })} />
                 {renderNormBands(norm, metricUnit, yDomain, x1, x2)}
                 <Area type="monotone" dataKey="value" stroke="#38bdf8" fill={`url(#grad-${metricType})`} strokeWidth={2} isAnimationActive={false} />
                 {renderNormLines(norm, metricUnit, yDomain)}
               </AreaChart>
-            )}
-          </ResponsiveContainer>
-        </div>
+          )}
+        </ChartViewport>
         {series && seriesAvgs && (
           <div className="stat-strip">
             {series.map((s) => (
@@ -763,10 +758,10 @@ const MetricTile = memo(function MetricTile({ metricType, metric, history, chart
         <h4><DlTooltip content={norm?.summary}>{name}</DlTooltip></h4>
         <div className="tile-header-right">
           {trend && !useVitalityHeadline && (
-            <span className={`trend-badge ${trend.direction}`}>
-              {trend.direction === 'up' ? '↑' : trend.direction === 'down' ? '↓' : '→'}
+            <SignalBadge tone={trend.direction === 'up' ? 'success' : trend.direction === 'down' ? 'danger' : 'meta'} size="sm">
+              {trend.direction === 'up' ? '+' : trend.direction === 'down' ? '-' : ''}
               {Math.abs(trend.change).toFixed(0)}%
-            </span>
+            </SignalBadge>
           )}
         </div>
       </div>

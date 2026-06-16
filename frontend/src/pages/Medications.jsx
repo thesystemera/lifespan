@@ -1,5 +1,6 @@
 import { Tile } from '../design-language/Tile'
 import HealthGauge from '../design-language/HealthGauge'
+import SignalBadge from '../design-language/SignalBadge'
 import { getCategory } from '../design-language/theme'
 import TrackedItemPage from '../design-language/TrackedItemPage'
 import {
@@ -64,16 +65,21 @@ const domain = {
   insightHint: 'AI-powered review of your medications — interactions, evidence quality, and polypharmacy check.',
   insightViewIcon: 'medications',
   insightViewTitle: 'Medication Review',
-  insightMeta: (r) => (
-    <>
-      {r.insights?.interactions?.length > 0 && (
-        (() => { const IntIcon = getCategory('interaction').icon; return <span className="meta-chip"><IntIcon size={12} /> {r.insights.interactions.length} interaction{r.insights.interactions.length !== 1 ? 's' : ''}</span> })()
-      )}
-      {r.insights?.polypharmacy_flags?.length > 0 && (
-        (() => { const FlagIcon = getCategory('medication_flag').icon; return <span className="meta-chip warning"><FlagIcon size={12} /> {r.insights.polypharmacy_flags.length} polypharmacy flag{r.insights.polypharmacy_flags.length !== 1 ? 's' : ''}</span> })()
-      )}
-    </>
-  ),
+  insightMeta: (r) => [
+    r.insights?.interactions?.length > 0 && {
+      key: 'interactions',
+      icon: getCategory('interaction').icon,
+      category: 'interaction',
+      content: `${r.insights.interactions.length} interaction${r.insights.interactions.length !== 1 ? 's' : ''}`,
+    },
+    r.insights?.polypharmacy_flags?.length > 0 && {
+      key: 'polypharmacy-flags',
+      icon: getCategory('medication_flag').icon,
+      category: 'medication_flag',
+      tone: 'warning',
+      content: `${r.insights.polypharmacy_flags.length} polypharmacy flag${r.insights.polypharmacy_flags.length !== 1 ? 's' : ''}`,
+    },
+  ].filter(Boolean),
   reportCategory: 'report_medication',
   reportType: 'medication_report',
   reportLabel: 'Medication Report',
@@ -111,7 +117,7 @@ const domain = {
       </span>
       {m.prescriber && <span className="supp-dose">{m.prescriber}</span>}
       {m.reason && <span className="supp-dose">For: {m.reason}</span>}
-      {m.stopped_at && <span className="stopped-badge">Stopped {new Date(m.stopped_at).toLocaleDateString()}</span>}
+      {m.stopped_at && <SignalBadge tone="danger" variant="status" size="sm">Stopped {new Date(m.stopped_at).toLocaleDateString()}</SignalBadge>}
     </>
   ),
 }

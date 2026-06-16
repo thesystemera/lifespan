@@ -16,6 +16,7 @@ from starlette.responses import Response
 from db.database import engine, Base, auto_migrate
 from routers import admin, auth, documents, health_data, analysis, integrations, gmail, drive, calendar, ws, chat as chat_router, reports, voice, search, legal, procurement
 from core.config import get_settings
+from core.background import spawn
 from core.process_pool import start_process_pool, shutdown_process_pool
 from core.scraper_transport import ScraperTransport
 from services import logger
@@ -107,7 +108,7 @@ async def lifespan(_app: FastAPI):
                 labels = ", ".join(f"{m} {p.split('?')[0]} ({age:.0f}ms)" for m, p, age in top) if top else "no requests in-flight"
                 logger.error("🔴 EVENT LOOP BLOCKED for %.0fms — %s", dt, labels)
 
-    asyncio.create_task(_watchdog())
+    spawn(_watchdog())
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -226,7 +227,7 @@ async def lifespan(_app: FastAPI):
         except (OSError, ValueError, RuntimeError) as _e_pipeline:
             logger.service("VoicePipeline unavailable: %s", _e_pipeline)
 
-    asyncio.create_task(_init_voice_services())
+    spawn(_init_voice_services())
 
     try:
         from services.document_redaction import _get_reader
@@ -257,7 +258,7 @@ async def lifespan(_app: FastAPI):
         except (OSError, ValueError, RuntimeError) as _e_sweep:
             logger.warning("Supplement research sweep failed: %s", _e_sweep)
 
-    asyncio.create_task(_sweep_supplements_safe())
+    spawn(_sweep_supplements_safe())
 
     async def _sweep_medications_safe():
         try:
@@ -266,7 +267,7 @@ async def lifespan(_app: FastAPI):
         except (OSError, ValueError, RuntimeError) as _e_sweep:
             logger.warning("Medication research sweep failed: %s", _e_sweep)
 
-    asyncio.create_task(_sweep_medications_safe())
+    spawn(_sweep_medications_safe())
 
     async def _sweep_diagnoses_safe():
         try:
@@ -275,7 +276,7 @@ async def lifespan(_app: FastAPI):
         except (OSError, ValueError, RuntimeError) as _e_sweep:
             logger.warning("Diagnosis research sweep failed: %s", _e_sweep)
 
-    asyncio.create_task(_sweep_diagnoses_safe())
+    spawn(_sweep_diagnoses_safe())
 
     try:
         from services.system_documents import seed_legal_documents
@@ -292,6 +293,7 @@ async def lifespan(_app: FastAPI):
     except (OSError, ValueError, RuntimeError):
         pass
     await ScraperTransport.close_rendered_browser()
+    await ScraperTransport.close_http_clients()
     shutdown_process_pool()
     await engine.dispose()
 

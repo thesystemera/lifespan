@@ -1,6 +1,7 @@
 import asyncio as _asyncio
 import re as _re
 import time as _time
+from contextlib import asynccontextmanager as _asynccontextmanager
 
 from fastapi import WebSocket
 from sqlalchemy import event as _event
@@ -196,6 +197,7 @@ class ProgressTracker:
         self.job_type = job_type
         self.title = title
         self.group_key = group_key
+        self.has_started = False
         self._last_stage = ""
         self._last_stage_detail = None
 
@@ -211,6 +213,7 @@ class ProgressTracker:
         await hub.emit(self.user_id, _build_event(event_type, self.job_id, payload))
 
     async def started(self, detail: dict | None = None):
+        self.has_started = True
         await self._emit("job.started", {"detail": detail or {}, "percent": 0})
 
     async def stage(self, stage: str, *, percent: int = 0, detail: dict | None = None):
@@ -243,6 +246,15 @@ class ProgressTracker:
 
     async def failed(self, error: str, *, detail: dict | None = None):
         await self._emit("job.failed", {"error": error, "detail": detail or {}, "percent": 100})
+
+    @_asynccontextmanager
+    async def guard(self):
+        try:
+            yield self
+        except Exception as e:
+            if self.has_started:
+                await self.failed(str(e))
+            raise
 
 def _upload_group_key(category: str = "", group_key: str = "") -> str:
     if group_key:

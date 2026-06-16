@@ -25,6 +25,7 @@ from services.llm_service import (
     _thinking_enabled_for,
     _stream_gemini,
     gemini_thinking_config,
+    get_system_cache,
     parse_llm_json,
     pick_llm,
 )
@@ -447,12 +448,12 @@ async def recover_tool_extraction(
         return None
 
     task = LLMTask.DOC_EXTRACT_TOOL_LOOP.value
-    provider, model = pick_llm(settings.LLM_EXTRACTION, task)
+    provider, model = pick_llm("LLM_EXTRACTION", task)
     if provider != "gemini":
         logger.extract("document extraction tool loop skipped - provider %s does not support document tools", provider)
         return None
 
-    temperature, _ = _domain_config(settings.LLM_EXTRACTION)
+    temperature, _ = _domain_config("LLM_EXTRACTION")
     page_count = _visual_page_count(pdfs, images)
     gap_reasons = extraction_gap_reasons(first_pass)
     parts = [types.Part.from_text(text=_user_prompt(first_pass, page_count, gap_reasons))]
@@ -461,17 +462,24 @@ async def recover_tool_extraction(
     for data, mime in images:
         parts.append(types.Part.from_bytes(data=data, mime_type=mime))
     messages = [types.Content(role="user", parts=parts)]
-    config = types.GenerateContentConfig(
+    system_prompt = _system_prompt()
+    tools = _tools()
+    cached = await get_system_cache("LLM_EXTRACTION", system_prompt, tools=tools, task=task)
+    config_kwargs: dict[str, Any] = dict(
         temperature=temperature,
         max_output_tokens=settings.EXTRACTION_TOOL_LOOP_MAX_TOKENS,
-        system_instruction=_system_prompt(),
         thinking_config=gemini_thinking_config(
             model,
-            bool(on_llm_activity) and _thinking_enabled_for(settings.LLM_EXTRACTION),
+            bool(on_llm_activity) and _thinking_enabled_for("LLM_EXTRACTION"),
             settings.EXTRACTION_TOOL_LOOP_THINKING_BUDGET,
         ),
-        tools=_tools(),
     )
+    if cached:
+        config_kwargs["cached_content"] = cached
+    else:
+        config_kwargs["system_instruction"] = system_prompt
+        config_kwargs["tools"] = tools
+    config = types.GenerateContentConfig(**config_kwargs)
 
     tool_calls_used = 0
     crops_used = 0
@@ -494,20 +502,20 @@ async def recover_tool_extraction(
     async def _on_thinking(text: str):
         await _emit_llm_activity(
             on_llm_activity,
-            _activity_payload("thinking", spec=settings.LLM_EXTRACTION, task=task, text=text),
+            _activity_payload("thinking", spec="LLM_EXTRACTION", task=task, text=text),
         )
 
     for round_index in range(settings.EXTRACTION_TOOL_LOOP_MAX_ROUNDS):
         await _emit_llm_activity(
             on_llm_activity,
-            _activity_payload("llm_start", spec=settings.LLM_EXTRACTION, task=task),
+            _activity_payload("llm_start", spec="LLM_EXTRACTION", task=task),
         )
         try:
             response = await _stream_gemini(model, messages, config, task, None, _on_thinking if on_llm_activity else None, None)
         finally:
             await _emit_llm_activity(
                 on_llm_activity,
-                _activity_payload("llm_end", spec=settings.LLM_EXTRACTION, task=task),
+                _activity_payload("llm_end", spec="LLM_EXTRACTION", task=task),
             )
         tool_calls = response.get("tool_calls") or []
         if not tool_calls:

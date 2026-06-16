@@ -3,6 +3,56 @@ import { Settings, Plus, RefreshCw, Archive, SearchCheck, MessageSquarePlus, Cal
 import { Tile } from './Tile'
 import Tooltip from './Tooltip'
 import { getCategory, createCSSInjector } from './theme'
+import SignalBadge from './SignalBadge'
+import RotatingWords from './RotatingWords'
+
+const PITCHES = {
+  gmail: {
+    tagline: 'Mine your inbox for health history',
+    words: ['lab results', 'prescriptions', 'doctor letters'],
+  },
+  drive: {
+    tagline: 'Decode the medical PDFs you already have',
+    words: ['lab reports', 'imaging', 'discharge summaries'],
+  },
+  calendar: {
+    tagline: 'Appointments on your health timeline',
+    words: ['appointment timeline', 'health-event detection', 'stress context'],
+  },
+  fitbit: {
+    tagline: 'Your wrist, charted nightly',
+    words: ['sleep charts', 'heart rate trends', 'activity history'],
+  },
+  oura: {
+    tagline: 'The ring that watches your recovery',
+    words: ['sleep staging', 'HRV trends', 'readiness'],
+  },
+  withings: {
+    tagline: 'Step on the scale, watch the trend',
+    words: ['body composition', 'blood pressure', 'sleep tracking'],
+  },
+}
+
+const BACKDROPS = {
+  gmail:    { size: 132, rotate: -14, right: '-12px', bottom: '-18px' },
+  drive:    { size: 150, rotate: 18,  left: '-34px',  bottom: '-26px' },
+  calendar: { size: 118, rotate: 7,   right: '-14px', top: '-26px' },
+  fitbit:   { size: 142, rotate: -24, left: '-26px',  top: '-32px' },
+  oura:     { size: 136, rotate: 28,  right: '-30px', bottom: '-18px' },
+  withings: { size: 126, rotate: -9,  left: '-20px',  bottom: '-36px' },
+}
+
+function IntegrationBackdrop({ provider, icon: Icon }) {
+  const layout = BACKDROPS[provider]
+  if (!layout) return null
+  const { size, rotate, ...position } = layout
+  return (
+    <div className="int-backdrop" style={{ ...position, '--bd-rotate': `${rotate}deg` }} aria-hidden="true">
+      <Icon size={size} className="int-backdrop-back" />
+      <Icon size={size} className="int-backdrop-front" />
+    </div>
+  )
+}
 
 const maskEmail = (email) => {
   if (!email) return null
@@ -19,12 +69,27 @@ const CSS = `
 .integration-tile.expanded:hover { transform: none; }
 
 .int-preview { display: flex; flex-direction: column; align-items: center; gap: 0.55rem; text-align: center; }
-.int-preview-icon { width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; }
+.int-preview-icon { width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; box-shadow: 0 0 18px color-mix(in srgb, var(--tile-color, #5eead4) 30%, transparent); }
 .int-preview-name { font-size: 0.92rem; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 0.35rem; }
 .int-preview-status { font-size: 0.72rem; color: var(--text-muted); }
 .int-preview-status.connected { color: var(--success); font-weight: 600; }
 .int-preview-stats { display: flex; gap: 0.85rem; font-size: 0.75rem; color: var(--text-secondary); }
 .int-preview-stats span { display: inline-flex; align-items: center; gap: 0.3rem; }
+.int-pitch-tagline { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.4; max-width: 230px; min-height: 2.8em; display: flex; align-items: center; justify-content: center; }
+.int-pitch-words { display: flex; flex-direction: column; align-items: center; gap: 0.12rem; font-size: 0.84rem; font-weight: 650; color: var(--tile-color, var(--accent)); }
+.int-pitch-words-label { font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); font-weight: 600; }
+.int-backdrop { position: absolute; z-index: 0; pointer-events: none; transform: rotate(var(--bd-rotate, 0deg)); }
+.integration-tile .int-preview, .integration-tile .int-tile-top, .integration-tile .int-tile-expand { position: relative; z-index: 1; }
+.int-backdrop::before { content: ''; position: absolute; inset: -35%; background: radial-gradient(circle at center, color-mix(in srgb, var(--tile-color, #5eead4) 20%, transparent) 0%, transparent 65%); }
+.int-backdrop svg { display: block; }
+.int-backdrop-back { color: var(--tile-color, #5eead4); opacity: 0.12; }
+.int-backdrop-front { color: #fff; opacity: 0.05; position: absolute; top: -7px; left: -7px; }
+.integration-tile:hover .int-backdrop-back { opacity: 0.18; transition: opacity var(--transition); }
+.int-connect { background: color-mix(in srgb, var(--tile-color, var(--accent)) 20%, transparent); border: 1px solid color-mix(in srgb, var(--tile-color, var(--accent)) 55%, transparent); color: var(--tile-color, var(--accent)); font-weight: 650; transition: transform 0.15s ease, box-shadow var(--transition), background var(--transition); }
+.int-connect:hover { transform: translateY(-1px); background: color-mix(in srgb, var(--tile-color, var(--accent)) 30%, transparent); box-shadow: 0 4px 18px color-mix(in srgb, var(--tile-color, var(--accent)) 32%, transparent); }
+.int-connect:disabled { opacity: 0.5; transform: none; box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .int-connect:hover { transform: none; } }
+.int-preview-connect { margin-top: 0.15rem; }
 
 .int-tile-top { display: flex; align-items: flex-start; gap: 1rem; }
 .int-tile-icon { width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: #fff; }
@@ -52,9 +117,7 @@ const CSS = `
 .int-email-subject { flex: 1; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .int-email-sender { color: var(--text-muted); font-size: 0.72rem; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .int-email-date { color: var(--text-muted); font-size: 0.7rem; white-space: nowrap; }
-.int-email-badge { font-size: 0.65rem; padding: 0.1rem 0.35rem; border-radius: 3px; background: rgba(255,255,255,0.06); color: var(--text-muted); white-space: nowrap; }
-.int-email-badge.attachments { color: var(--accent); }
-.int-email-badge.processed { background: rgba(34,197,94,0.12); color: var(--success); }
+.int-email-row .signal-badge{flex-shrink:0}
 
 .modal-tabs { display: flex; gap: 0; margin-bottom: 1.25rem; border-bottom: 1px solid var(--border); }
 .modal-tab { padding: 0.5rem 1rem; font-size: 0.82rem; font-weight: 500; color: var(--text-muted); background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer; display: inline-flex; align-items: center; gap: 0.35rem; transition: color var(--transition), border-color var(--transition); }
@@ -72,7 +135,6 @@ const CSS = `
 .email-item { background: rgba(30,40,65,0.4); backdrop-filter: blur(6px); border-radius: var(--radius-sm); padding: 0.75rem 1rem; }
 .email-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem; }
 .email-meta { display: flex; gap: 0.75rem; font-size: 0.8rem; color: var(--text-muted); }
-.badge.processed { background: rgba(34,197,94,0.15); color: var(--success); }
 `
 
 const inject = createCSSInjector(CSS)
@@ -103,6 +165,7 @@ export default function IntegrationTile({
   const Icon = meta.icon
   const hasAccounts = accounts.length > 0
   const hasSettings = provider === 'gmail' || provider === 'drive' || provider === 'calendar'
+  const pitch = PITCHES[provider]
 
   const toggle = (e) => {
     if (e.target.closest('button')) return
@@ -118,11 +181,11 @@ export default function IntegrationTile({
     <Tile
       category={provider}
       width={expanded ? 'half' : 'quarter'}
-      watermark
       className={`integration-tile${expanded ? ' expanded' : ''} ${className}`.trim()}
       onClick={toggle}
       {...tileProps}
     >
+      <IntegrationBackdrop provider={provider} icon={Icon} />
       {!expanded ? (
         <div className="int-preview">
           <div className="int-preview-icon" style={{ background: meta.color }}>
@@ -134,16 +197,37 @@ export default function IntegrationTile({
               <span className="int-count-badge">{accounts.length}</span>
             )}
           </div>
-          <div className={`int-preview-status${connected ? ' connected' : ''}`}>
-            {connected ? (hasAccounts ? `${accounts.length} account${accounts.length > 1 ? 's' : ''}` : 'Connected') : 'Not connected'}
-          </div>
-          {previewStats.length > 0 && connected && (
-            <div className="int-preview-stats">
-              {previewStats.map((s, i) => {
-                const SIcon = s.icon
-                return <span key={i}><SIcon size={12} /> {s.value}</span>
-              })}
-            </div>
+          {connected ? (
+            <>
+              <div className="int-preview-status connected">
+                {hasAccounts ? `${accounts.length} account${accounts.length > 1 ? 's' : ''}` : 'Connected'}
+              </div>
+              {previewStats.length > 0 && (
+                <div className="int-preview-stats">
+                  {previewStats.map((s, i) => {
+                    const SIcon = s.icon
+                    return <span key={i}><SIcon size={12} /> {s.value}</span>
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {pitch && <div className="int-pitch-tagline">{pitch.tagline}</div>}
+              {pitch && (
+                <div className="int-pitch-words">
+                  <span className="int-pitch-words-label">Unlocks</span>
+                  <RotatingWords words={pitch.words} />
+                </div>
+              )}
+              <button
+                className="btn-small int-connect int-preview-connect"
+                onClick={onConnect}
+                disabled={loading}
+              >
+                <Plus size={14} /> Connect
+              </button>
+            </>
           )}
         </div>
       ) : (
@@ -206,7 +290,7 @@ export default function IntegrationTile({
             </>
           )}
           {!connected && (
-            <button className="btn-small btn-primary" onClick={onConnect} disabled={loading}>Connect</button>
+            <button className="btn-small int-connect" onClick={onConnect} disabled={loading}>Connect</button>
           )}
         </div>
       </div>
@@ -248,8 +332,8 @@ export default function IntegrationTile({
                   <span className="int-email-subject">{e.subject || '(no subject)'}</span>
                   <span className="int-email-sender">{e.from_address}</span>
                   <span className="int-email-date">{e.date?.slice(0, 10)}</span>
-                  {e.attachment_count > 0 && <span className="int-email-badge attachments">{e.attachment_count} att.</span>}
-                  {e.ai_processed_at && <span className="int-email-badge processed">done</span>}
+                  {e.attachment_count > 0 && <SignalBadge tone="info" size="sm">{e.attachment_count} att.</SignalBadge>}
+                  {e.ai_processed_at && <SignalBadge tone="success" size="sm">done</SignalBadge>}
                 </div>
               ))}
               {emails.length > 5 && (
@@ -266,7 +350,7 @@ export default function IntegrationTile({
                   <span className="int-email-subject">{event.title || '(busy)'}</span>
                   <span className="int-email-sender">{event.location || event.calendar_summary || event.organizer_email}</span>
                   <span className="int-email-date">{event.start_at?.slice(0, 10)}</span>
-                  {event.is_health_related && <span className="int-email-badge processed">health</span>}
+                  {event.is_health_related && <SignalBadge tone="success" size="sm">health</SignalBadge>}
                 </div>
               ))}
               {events.length > 5 && (

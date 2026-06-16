@@ -237,7 +237,7 @@ async def generate_report(
     result = await run_tool_loop(
         system_prompt=system_prompt,
         initial_messages=initial_messages,
-        spec=settings.LLM_ANALYSIS,
+        spec="LLM_ANALYSIS",
         user_id=user_id,
         db=db,
         task=LLMTask.REPORTS_GENERATE.value,

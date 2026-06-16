@@ -6,7 +6,7 @@ const CSS = `
 
 .toggle-legend{display:flex;flex-wrap:wrap;gap:0.35rem 0.6rem;justify-content:center}
 .toggle-legend-item{display:flex;align-items:center;gap:0.35rem;font-size:0.75rem;color:var(--text-secondary);cursor:pointer;user-select:none;background:none;border:none;padding:0.2rem;font:inherit;transition:opacity ${DURATION.normal}ms;border-radius:6px}
-.toggle-legend-item:hover{color:var(--text-primary);background:rgba(255,255,255,0.04)}
+.toggle-legend-item:hover{color:var(--text);background:rgba(255,255,255,0.04)}
 .toggle-legend-item[aria-pressed="false"]{opacity:0.4}
 .toggle-legend-item[aria-pressed="false"]:hover{opacity:0.65}
 .toggle-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--dot-color,#5eead4);flex-shrink:0}

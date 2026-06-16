@@ -3,6 +3,8 @@ import DocThumbnail from '../design-language/DocThumbnail'
 import { createCSSInjector, getCategory as getCategoryMeta } from '../design-language/theme'
 import NormsIndicator from '../design-language/NormsIndicator'
 import Tooltip from '../design-language/Tooltip'
+import MetaStrip from '../design-language/MetaStrip'
+import SignalBadge from '../design-language/SignalBadge'
 import { getComparableNorm, getDisplayValue, getDisplayName, FLAG_RANK } from '../utils/metrics'
 
 const CSS = `
@@ -13,7 +15,6 @@ const CSS = `
 .document-card-text{flex:1;min-width:0;overflow:hidden;display:flex;flex-direction:column}
 .document-card .doc-header{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;margin-bottom:.5rem;min-width:0}
 .document-card .doc-type{display:inline-flex;align-items:center;gap:.35rem;min-width:0;max-width:100%;font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--accent);background:var(--accent-dim);padding:.2rem .5rem;border-radius:var(--radius-sm);line-height:1.25}
-.document-card .other-badge{display:inline-block;background:var(--warning-surface);color:var(--warning-text);font-size:.6rem;padding:.05rem .35rem;border-radius:4px;text-transform:uppercase;letter-spacing:.05em;font-weight:600}
 .document-card .doc-date{font-size:.8rem;color:var(--text-muted);white-space:nowrap;line-height:1.6}
 .document-card .doc-summary{font-size:.9rem;color:var(--text-secondary);margin-bottom:0;line-height:1.4;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 `
@@ -23,7 +24,7 @@ const inject = createCSSInjector(CSS)
 
 export function NuggetTile({ nuggets }) {
   return (
-    <div className="metric-tile nugget-tile">
+    <>
       <div className="tile-header"><h4>At a Glance</h4></div>
       <div className="nugget-rows">
         {nuggets.map((n, i) => {
@@ -39,7 +40,7 @@ export function NuggetTile({ nuggets }) {
           </div>
         )})}
       </div>
-    </div>
+    </>
   )
 }
 
@@ -49,39 +50,42 @@ export function DataSourcesSummary({ sources, kinds, documentTypes = {} }) {
   const chips = []
   const m = sources.metrics || {}
   if (!allowed || allowed.has('metrics')) {
-    if (m.count) chips.push({ Icon: getCategoryMeta('metrics').icon, label: 'Metrics', count: m.count, detail: m.types?.join(', ') })
+    if (m.count) chips.push({ category: 'metrics', label: 'Metrics', count: m.count, detail: m.types?.join(', ') })
   }
   const d = sources.documents || {}
   if (!allowed || allowed.has('documents')) {
     if (d.count) {
       const catList = Object.entries(d.by_category || {}).map(([c, n]) => `${documentTypes[c]?.label || getCategoryMeta(c).label} (${n})`).join(', ')
-      chips.push({ Icon: getCategoryMeta('documents').icon, label: 'Documents', count: d.count, detail: catList })
+      chips.push({ category: 'documents', label: 'Documents', count: d.count, detail: catList })
     }
   }
   const s = sources.supplements || {}
   if (!allowed || allowed.has('supplements')) {
-    if (s.count) chips.push({ Icon: getCategoryMeta('supplements').icon, label: 'Supplements', count: s.count, detail: s.all?.map((x) => x.name).join(', ') })
+    if (s.count) chips.push({ category: 'supplements', label: 'Supplements', count: s.count, detail: s.all?.map((x) => x.name).join(', ') })
   }
   const e = sources.emails || {}
   if (!allowed || allowed.has('emails')) {
-    if (e.count) chips.push({ Icon: getCategoryMeta('gmail').icon, label: 'Emails', count: e.count, detail: Object.keys(e.extracted_categories || {}).join(', ') })
+    if (e.count) chips.push({ category: 'gmail', label: 'Emails', count: e.count, detail: Object.keys(e.extracted_categories || {}).join(', ') })
   }
   const c = sources.calendar || {}
   if (!allowed || allowed.has('calendar')) {
-    if (c.count) chips.push({ Icon: getCategoryMeta('calendar').icon, label: 'Calendar', count: c.count, detail: `${c.health_events || 0} health events` })
+    if (c.count) chips.push({ category: 'calendar', label: 'Calendar', count: c.count, detail: `${c.health_events || 0} health events` })
   }
   if (chips.length === 0) return null
   return (
-    <div className="source-chips">
-      {chips.map((chip, i) => (
-        <Tooltip key={i} content={[chip.label, chip.detail].filter(Boolean).join(': ')}>
-          <div className="source-chip">
-            <span className="source-icon"><chip.Icon size={14} /></span>
-            <span className="source-count">{chip.count.toLocaleString()}</span>
-          </div>
-        </Tooltip>
-      ))}
-    </div>
+    <MetaStrip
+      nowrap
+      items={chips.map((chip) => {
+        const meta = getCategoryMeta(chip.category)
+        return {
+          key: chip.label,
+          icon: meta.icon,
+          category: chip.category,
+          content: chip.count.toLocaleString(),
+          tooltip: [chip.label, chip.detail].filter(Boolean).join(': '),
+        }
+      })}
+    />
   )
 }
 
@@ -141,7 +145,7 @@ export const DocumentCard = memo(function DocumentCard({ doc, documentTypes = {}
       <DocThumbnail document={doc} size="md" />
       <div className="document-card-text">
         <div className="doc-header">
-          <span className="doc-type">{title}{extracted._other_flag && <span className="other-badge">other</span>}</span>
+          <span className="doc-type">{title}{extracted._other_flag && <SignalBadge tone="warning" variant="status" size="sm">other</SignalBadge>}</span>
           <span className="doc-date">{new Date(doc.recorded_at).toLocaleDateString()}</span>
         </div>
         {summary && <p className="doc-summary">{summary}</p>}
@@ -162,6 +166,9 @@ export const LabPanelTile = memo(function LabPanelTile({ panelSlug, markers, vie
     const f = m.metric.record_metadata?.flag
     return f === 'high' || f === 'low' || f === 'critical'
   }).length
+  const criticalCount = ordered.filter((m) => m.metric.record_metadata?.flag === 'critical').length
+  const hasFlagInfo = ordered.some((m) => m.metric.record_metadata?.flag)
+  const statusTone = criticalCount > 0 ? 'danger' : flaggedCount > 0 ? 'warning' : hasFlagInfo ? 'success' : 'meta'
 
   const previewLimit = viewSize === 'full' ? ordered.length : viewSize === 'half' ? 6 : 3
   const preview = ordered.slice(0, previewLimit)
@@ -174,10 +181,10 @@ export const LabPanelTile = memo(function LabPanelTile({ panelSlug, markers, vie
       <div className="tile-header">
         {(() => { const Icon = meta.icon; return <h4><Icon size={18} /> {meta.label}</h4> })()}
         <div className="tile-header-right">
-          <span className={`trend-badge ${flaggedCount > 0 ? 'down' : 'stable'}`}>
+          <SignalBadge tone={statusTone}>
             {ordered.length} {ordered.length === 1 ? 'marker' : 'markers'}
-            {flaggedCount > 0 && ` · ${flaggedCount} flagged`}
-          </span>
+            {flaggedCount > 0 ? ` · ${flaggedCount} flagged` : hasFlagInfo ? ' · all normal' : ''}
+          </SignalBadge>
         </div>
       </div>
       {isFull && meta.summary ? (

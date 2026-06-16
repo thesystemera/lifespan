@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from core.config import get_settings
+from core.background import spawn
 from core.document_filesystem import (
     DOCUMENT_SPACE_SYSTEM,
     DOCUMENT_SPACE_USER,
@@ -21,7 +22,7 @@ from core.document_filesystem import (
     document_space_for_directory,
     normalize_document_directory,
 )
-from services.llm_service import LLMTask, llm_generate
+from services.llm_service import LLMTask, llm_generate, get_system_cache
 from db.database import async_session_maker
 from models.health_record import HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList
 from models.document import HealthDocument
@@ -231,11 +232,14 @@ def _gather_structured_supplements(extracted_data: dict) -> list[dict]:
         })
     return items
 
-async def _ai_classify_json(prompt: str) -> list[dict]:
+async def _ai_classify_json(system: str, user_content: str) -> list[dict]:
+    cached = await get_system_cache("LLM_EXTRACTION", system, task=LLMTask.DOC_SYNC_EXTRACT.value)
     try:
         raw = await llm_generate(
-            spec=settings.LLM_EXTRACTION,
-            prompt=prompt,
+            spec="LLM_EXTRACTION",
+            system=system,
+            cached_content=cached,
+            prompt=user_content,
             json_mode=True,
             task=LLMTask.DOC_SYNC_EXTRACT.value,
         )
@@ -253,7 +257,7 @@ async def _ai_classify_supplements(items: list[dict]) -> list[dict]:
     if not items:
         return []
 
-    prompt = f"""You are a supplement/medication classifier. Given raw items extracted from a health document, return clean supplement structs.
+    system = """You are a supplement/medication classifier. Given raw items extracted from a health document, return clean supplement structs.
 
 Rules:
 - Skip non-health items (shipping, bags, snacks, toiletries, books, gift cards, discounts).
@@ -266,14 +270,10 @@ Rules:
 - If raw dosage/dose text is present, use it as source evidence only. Convert to dose_mg where possible; keep mixed or non-mg label dose text in original_dose. Never include dose text in clean_name.
 - Return ONLY a JSON array. No markdown.
 
-Raw items:
-{json.dumps(items, indent=2, default=str)}
-
 Return format:
-[{{"clean_name": "string", "brand": "string|null", "dose_mg": number|null, "original_dose": "string|null", "form": "string|null", "quantity": number|null, "frequency": "string|null", "purchase_date": "YYYY-MM-DD|null", "started_at": "YYYY-MM-DD|null", "stopped_at": "YYYY-MM-DD|null", "is_medication": true|false}}]
-"""
-
-    return await _ai_classify_json(prompt)
+[{"clean_name": "string", "brand": "string|null", "dose_mg": number|null, "original_dose": "string|null", "form": "string|null", "quantity": number|null, "frequency": "string|null", "purchase_date": "YYYY-MM-DD|null", "started_at": "YYYY-MM-DD|null", "stopped_at": "YYYY-MM-DD|null", "is_medication": true|false}]"""
+    user_content = "Raw items:\n" + json.dumps(items, indent=2, default=str)
+    return await _ai_classify_json(system, user_content)
 
 async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
     name = (item.get("clean_name") or "").strip()
@@ -357,7 +357,7 @@ async def _ai_classify_lab_metrics(items: list[dict], existing: dict[str, Any] |
     if existing["panels"]:
         existing_block += "\nUser's existing panels — REUSE when fitting:\n  " + ", ".join(existing["panels"]) + "\n"
 
-    prompt = f"""You are a clinical lab metric classifier. For each raw biomarker entry, return a clean struct with:
+    system = """You are a clinical lab metric classifier. For each raw biomarker entry, return a clean struct with:
   - `metric_type`: snake_case canonical name (e.g. "hemoglobin", "ldl_cholesterol")
   - `aliases`: ALL other names the same biomarker is commonly known by — full names, abbreviations, alternative spellings. Examples:
       * Hemoglobin → aliases: ["hgb", "hb", "haemoglobin"]
@@ -370,17 +370,13 @@ async def _ai_classify_lab_metrics(items: list[dict], existing: dict[str, Any] |
   - `reference_range`, `flag`, `date`: pass through.
 
 Skip non-biomarker entries (notes, headings, comments).
-{existing_block}
-Raw items:
-{json.dumps(items, indent=2, default=str)}
 
 Return ONLY a JSON array. No markdown.
 
 Return format:
-[{{"metric_type": "snake_case", "aliases": ["..."], "panel": "snake_case", "value": number|null, "original_value": "string|null", "unit": "string|null", "reference_range": "string|null", "flag": "normal|high|low|critical|null", "date": "YYYY-MM-DD|null"}}]
-"""
-
-    return await _ai_classify_json(prompt)
+[{"metric_type": "snake_case", "aliases": ["..."], "panel": "snake_case", "value": number|null, "original_value": "string|null", "unit": "string|null", "reference_range": "string|null", "flag": "normal|high|low|critical|null", "date": "YYYY-MM-DD|null"}]"""
+    user_content = f"{existing_block}\nRaw items:\n" + json.dumps(items, indent=2, default=str)
+    return await _ai_classify_json(system, user_content)
 
 async def _has_existing_lab_metric(
     user_id: str,
@@ -658,7 +654,7 @@ async def create_health_document(
         except (OSError, ValueError, RuntimeError):
             logger.exception("Thumbnail generation failed for %s", doc.id)
 
-    asyncio.create_task(_gen_thumb())
+    spawn(_gen_thumb())
 
     return doc
 

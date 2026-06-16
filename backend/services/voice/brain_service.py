@@ -213,7 +213,7 @@ class BrainService:
     async def _generate(self, contents, cache_key, temperature, max_tokens, system_instruction=None, thinking_budget=0):
         try:
             return await llm_generate(
-                spec=settings.LLM_VOICE,
+                spec="LLM_VOICE",
                 contents=contents,
                 config=self._make_config(cache_key, temperature, max_tokens, system_instruction, thinking_budget),
                 task=f"voice.brain.{cache_key}",

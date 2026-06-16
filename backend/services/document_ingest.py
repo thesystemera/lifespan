@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
+from core.background import spawn
 from models.document import HealthDocument
 from models.user import User
 from services import storage_service
@@ -141,7 +142,7 @@ async def ingest_document_bytes(
         except (OSError, ValueError, RuntimeError):
             pass
 
-    asyncio.create_task(_gen_thumb_early())
+    spawn(_gen_thumb_early())
 
     ext = os.path.splitext(filename)[1].lower()
     text = None

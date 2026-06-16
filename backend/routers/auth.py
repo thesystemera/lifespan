@@ -26,6 +26,7 @@ from core.ws_tickets import create_ticket
 from db.database import get_db
 from models.user import User
 from services import storage_service
+from services.health_utils import clean_text
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 settings = get_settings()
@@ -76,8 +77,7 @@ class ProfileUpdate(BaseModel):
 def _clean_text(value: Optional[str], max_len: int = 160) -> Optional[str]:
     if value is None:
         return None
-    value = " ".join(value.strip().split())
-    return value[:max_len] if value else None
+    return clean_text(value, max_len) or None
 
 
 def _clean_country_code(value: Optional[str]) -> Optional[str]:

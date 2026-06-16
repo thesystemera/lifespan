@@ -40,3 +40,13 @@ Gmail sync and Drive sync each had their own inline classify→extract→create 
 **Rule**: All non-wearable sources (upload, Gmail, Drive) → `ingest_document_bytes()` in `services/document_ingest.py`. All wearable exports → `ingest_wearable_export_bytes()`. Never recreate the classify/redact/extract/create chain in sync services; never recreate the store/hash/create/parse metadata chain in wearable routes.
 
 **ESLint max-len guard** (2000 chars) was added specifically to catch these mega-lines. Never lower or remove this guard.
+
+---
+
+## DeepSeek exposed thinking coupled to background research (2026-06-15)
+
+Population norms looked broken because DeepSeek research was failing JSON parse or returning unusable rows while the tool still looked successful. After failing loudly and increasing research output budget, a successful run inserted 68 norms, but exposed DeepSeek thinking made the job take ~315s and streamed ~49k chars of thinking plus ~36k chars of final JSON.
+
+**Rule**: UI progress is not the same as provider exposed reasoning. Do not enable DeepSeek `reasoning_content` merely because the UI wants activity updates. For strict JSON/background jobs, benchmark `thinking` omitted vs explicit disabled vs enabled, and use DeepSeek `response_format: {"type":"json_object"}` when `json_mode=True`.
+
+Full handover: `docs/[AUDIT] deepseek-thinking-population-norms-handover-2026-06-15.md`

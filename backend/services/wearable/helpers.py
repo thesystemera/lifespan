@@ -1,4 +1,5 @@
 import asyncio
+from core.background import spawn
 import hashlib
 import base64
 from collections.abc import Awaitable, Callable
@@ -158,7 +159,7 @@ def start_wearable_sync(user_id, provider, sync_fn: Callable[..., Awaitable[Any]
             logger.exception("%s sync failed for %s", provider, user_id)
             await tracker.failed(f"{provider.title()} sync failed — check token and try reconnecting")
 
-    asyncio.create_task(_run())
+    spawn(_run())
     return {
         "message": f"{provider.title()} sync started. Progress will appear as toast notifications.",
         "job_id": job_id,

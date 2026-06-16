@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from core.config import get_settings
+from core.background import spawn
 from core.security import encrypt_token, decrypt_token
 from db.database import async_session_maker
 from models.document import HealthDocument
@@ -91,7 +92,7 @@ async def start_integrations_gmail_sync(
         existing.add(q)
         new_count += 1
 
-    asyncio.create_task(run_pull(
+    spawn(run_pull(
         user_id,
         str(integration.id),
         integration.access_token_encrypted,

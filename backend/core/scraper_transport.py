@@ -10,12 +10,18 @@ from urllib.parse import urlparse
 
 import httpx
 
+from core.background import spawn
 from core.config import get_settings
+from core.locale import accept_language, browser_locale
 
 try:
     from playwright.async_api import async_playwright
+    from playwright.async_api import Error as PlaywrightError
 except ImportError:
     async_playwright = None
+
+    class PlaywrightError(Exception):
+        pass
 
 
 BLOCKED_STATUS_CODES = {401, 403, 407, 408, 409, 425, 429, 451, 503}
@@ -115,6 +121,7 @@ class ScraperTransport:
     _host_cooldowns: dict[str, datetime] = {}
     _host_next_allowed: dict[str, float] = {}
     _inflight: dict[tuple[Any, ...], asyncio.Task[ScraperResponse]] = {}
+    _http_clients: dict[float, httpx.AsyncClient] = {}
     _state_lock = asyncio.Lock()
     _rendered_lock = asyncio.Lock()
     _rendered_playwright: Any = None
@@ -155,7 +162,7 @@ class ScraperTransport:
             if task is None:
                 task = asyncio.create_task(self._fetch_by_mode(clean_mode, url, locale=locale, headers=headers, blocked_markers=blocked_markers))
                 ScraperTransport._inflight[key] = task
-                task.add_done_callback(lambda done, request_key=key: asyncio.create_task(ScraperTransport._drop_inflight(request_key, done)))
+                task.add_done_callback(lambda done, request_key=key: spawn(ScraperTransport._drop_inflight(request_key, done)))
         return await asyncio.shield(task)
 
     async def _fetch_by_mode(
@@ -200,8 +207,8 @@ class ScraperTransport:
             merged_headers = {**profile.headers, **(headers or {})}
             started = time.perf_counter()
             try:
-                async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True) as client:
-                    response = await client.get(url, headers=merged_headers)
+                client = await self._get_http_client()
+                response = await client.get(url, headers=merged_headers)
                 elapsed_ms = round((time.perf_counter() - started) * 1000)
                 text = response.text or ""
                 if response.status_code in BLOCKED_STATUS_CODES or _contains_marker(text, blocked_markers):
@@ -254,28 +261,40 @@ class ScraperTransport:
                 f"Scraper host cooling down for {round(cooldown_remaining)}s after a block: {host}",
                 url=url,
             )
-        await self._request_pause()
-        await self._wait_for_host_slot(host)
-        profile = await self._next_profile(locale)
-        try:
-            if settings.SCRAPER_RENDERED_WORKER_THREAD:
-                return await _rendered_worker.run(self._fetch_rendered_text_direct(
+        last_error: Exception | None = None
+        for attempt in range(1, self.max_retries + 2):
+            await self._request_pause()
+            await self._wait_for_host_slot(host)
+            profile = await self._next_profile(locale)
+            try:
+                if settings.SCRAPER_RENDERED_WORKER_THREAD:
+                    return await _rendered_worker.run(self._fetch_rendered_text_direct(
+                        url,
+                        locale=locale,
+                        headers=headers,
+                        blocked_markers=blocked_markers,
+                        profile=profile,
+                    ))
+                return await self._fetch_rendered_text_direct(
                     url,
                     locale=locale,
                     headers=headers,
                     blocked_markers=blocked_markers,
                     profile=profile,
-                ))
-            return await self._fetch_rendered_text_direct(
-                url,
-                locale=locale,
-                headers=headers,
-                blocked_markers=blocked_markers,
-                profile=profile,
-            )
-        except ScraperBlockedError:
-            await self._cooldown_host(host)
-            raise
+                )
+            except ScraperBlockedError:
+                await self._cooldown_host(host)
+                raise
+            except RenderedScraperUnavailableError:
+                raise
+            except (PlaywrightError, OSError) as e:
+                last_error = e
+                if attempt > self.max_retries:
+                    raise RuntimeError(f"Rendered scraper failed for {url}: {e}") from e
+                await self._retry_delay(attempt)
+        if last_error:
+            raise RuntimeError(f"Rendered scraper failed for {url}: {last_error}") from last_error
+        raise RuntimeError(f"Rendered scraper failed for {url}")
 
     async def _fetch_rendered_text_direct(
         self,
@@ -302,7 +321,7 @@ class ScraperTransport:
                     context = await playwright.chromium.launch_persistent_context(
                         settings.SCRAPER_RENDERED_USER_DATA_DIR,
                         user_agent=profile.headers.get("User-Agent"),
-                        locale=_browser_locale(locale),
+                        locale=browser_locale(locale),
                         extra_http_headers=extra_headers,
                         timeout=timeout_ms,
                         **launch_options,
@@ -311,7 +330,7 @@ class ScraperTransport:
                     browser = await self._get_rendered_browser(launch_options, timeout_ms)
                     context = await browser.new_context(
                         user_agent=profile.headers.get("User-Agent"),
-                        locale=_browser_locale(locale),
+                        locale=browser_locale(locale),
                         extra_http_headers=extra_headers,
                     )
                     playwright = None
@@ -421,6 +440,23 @@ class ScraperTransport:
         if playwright:
             await playwright.stop()
 
+    async def _get_http_client(self) -> httpx.AsyncClient:
+        async with ScraperTransport._state_lock:
+            client = ScraperTransport._http_clients.get(self.timeout)
+            if client is None or client.is_closed:
+                client = httpx.AsyncClient(timeout=self.timeout, follow_redirects=True)
+                ScraperTransport._http_clients[self.timeout] = client
+            return client
+
+    @classmethod
+    async def close_http_clients(cls):
+        async with cls._state_lock:
+            clients = list(cls._http_clients.values())
+            cls._http_clients.clear()
+        for client in clients:
+            if not client.is_closed:
+                await client.aclose()
+
     async def _next_profile(self, locale: str | None) -> ScraperProfile:
         async with self._state_lock:
             if self.rotate_headers:
@@ -429,7 +465,7 @@ class ScraperTransport:
             else:
                 profile = self.profiles[0]
         headers = dict(profile.headers)
-        headers["Accept-Language"] = _accept_language(locale)
+        headers["Accept-Language"] = accept_language(locale)
         return ScraperProfile(profile.name, headers)
 
     async def _request_pause(self):
@@ -502,22 +538,6 @@ def _request_key(
 def _contains_marker(text: str, markers: tuple[str, ...]) -> bool:
     clean = text.lower()
     return any(marker.lower() in clean for marker in markers)
-
-
-def _accept_language(locale: str | None) -> str:
-    raw = (locale or "US").strip()
-    if "-" in raw:
-        raw = raw.split("-")[-1]
-    country = raw.upper() if len(raw) == 2 else "US"
-    return f"en-{country},en;q=0.9"
-
-
-def _browser_locale(locale: str | None) -> str:
-    raw = (locale or "US").strip()
-    if "-" in raw:
-        return raw
-    country = raw.upper() if len(raw) == 2 else "US"
-    return f"en-{country}"
 
 
 def _rendered_launch_options(settings: Any) -> dict[str, Any]:

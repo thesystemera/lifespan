@@ -11,6 +11,7 @@ from core.config import get_settings
 from services.llm_service import (
     LLMTask,
     llm_generate,
+    get_system_cache,
     parse_llm_json,
     reset_llm_activity_callback,
     set_llm_activity_callback,
@@ -210,15 +211,18 @@ async def process_text(
     examples = await _fetch_prior_examples(db, user_id, prior_category)
 
     few_shot = _build_few_shot_examples(examples)
-    prompt = build_extraction_prompt()
+    system_prompt = build_extraction_prompt()
+    cached = await get_system_cache("LLM_EXTRACTION", system_prompt, task=LLMTask.DOC_EXTRACT_TEXT.value)
+    user_prompt = "## Document to Process\n\n" + text[:80_000]
     if few_shot:
-        prompt += f"\n\n## Prior Examples (use as guidance)\n{few_shot}"
+        user_prompt = f"## Prior Examples (use as guidance)\n{few_shot}\n\n" + user_prompt
 
     logger.extract("text extraction request — text_len=%d prior=%s", len(text), prior_category)
     text = await llm_generate(
-        spec=settings.LLM_EXTRACTION,
-        system=prompt,
-        prompt="## Document to Process\n\n" + text[:80_000],
+        spec="LLM_EXTRACTION",
+        system=system_prompt,
+        cached_content=cached,
+        prompt=user_prompt,
         json_mode=True,
         task=LLMTask.DOC_EXTRACT_TEXT.value,
     )
@@ -242,9 +246,8 @@ async def process_multimodal(
     examples = await _fetch_prior_examples(db, user_id, prior_category)
 
     few_shot = _build_few_shot_examples(examples)
-    prompt = build_extraction_prompt()
-    if few_shot:
-        prompt += f"\n\n## Prior Examples (use as guidance)\n{few_shot}"
+    system_prompt = build_extraction_prompt()
+    cached = await get_system_cache("LLM_EXTRACTION", system_prompt, task=LLMTask.DOC_EXTRACT_MULTIMODAL.value)
 
     text_len = len(text or "")
     logger.extract(
@@ -261,13 +264,16 @@ async def process_multimodal(
     )
     if text:
         doc_prompt += "\n\n### Text\n\n" + text[:80_000]
+    if few_shot:
+        doc_prompt = f"## Prior Examples (use as guidance)\n{few_shot}\n\n" + doc_prompt
 
     logger.extract("multimodal extraction request — text_len=%d images=%d pdfs=%d", text_len, len(images), len(pdfs))
     token = set_llm_activity_callback(on_llm_activity) if on_llm_activity else None
     try:
         text = await llm_generate(
-            spec=settings.LLM_EXTRACTION,
-            system=prompt,
+            spec="LLM_EXTRACTION",
+            system=system_prompt,
+            cached_content=cached,
             prompt=doc_prompt,
             images=images,
             pdfs=pdfs,

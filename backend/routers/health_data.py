@@ -637,7 +637,7 @@ class ResearchOut(BaseModel):
     sources: Optional[list] = None
     researched_at: Optional[datetime] = None
 
-@router.get("/supplements/research/{name}", response_model=ResearchOut)
+@router.get("/supplements/research/{name:path}", response_model=ResearchOut)
 async def get_supplement_research(
     name: str,
     auto_research: bool = Query(False),
@@ -901,7 +901,7 @@ async def delete_medication(
     await db.commit()
     return {"deleted": True}
 
-@router.get("/medications/research/{name}", response_model=ResearchOut)
+@router.get("/medications/research/{name:path}", response_model=ResearchOut)
 async def get_medication_research(
     name: str,
     auto_research: bool = Query(False),
@@ -1108,7 +1108,7 @@ async def delete_diagnosis(
     await db.commit()
     return {"deleted": True}
 
-@router.get("/diagnoses/research/{name}", response_model=ResearchOut)
+@router.get("/diagnoses/research/{name:path}", response_model=ResearchOut)
 async def get_diagnosis_research(
     name: str,
     auto_research: bool = Query(False),

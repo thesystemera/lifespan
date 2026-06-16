@@ -11,9 +11,10 @@ const EXAMPLES = [
 
 const METHOD_ICON = { voice: Mic, text: Keyboard }
 const MAX_TOOL_DETAIL_CHARS = 1200
+const VISIBLE_MESSAGE_ROLES = new Set(['user', 'assistant', 'boss'])
 
-const ContextIntelligence = memo(function ContextIntelligence({ intelligence, status, skippedReason: _skippedReason, compact = false }) {
-  if (!intelligence && status !== 'checking' && status !== 'skipped') return null
+const ContextIntelligence = memo(function ContextIntelligence({ intelligence, status, skippedReason: _skippedReason, brainThinking = '', compact = false }) {
+  if (!intelligence && !brainThinking && status !== 'checking' && status !== 'skipped') return null
 
   if (status === 'skipped') {
     return (
@@ -58,6 +59,8 @@ const ContextIntelligence = memo(function ContextIntelligence({ intelligence, st
   const domains = (intelligence?.domains || []).map((item) => String(item || '').trim()).filter(Boolean)
   const entities = (intelligence?.entities || []).map((item) => String(item || '').trim()).filter(Boolean)
   const moodTone = [intelligence?.mood, intelligence?.tone].map((item) => String(item || '').trim()).filter(Boolean).join(' / ')
+  const thinkingTail = String(brainThinking || '').split('\n').map((line) => line.trim()).filter(Boolean).pop() || ''
+  const jsonText = intelligence ? JSON.stringify(intelligence, null, 2) : ''
   const debugRows = [
     ['Source', intelligence?.source],
     ['Cache hit', typeof intelligence?.cache_hit === 'boolean' ? String(intelligence.cache_hit) : ''],
@@ -100,9 +103,37 @@ const ContextIntelligence = memo(function ContextIntelligence({ intelligence, st
         </span>
         {!compact && <span>Brain route</span>}
         {!compact && <span className={`context-source ${intelligence?.cache_hit ? 'hit' : intelligence ? 'live' : 'checking'}`}>{source}</span>}
+        {thinkingTail && (
+          <span
+            className="context-thinking-live"
+            title={brainThinking}
+            style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.7, fontStyle: 'italic' }}
+          >
+            {thinkingTail}
+          </span>
+        )}
       </summary>
       <div className="context-debug">
+        {jsonText && (
+          <div className="context-debug-json" style={{ marginBottom: 6 }}>
+            <button
+              type="button"
+              className="context-copy-json"
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigator.clipboard?.writeText(jsonText) }}
+              style={{ fontSize: 11, cursor: 'pointer', marginBottom: 4 }}
+            >
+              Copy JSON
+            </button>
+            <pre style={{ maxHeight: 220, overflow: 'auto', fontSize: 11, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: 0 }}>{jsonText}</pre>
+          </div>
+        )}
         {!intelligence && status === 'checking' && <div className="context-intent">Checking route...</div>}
+        {brainThinking && (
+          <div className="context-thinking">
+            <span className="context-debug-label">Thinking</span>
+            <div className="thinking-content"><MarkdownRenderer content={brainThinking} /></div>
+          </div>
+        )}
         {debugRows.map(([label, value]) => (
           <div key={label} className="context-debug-row">
             <span className="context-debug-label">{label}</span>
@@ -111,13 +142,13 @@ const ContextIntelligence = memo(function ContextIntelligence({ intelligence, st
         ))}
         {toolNames.length > 0 && (
           <div className="context-tool-row">
-            {toolNames.map((tool) => <span key={tool} className="badge tool-chip context-tool">{tool}</span>)}
+            {toolNames.map((tool) => <span key={tool} className="tool-chip context-tool">{tool}</span>)}
           </div>
         )}
         {hints.length > 0 && (
           <div className="context-tool-row">
             {hints.map((hint) => (
-              <span key={hint.name} className="badge tool-chip context-tool" title={hint.reason}>{hint.name}{hint.reason ? `: ${hint.reason}` : ''}</span>
+              <span key={hint.name} className="tool-chip context-tool" title={hint.reason}>{hint.name}{hint.reason ? `: ${hint.reason}` : ''}</span>
             ))}
           </div>
         )}
@@ -126,7 +157,7 @@ const ContextIntelligence = memo(function ContextIntelligence({ intelligence, st
   )
 })
 
-function MessageHeader({ role, MethodIcon, intelligence, status, skippedReason }) {
+function MessageHeader({ role, MethodIcon, intelligence, status, skippedReason, brainThinking = '' }) {
   return (
     <div className="message-role">
       <span className="method-badge">{MethodIcon ? <MethodIcon size={12} /> : ''} {role === 'user' ? 'You' : 'Assistant'}</span>
@@ -135,6 +166,7 @@ function MessageHeader({ role, MethodIcon, intelligence, status, skippedReason }
           intelligence={intelligence}
           status={status}
           skippedReason={skippedReason}
+          brainThinking={brainThinking}
           compact
         />
       )}
@@ -226,7 +258,7 @@ function ToolChip({ call, result, running, compressed, compressedSummary }) {
     ? (compressedSummary ? `Compressed by a later tool call — summary: ${compressedSummary}` : 'Compressed by a later tool call')
     : undefined
   return (
-    <span className={`badge tool-chip ${stateClass}`} title={title}>
+    <span className={`tool-chip ${stateClass}`} title={title}>
       {compressed ? <Archive size={12} /> : (StatusIcon && <StatusIcon size={12} />)}
       {call?.name || result?.tool || 'tool'}{argsStr ? ` · ${argsStr}` : ''}{running ? '...' : ''}
       {result?.error && <span className="tool-error-msg">{result.error}</span>}
@@ -259,9 +291,10 @@ function _collectCompressionMap(events) {
 
 function StreamingEvents({ events }) {
   if (!events?.length) return null
+  const renderable = events.filter((e) => e.type !== 'context_thinking')
   const ordered = [
-    ...events.filter((e) => e.voice_filler),
-    ...events.filter((e) => !e.voice_filler),
+    ...renderable.filter((e) => e.voice_filler),
+    ...renderable.filter((e) => !e.voice_filler),
   ]
   const compressionMap = _collectCompressionMap(events)
   return (
@@ -285,13 +318,12 @@ function StreamingEvents({ events }) {
             </div>
           )
         }
-        if (event.type === 'thinking' || event.type === 'context_thinking') {
-          const isBrainThinking = event.type === 'context_thinking'
+        if (event.type === 'thinking') {
           const title = thinkingTitle(event.text)
           return (
-            <div key={event.id} className={`stream-event-row thinking${isBrainThinking ? ' brain-thinking' : ''}`}>
-              <details className={`stream-event-bubble stream-thinking-segment thinking-block${isBrainThinking ? ' brain-thinking' : ''}`}>
-                <summary><span>{isBrainThinking ? 'Brain thinking' : 'Thinking'}</span><strong key={title}>{title}</strong></summary>
+            <div key={event.id} className="stream-event-row thinking">
+              <details className="stream-event-bubble stream-thinking-segment thinking-block">
+                <summary><span>Thinking</span><strong key={title}>{title}</strong></summary>
                 <div className="thinking-content"><MarkdownRenderer content={event.text} /></div>
               </details>
             </div>
@@ -359,24 +391,6 @@ const MessageItem = memo(function MessageItem({ msg, onDocClick }) {
             <MarkdownRenderer content={msg.content} />
           </div>
         </div>
-      </div>
-    )
-  }
-
-  if (msg.role === 'system') {
-    return (
-      <div className="chat-system-msg">
-        {msg._doc ? (
-          <div className="chat-file-card" onClick={() => onDocClick?.(msg)} style={{ cursor: 'pointer' }}>
-            <DocThumbnail document={msg._doc} size="sm" />
-            <div className="chat-file-info">
-              <span className="chat-file-name">{msg._fileName}</span>
-              {msg._doc.document_type && <span className="chat-file-cat">{msg._doc.document_type}</span>}
-            </div>
-          </div>
-        ) : (
-          <span>{msg.content}</span>
-        )}
       </div>
     )
   }
@@ -465,6 +479,11 @@ const MessageItem = memo(function MessageItem({ msg, onDocClick }) {
 
 function StreamTurnItem({ item }) {
   const events = item.events || item._stream_events || []
+  const brainThinking = events
+    .filter((e) => e.type === 'context_thinking')
+    .map((e) => e.text)
+    .filter(Boolean)
+    .join('\n\n')
   return (
     <div className="chat-stream-turn">
       <div className="stream-turn-header">
@@ -473,6 +492,7 @@ function StreamTurnItem({ item }) {
           intelligence={item.context_intelligence}
           status={item._context_intelligence_status}
           skippedReason={item._context_intelligence_skipped_reason}
+          brainThinking={brainThinking}
         />
       </div>
       <StreamingEvents events={events} />
@@ -481,54 +501,93 @@ function StreamTurnItem({ item }) {
 }
 
 function chatVisibleMessages(messages) {
-  const base = []
-  for (let i = 0; i < messages.length; i += 1) {
-    const msg = messages[i]
-    if (msg.role === 'tool' || msg.role === 'system' || msg.role === 'boss') continue
-    if (msg.role === 'assistant' && !msg.content && msg.tool_calls?.length) {
-      const next = messages[i + 1]
-      const results = next?.role === 'tool' ? next.tool_results : msg.tool_results
-      base.push({
-        ...msg,
-        _stream_turn: true,
-        _stream_events: [{
-          id: `history-tool-${msg.id}`,
-          type: 'tool',
-          calls: msg.tool_calls,
-          status: 'done',
-          results: (results || []).map(compactToolResult),
-        }],
-      })
-      continue
-    }
-    if (msg.content || msg.attachments?.length || msg._stream_events || msg._uploading || msg.tool_calls?.length) {
-      base.push(msg)
-    }
-  }
-
   const grouped = []
-  for (const msg of base) {
-    if (!msg._stream_events?.length) {
-      grouped.push(msg)
-      continue
-    }
-    const turnId = msg._stream_turn_id || msg.id
+
+  const pushStreamTurn = (turnId, events, meta) => {
     const last = grouped[grouped.length - 1]
     if (last?._kind === 'stream_turn' && last.id === turnId) {
-      last.events.push(...msg._stream_events)
-      last.context_intelligence = last.context_intelligence || msg.context_intelligence
-      last._context_intelligence_status = last._context_intelligence_status || msg._context_intelligence_status
-      last._context_intelligence_skipped_reason = last._context_intelligence_skipped_reason || msg._context_intelligence_skipped_reason
-      continue
+      last.events.push(...events)
+      last.context_intelligence = last.context_intelligence || meta?.context_intelligence
+      last._context_intelligence_status = last._context_intelligence_status || meta?._context_intelligence_status
+      last._context_intelligence_skipped_reason = last._context_intelligence_skipped_reason || meta?._context_intelligence_skipped_reason
+      return
     }
     grouped.push({
       _kind: 'stream_turn',
       id: turnId,
-      events: [...msg._stream_events],
-      context_intelligence: msg.context_intelligence,
-      _context_intelligence_status: msg._context_intelligence_status,
-      _context_intelligence_skipped_reason: msg._context_intelligence_skipped_reason,
+      events: [...events],
+      context_intelligence: meta?.context_intelligence,
+      _context_intelligence_status: meta?._context_intelligence_status,
+      _context_intelligence_skipped_reason: meta?._context_intelligence_skipped_reason,
     })
+  }
+
+  let i = 0
+  while (i < messages.length) {
+    const msg = messages[i]
+
+    if (msg._stream_events?.length) {
+      pushStreamTurn(msg._stream_turn_id || msg.id, msg._stream_events, msg)
+      i += 1
+      continue
+    }
+
+    if (msg.role === 'tool') { i += 1; continue }
+
+    if (msg.role === 'assistant') {
+      let j = i
+      const run = []
+      while (
+        j < messages.length &&
+        (messages[j].role === 'assistant' || messages[j].role === 'tool') &&
+        !messages[j]._stream_events?.length
+      ) {
+        run.push(messages[j])
+        j += 1
+      }
+      const hasTools = run.some((r) => r.role === 'assistant' && r.tool_calls?.length)
+      if (!hasTools) {
+        for (const r of run) {
+          if (r.role === 'assistant' && (r.content || r.attachments?.length || r._uploading)) grouped.push(r)
+        }
+        i = j
+        continue
+      }
+      const events = []
+      let meta = null
+      for (let k = 0; k < run.length; k += 1) {
+        const r = run[k]
+        if (r.role !== 'assistant') continue
+        if (r.context_intelligence) meta = r
+        if (r.content) {
+          events.push({
+            id: `history-text-${r.id}`,
+            type: r.input_method === 'voice' ? 'speech' : 'text',
+            text: r.content,
+          })
+        }
+        if (r.tool_calls?.length) {
+          const next = run[k + 1]
+          const results = next?.role === 'tool' ? next.tool_results : r.tool_results
+          events.push({
+            id: `history-tool-${r.id}`,
+            type: 'tool',
+            calls: r.tool_calls,
+            status: 'done',
+            results: (results || []).map(compactToolResult),
+          })
+        }
+      }
+      pushStreamTurn(run[0].id, events, meta)
+      i = j
+      continue
+    }
+
+    if (!VISIBLE_MESSAGE_ROLES.has(msg.role) && !msg._uploading) { i += 1; continue }
+    if (msg.content || msg.attachments?.length || msg._uploading || msg.tool_calls?.length) {
+      grouped.push(msg)
+    }
+    i += 1
   }
   return grouped
 }

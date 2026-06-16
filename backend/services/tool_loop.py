@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import get_settings
 from services.llm_service import (
     LLMTask,
-    gemini_create_cache,
     gemini_thinking_config,
     llm_chat,
     pick_llm,
@@ -178,33 +177,6 @@ def _ensure_provider_format(provider: str, messages: list) -> list:
     if provider == "gemini" and messages and isinstance(messages[0], dict):
         return to_gemini_contents(messages)
     return messages
-
-async def create_system_cache(
-    spec: str,
-    system_instruction: str,
-    display_name: str,
-    task: str = LLMTask.CHAT_CACHE_CREATE.value,
-) -> str | None:
-    """Create a provider system cache. Returns opaque cache name, or None if unsupported."""
-    if not settings.GEMINI_CACHE_ENABLED:
-        return None
-    provider, model = pick_llm(spec, task)
-    if provider != "gemini":
-        return None
-    if model in settings.CHAT_CACHE_UNSUPPORTED_MODELS:
-        return None
-    tools = build_gemini_tools()
-    cache = await gemini_create_cache(
-        model=model,
-        config=types.CreateCachedContentConfig(
-            system_instruction=system_instruction,
-            tools=tools,
-            display_name=display_name.replace(":", "_").replace(".", "_"),
-            ttl=settings.GEMINI_CACHE_TTL,
-        ),
-        task=task,
-    )
-    return cache.name
 
 def _compress_prior_gemini(messages: list, done_with_map: dict[str, str]) -> int:
     """Replace prior function_response payloads with a compressed stub when the
@@ -378,8 +350,6 @@ async def run_tool_loop(
     all_tool_calls: list[dict] = []
     all_tool_results: list[dict] = []
     tool_rounds: list[dict] = []
-    visible_text_parts: list[str] = []
-    dangling_text: str | None = None
     recovery_strikes = 0
     blocked_reason: str | None = None
 
@@ -430,14 +400,9 @@ async def run_tool_loop(
             logger.thinking("%s thinking %s", provider, logger.preview(response["thinking"], limit=200))
 
         response_text = response.get("text") or ""
-        if response_text:
-            visible_text_parts.append(response_text)
 
         tool_calls = response.get("tool_calls")
         finish_reason = response.get("finish_reason")
-
-        if tool_calls and response_text:
-            dangling_text = response_text
 
         finish_norm = _normalise_finish_reason(finish_reason)
         produced_nothing = not tool_calls and not response_text.strip()
@@ -478,12 +443,11 @@ async def run_tool_loop(
                     "rounds": round_num + 1,
                     "blocked_reason": blocked_reason,
                 }
-            final_text = response.get("text") or ""
-            visible_text = "".join(visible_text_parts).strip() or final_text
-            logger.tool("Done — %d rounds, %d tool calls, %d chars text",
-                        round_num + 1, len(all_tool_calls), len(visible_text))
+            final_text = (response.get("text") or "").strip()
+            logger.tool("Done — %d rounds, %d tool calls, %d chars final text",
+                        round_num + 1, len(all_tool_calls), len(final_text))
             return {
-                "final_text": visible_text,
+                "final_text": final_text,
                 "ready_for_response": False,
                 "messages": messages,
                 "tool_calls": all_tool_calls,
@@ -565,7 +529,7 @@ async def run_tool_loop(
 
     logger.tool("Exhausted %d rounds", max_rounds)
     return {
-        "final_text": "".join(visible_text_parts).strip() or dangling_text or "",
+        "final_text": "",
         "ready_for_response": False,
         "messages": messages,
         "tool_calls": all_tool_calls,

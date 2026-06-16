@@ -12,7 +12,9 @@ import useTriggerTile from '../hooks/useTriggerTile'
 import TriggerTile from './TriggerTile'
 import LoadingState from './LoadingState'
 import EmptyState from './EmptyState'
-import { ANIM, DURATION, initMotion } from './motion'
+import ErrorState from './ErrorState'
+import SignalBadge from './SignalBadge'
+import { initMotion } from './motion'
 
 const CSS = `
 .supp-card{padding:.85rem 1rem}
@@ -24,26 +26,6 @@ const CSS = `
 .supp-notes{font-size:.75rem;color:var(--text-muted);margin-top:.35rem}
 .supp-summary{font-size:.78rem;color:var(--text-secondary);margin-top:.4rem;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .supp-card-actions{display:flex;gap:.25rem;align-items:center;flex-shrink:0}
-.research-badge{font-size:.65rem;padding:.15rem .45rem;text-transform:uppercase;letter-spacing:.03em}
-.research-badge.researching{background:var(--surface-raised);color:var(--accent);animation:${ANIM.pulse} 1.5s ease infinite}
-.supp-research-popup{margin-top:.6rem;padding-top:.6rem;border-top:1px solid var(--border);animation:${ANIM.slideDown} ${DURATION.normal}ms ease;max-height:420px;overflow-y:auto}
-.supp-research-inline{margin-top:.5rem;padding-top:.5rem;border-top:1px solid var(--border);animation:${ANIM.slideDown} ${DURATION.normal}ms ease}
-.research-rating{font-size:.82rem;color:var(--text-secondary);margin-bottom:.35rem}
-.research-quick{font-size:.82rem;color:var(--text);line-height:1.5;margin-bottom:.6rem}
-.research-section{margin-bottom:.55rem}
-.research-section h5{font-size:.7rem;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);margin-bottom:.25rem;font-weight:600}
-.research-section p{font-size:.78rem;color:var(--text-secondary);line-height:1.55}
-.research-benefits{list-style:none;display:flex;flex-direction:column;gap:.35rem}
-.research-benefits li{font-size:.8rem;color:var(--text-secondary);display:flex;align-items:flex-start;gap:.4rem}
-.research-benefits li strong{display:block;font-size:.82rem;color:var(--text)}
-.evidence-dot{width:6px;height:6px;border-radius:50%;flex-shrink:0;margin-top:.4rem;background:var(--text-muted)}
-.evidence-dot.strong{background:var(--success)}
-.evidence-dot.moderate{background:var(--accent)}
-.evidence-dot.limited{background:var(--warning)}
-.evidence-level{font-size:.65rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;margin-left:.35rem;padding:.1rem .35rem;border-radius:999px;background:rgba(255,255,255,.05)}
-.benefit-detail{font-size:.75rem;color:var(--text-muted);margin-top:.15rem;line-height:1.45}
-.research-date{display:block;font-size:.68rem;color:var(--text-muted);margin-top:.5rem;padding-top:.4rem;border-top:1px solid var(--border)}
-.stopped-badge{color:var(--danger);font-weight:600}
 `
 const injectSupp = createCSSInjector(CSS)
 
@@ -140,6 +122,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
         const rows = filterDeletedEntities(domain.entity, res.data || [])
           .filter((item) => isVisibleAfterDocumentDeletes(item, isEntityDeleted))
         setItems(rows)
+        setError('')
         setResearch((prev) => {
           const next = { ...prev }
           rows.forEach((item) => {
@@ -341,11 +324,10 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
       {loading ? (
         <LoadingState>Loading {domain.entityLabelPlural}...</LoadingState>
       ) : error ? (
-        <EmptyState>
+        <ErrorState actionLabel="Retry" onAction={() => { setError(''); setLoading(true); load(); }}>
           <p><strong>Could not load {domain.entityLabelPlural}</strong></p>
           <p>{error}</p>
-          <button className="btn-primary" onClick={() => { setError(''); setLoading(true); load(); }} style={{ marginTop: '0.75rem' }}>Retry</button>
-        </EmptyState>
+        </ErrorState>
       ) : visibleItems.length === 0 ? (
         <EmptyState><p>No {domain.entityLabelPlural} tracked yet.</p></EmptyState>
       ) : (
@@ -466,15 +448,17 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
                   {(rating || researching[key]) && (
                     <div className="supp-card-actions" onClick={(e) => e.stopPropagation()}>
                       {rating && (
-                        <span
-                          className="badge research-badge"
-                          data-source={r?.rating_source || undefined}
-                          style={{ '--rating-color': ratingColor }}
+                        <SignalBadge
+                          tone="meta"
+                          variant="rating"
+                          color={ratingColor}
+                          source={r?.rating_source || ''}
+                          size="sm"
                         >
                           {rating}
-                        </span>
+                        </SignalBadge>
                       )}
-                      {researching[key] && <span className="badge research-badge researching">...</span>}
+                      {researching[key] && <SignalBadge tone="info" state="loading" size="sm">...</SignalBadge>}
                     </div>
                   )}
                 </div>

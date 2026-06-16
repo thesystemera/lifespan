@@ -39,6 +39,7 @@ export const ANIM = {
   statusPop: 'ls-status-pop',
   fabGlow: 'ls-fab-glow',
   fabPulse: 'ls-fab-pulse',
+  numberSettle: 'ls-number-settle',
 }
 
 const KEYFRAMES_CSS = `
@@ -66,6 +67,7 @@ const KEYFRAMES_CSS = `
 @keyframes ${ANIM.statusPop} { from { opacity: 0; transform: scale(0.75) } to { opacity: 1; transform: scale(1) } }
 @keyframes ${ANIM.fabGlow} { 0%, 100% { box-shadow: 0 4px 24px rgba(94,234,212,0.3), 0 0 0 0 rgba(94,234,212,0.4) } 50% { box-shadow: 0 4px 28px rgba(94,234,212,0.4), 0 0 0 6px rgba(94,234,212,0) } }
 @keyframes ${ANIM.fabPulse} { 0%, 100% { box-shadow: 0 0 0 0 rgba(94,234,212,0.4) } 50% { box-shadow: 0 0 0 12px rgba(94,234,212,0) } }
+@keyframes ${ANIM.numberSettle} { from { opacity: 0; transform: translateY(7px); filter: blur(2px) } to { opacity: 1; transform: translateY(0); filter: blur(0) } }
 `
 
 const injectKeyframes = createCSSInjector(KEYFRAMES_CSS)

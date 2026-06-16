@@ -9,18 +9,20 @@ import { BaseModal } from './BaseModal'
 import DocThumbnail from './DocThumbnail'
 import MarkdownRenderer from './MarkdownRenderer'
 import { ExtractedTable, ExtractedPills, ExtractedList } from './ExtractedViews'
+import SignalBadge from './SignalBadge'
 import { getCategory, createCSSInjector } from './theme'
 import { ANIM, DURATION, EASING, initMotion } from './motion'
 import ErrorState from './ErrorState'
 import { ScratchPadVisualDocument, getScratchPadVisual } from './ScratchPadVisual'
+import { ChartCardShell } from './ChartShell'
 
 const CSS = `
 .extracted-section{margin-top:1.25rem;padding-top:1.25rem;border-top:1px solid var(--border)}
 .extracted-section h4{font-size:.85rem;text-transform:uppercase;letter-spacing:.03em;color:var(--text-muted);margin-bottom:.75rem;display:flex;align-items:center;gap:.4rem}
 .flag{display:inline-block;font-size:.7rem;font-weight:700;text-transform:uppercase;padding:.1rem .45rem;border-radius:var(--radius-sm)}
-.flag.normal{color:var(--success);background:rgba(34,197,94,.1)}
-.flag.high,.flag.critical{color:var(--danger);background:rgba(239,68,68,.1)}
-.flag.low{color:var(--warning);background:rgba(245,158,11,.1)}
+.flag.normal{color:var(--success);background:rgba(52,211,153,.1)}
+.flag.high,.flag.low{color:var(--warning-text);background:var(--warning-surface)}
+.flag.critical{color:var(--danger-text);background:var(--danger-surface)}
 .diagnosis-list{list-style:none}
 .diagnosis-list li{display:flex;align-items:center;gap:.75rem;padding:.4rem 0;font-size:.9rem}
 .diagnosis-list .status{font-size:.7rem;font-weight:700;text-transform:uppercase;padding:.1rem .4rem;border-radius:var(--radius-sm)}
@@ -29,12 +31,6 @@ const CSS = `
 .diagnosis-list .status.resolved{color:var(--success);background:rgba(34,197,94,.1)}
 .diagnosis-list .date{color:var(--text-muted);font-size:.8rem;margin-left:auto}
 .patient-info{display:flex;gap:1rem;flex-wrap:wrap;font-size:.9rem;color:var(--text-secondary)}
-.category-badge{display:flex;align-items:center;gap:.5rem}
-.category-badge .cat{padding:.25rem .75rem;font-size:.85rem;text-transform:capitalize}
-.category-badge .sub{font-size:.8rem;color:var(--text-muted)}
-.category-badge .conf{font-size:.75rem;background:var(--surface-raised);padding:.15rem .5rem;border-radius:var(--radius-sm);color:var(--text-secondary)}
-.category-badge .conf.low{color:var(--danger);background:rgba(239,68,68,.15)}
-.category-badge .conf.high{color:var(--success);background:rgba(34,197,94,.15)}
 .provider{font-size:.9rem;color:var(--text-secondary)}
 .order-block{background:var(--surface-raised);border-radius:var(--radius-sm);padding:.75rem 1rem;margin-bottom:.5rem}
 .order-item{font-size:.85rem;color:var(--text-secondary);margin-top:.25rem}
@@ -136,10 +132,11 @@ function InsightSection({ extracted }) {
     <>
       {extracted.assessment && (
         <div className="extracted-section">
-          <span className="badge" style={{
-            background: { Excellent: 'var(--success)', Good: 'var(--success)', Moderate: 'var(--accent)', 'Needs Review': 'var(--warning)' }[extracted.assessment] || 'var(--text-muted)',
-            color: '#000', fontSize: '0.85rem', padding: '0.25rem 0.75rem',
-          }}>{extracted.assessment}</span>
+          <SignalBadge
+            tone={{ Excellent: 'success', Good: 'success', Moderate: 'info', 'Needs Review': 'warning' }[extracted.assessment] || 'meta'}
+            variant="status"
+            size="lg"
+          >{extracted.assessment}</SignalBadge>
         </div>
       )}
       {extracted.observations?.length > 0 && (
@@ -166,12 +163,12 @@ function InsightSection({ extracted }) {
           <h4><TriangleAlert size={14} /> Supplement Interactions</h4>
           {extracted.interactions.map((ix, i) => {
             const sev = (ix.severity || '').toLowerCase()
-            const sevColor = sev === 'high' ? 'var(--danger)' : sev === 'medium' ? 'var(--warning)' : 'var(--accent)'
+            const sevTone = sev === 'high' ? 'danger' : sev === 'medium' ? 'warning' : 'info'
             return (
             <div key={i} className="insight-interaction">
               <div className="int-supps">
                 {Array.isArray(ix.supplements) ? ix.supplements.join(' + ') : ix.supplements || 'Interaction'}
-                {ix.severity && <span className="badge" style={{background: sevColor, color:'#000', fontSize:'.65rem', verticalAlign:'middle', marginLeft:'.4rem'}}>{ix.severity}</span>}
+                {ix.severity && <SignalBadge tone={sevTone} variant="status" size="sm" style={{ marginLeft: '.4rem' }}>{ix.severity}</SignalBadge>}
               </div>
               {ix.concern && <div className="int-concern">{ix.concern}</div>}
               {ix.note && <div className="int-note">{ix.note}</div>}
@@ -185,7 +182,7 @@ function InsightSection({ extracted }) {
           {extracted.medication_flags.map((mf, i) => (
             <div key={i} className="insight-interaction">
               <div className="int-supps">{mf.medication} + {mf.supplement}
-                {mf.severity && <span className="badge" style={{background: mf.severity === 'high' ? 'var(--danger)' : 'var(--warning)', color:'#000', fontSize:'.65rem', verticalAlign:'middle', marginLeft:'.4rem'}}>{mf.severity}</span>}
+                {mf.severity && <SignalBadge tone={mf.severity === 'high' ? 'danger' : 'warning'} variant="status" size="sm" style={{ marginLeft: '.4rem' }}>{mf.severity}</SignalBadge>}
               </div>
               {mf.concern && <div className="int-concern">{mf.concern}</div>}
               {mf.note && <div className="int-note">{mf.note}</div>}
@@ -199,10 +196,10 @@ function InsightSection({ extracted }) {
           {extracted.flags.map((f, i) => {
             const sev = (f.severity || '').toLowerCase()
             const sevBorder = sev === 'high' || sev === 'critical' ? 'sev-high' : sev === 'medium' ? 'sev-medium' : 'sev-low'
-            const sevColor = sev === 'high' || sev === 'critical' ? 'var(--danger)' : sev === 'medium' ? 'var(--warning)' : 'var(--accent)'
+            const sevTone = sev === 'high' || sev === 'critical' ? 'danger' : sev === 'medium' ? 'warning' : 'info'
             return (
             <div key={i} className={`insight-flag-card ${sevBorder}`}>
-              <div className="flag-metric">{f.metric} {f.severity && <span className="badge" style={{background: sevColor, color:'#000', fontSize:'.65rem', verticalAlign:'middle', marginLeft:'.4rem'}}>{f.severity}</span>}</div>
+              <div className="flag-metric">{f.metric} {f.severity && <SignalBadge tone={sevTone} variant="status" size="sm" style={{ marginLeft: '.4rem' }}>{f.severity}</SignalBadge>}</div>
               <div className="flag-values">
                 <span>Observed: <strong>{f.observed_value}</strong></span>
                 {f.typical_range && <span>Reference: {f.typical_range}</span>}
@@ -305,9 +302,9 @@ function StructuredView({ extracted }) {
       {extracted._meta?.model === 'samsung_health_parser' && <SamsungHealthView extracted={extracted} />}
       {extracted._charts?.length > 0 && (
         <div className="extracted-section">
-          <Suspense fallback={<div className="sp-chart-card" />}>
+          <Suspense fallback={<ChartCardShell />}>
             {extracted._charts.map((c, i) => (
-              <ChartCard key={i} visual={c} className="sp-chart-card" />
+              <ChartCard key={i} visual={c} />
             ))}
           </Suspense>
         </div>

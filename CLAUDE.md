@@ -11,7 +11,7 @@ Lifespan.live is a personal health data platform. Users upload blood results, GP
 | Frontend | React 18 + Vite |
 | Backend | FastAPI + Python 3.12 + SQLAlchemy 2.0 (async) |
 | Database | PostgreSQL 16 |
-| Cache | Redis 7 |
+| Rate limiting | Redis 7 — quota counters via `core/rate_limit.py`, fail-open when unavailable. Data caching is PostgreSQL + in-memory, not Redis |
 | AI | Gemini (flash/pro) + DeepSeek V4 — per-task routing via `core/llm.py` |
 | Storage | Local filesystem (dev, aiofiles) / S3-compatible (prod, boto3 via asyncio.to_thread) |
 | Auth | JWT + OAuth2 (access + refresh tokens) |
@@ -73,7 +73,7 @@ Domain nouns: `document_sync.py` not `supplement_sync.py`.
 
 ### 9. Integration Naming
 
-`integrations_{service}_{action}` — `integrations_gmail_search`, `integrations_fitbit_sync`.
+Provider sync function names use `start_integrations_{service}_sync()` (for example `start_integrations_calendar_sync`). Chat integration tools are consolidated by provider (`integrations_gmail`, `integrations_drive`, `integrations_calendar`, `integrations_wearable`) with action params inside the tool.
 
 ### 10. No Code Comments
 
@@ -173,6 +173,7 @@ All logging goes through `services/logger.py`. No `print()`, no `logging.getLogg
 | `INTEGRATION` | Gmail, Drive, wearables sync |
 | `DB` | Database migrations, pool |
 | `SERVER` | Orpheus TTS subprocess |
+| `SHOPPING` | Procurement search, cache, ranking |
 | `INFO`, `WARNING`, `ERROR` | General |
 
 Add categories to `services/logger.py` if a new domain needs its own log prefix. Consumers import `from services import logger` directly.
@@ -269,6 +270,27 @@ Whatever a chat tool returns to `execute_tool()` is what the model sees that tur
 
 Forbidden: capping metric series, downsampling time-series, returning shape-summaries ("you got 50 rows"), truncating fields. Fix at the source: narrower date range, pagination cursors, or split tools. History summaries (Rule 17) are a different concern — runtime tool output is never trimmed.
 
+### 29. Procurement / Shopping
+
+Procurement is a stack-aware product/value layer, not tracker state. Supplement and medication records keep health facts; procurement maps a canonical stack item to provider product candidates, cached provider facts, and saved purchase picks.
+
+- Provider facts live in `ProcurementProduct`; exact query caches, including negatives/blocked results, live in `ProcurementSearchCache`; user picks live in `ProcurementRecommendation`.
+- Providers: iHerb (`iherb.py`, bespoke), plus Vitacost / Myprotein / Chemist Warehouse on the shared `BaseHtmlProvider` (`base.py`). Each implements the `ProductProvider` protocol and is registered in `registry.py`. New stores subclass `BaseHtmlProvider` (supply hosts, currency map, search URL, product href pattern) or implement the protocol directly, reusing `parsing.py`, `ranking.py`, and `service.py`; never frontend scraping or one-off provider logic. All parsing helpers live in `parsing.py` (SSOT) — providers never re-copy price/rating/dose/JSON-LD logic.
+- Provider selection is per-user, locale-aware, and **single-select** — exactly one active provider per user (enabling one disables the rest in `set_provider_preference`), so chat tools and ranking never mix stores. `core/locale.recommended_providers()` maps region → highlighted providers (US/CA → iherb+vitacost, EU/UK → iherb+myprotein, AU/NZ → iherb+chemistwarehouse, else iherb); the default active provider is the first recommended (iHerb baseline). Overrides persist in `ProcurementProviderPreference`; `resolve_enabled_providers()` returns `enabled` (≤1), `recommended` (highlight set), `available`. The toggle lives on the Integrations page. The fan-out plumbing (`search_products_multi`, `find_best_value_product`, `next_best_purchase_options` over a provider list, merged provider-agnostic ranking) remains so multi-select can be re-enabled, but today the list is length 1.
+- Cross-provider identity via `ProcurementMasterProduct`. Primary tier: GTIN/UPC/EAN from JSON-LD (`parsing.normalise_gtin`, check-digit validated). Fallback tier for DTC/proprietary SKUs: `brand|name-key|form|dose|serving` signature, where the form token uses raw lowercase-alphanumeric (never `normalise_name()`). `ProcurementProduct.master_product_id` links listings to their master.
+- Search cache keys are provider + locale + exact query. On cache miss, fetch the provider catalog; do not fall back to broad cached products because cross-contamination is worse than an empty result.
+- Scrapes are cache-state-driven and never block page views. `/next-purchases?cached_only=true` returns cached picks instantly and schedules a deduped background refresh when caches are missing or past TTL (`IHERB_SEARCH_CACHE_TTL_HOURS`, 30 days); the UI updates via `data_changed`. Fresh negative/blocked caches are respected — no refetch until they expire. Only explicit user search/refresh fetches in-request.
+- Scraping goes through `core/scraper_transport.py`. Rendered Chromium work runs on the scraper worker loop/thread; CPU parsing/ranking uses `asyncio.to_thread()` so the FastAPI event loop stays responsive.
+- Provider search queries carry supplement identity only: canonical name plus chemical form (MK-7, glycinate, HCl) when not already in the name. Delivery formats (capsule/powder/tablet/softgel) are product metadata and ranking-neutral - never query terms. Form normalisation uses raw lowercase-alphanumeric, never `normalise_name()` (its noise-word list strips the very words being tested).
+- Ranking uses Lifespan modes (`overall`, `best_value`, `best_reviewed`, `lowest_price`, `relevance`) from price per active amount/gram, Bayesian review confidence, relevance, dose fit, and availability. iHerb ordering is source data, never authority.
+- Frontend Shopping is stack-aware: canonical autocomplete input, one best row per stack item, expandable alternatives, and a saved purchase shortlist.
+
+### 30. Calendar Integration
+
+Google Calendar is a first-class integration. It uses read-only Calendar OAuth plus userinfo, syncs primary/selected calendars over configured lookback/lookahead windows, and archives events to `CalendarEventArchive`.
+
+Health-looking events create generated appointment `HealthDocument` rows through `create_generated_document()`; generic events stay in the calendar archive for context. `/integrations/sync-stale` includes calendar, and `GET /analysis/sources` exposes calendar counts, health-event counts, and recent events.
+
 ## LLM Routing
 
 Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
@@ -283,7 +305,9 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | Voice brain | gemini | `gemini-2.5-flash-lite` |
 | Autocomplete | gemini | `gemini-2.5-flash-lite` |
 
-`core/llm.py` provides: `research_json()`, `deepseek_tool_chat()`, `parse_llm_json()`.
+LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACTION"`), never the `provider:model` value - `resolve_llm()` looks the value up from settings. Multiple domains may share one model string, so value-keyed identity is forbidden (it caused a token-budget collision). Per-domain `_TEMPERATURE`/`_MAX_TOKENS`/`_THINKING_BUDGET` resolve by field name.
+
+`max_tokens` caps are runaway circuit breakers, never tuning knobs: any thinking-enabled domain needs `MAX_TOKENS` well above its thinking budget (thinking tokens count against output). Gemini-routed domains can be generous (unused ceiling is free); DeepSeek-routed domains sit near the provider's hard output limit.
 
 ## File Reference
 
@@ -297,6 +321,9 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | `core/rate_limit.py` | `RateLimiter` FastAPI dependency |
 | `core/ws_tickets.py` | WebSocket ticket auth |
 | `core/document_filesystem.py` | Document spaces/directories/permissions registry and read/write filters |
+| `core/scraper_transport.py` | Shared HTTP/rendered scraper transport with rotation, pacing, in-flight dedupe, shared httpx clients, and Chromium worker loop |
+| `core/background.py` | `spawn()` — fire-and-forget asyncio tasks with strong references. Never bare `asyncio.create_task()` for unreferenced tasks |
+| `core/locale.py` | `normalise_country()`, `accept_language()`, `browser_locale()` — the only locale normalizers |
 
 ### Backend Models
 | File | Purpose |
@@ -304,7 +331,8 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | `models/user.py` | User |
 | `models/health_record.py` | HealthMetric, SupplementStack, SupplementResearch |
 | `models/document.py` | HealthDocument — universal event log, JSONB extracted_data |
-| `models/integration.py` | UserIntegration, EmailSearchProfile, EmailArchive |
+| `models/integration.py` | UserIntegration, EmailSearchProfile, EmailArchive, CalendarEventArchive |
+| `models/procurement.py` | ProcurementProduct, ProcurementSearchCache, ProcurementRecommendation |
 | `models/chat.py` | Conversation, ChatMessage |
 | `models/report.py` | HealthReport |
 | `models/autocomplete.py` | AutocompleteCache (query_hash, embedding, suggestions JSONB) |
@@ -312,7 +340,7 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 ### Backend Services
 | File | Purpose |
 |------|---------|
-| `services/health_utils.py` | `normalise_name()`, `classify_file_ext()`, `extract_scalar_value()`, `parse_iso_date()`, `validate_upload()` |
+| `services/health_utils.py` | `normalise_name()`, `clean_text()`, `classify_file_ext()`, `extract_scalar_value()`, `parse_iso_date()`, `validate_upload()` |
 | `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
 | `services/document_sync.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers, projection promotion |
 | `services/document_redaction.py` | PII redaction pipeline before AI extraction |
@@ -324,6 +352,7 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | `services/research_medication.py` | Medication research pipeline |
 | `services/research_diagnosis.py` | Diagnosis research pipeline (DeepSeek + web search) |
 | `services/research_base.py` | Shared research pipeline base class |
+| `services/procurement/` | Package: `service.py` orchestration + DB store + provider selection + master-product matching, `ranking.py` criteria/scoring/shaping, `parsing.py` shared HTML/JSON-LD/GTIN parsing, `base.py` `BaseHtmlProvider` for HTML stores, `iherb.py`/`vitacost.py`/`myprotein.py`/`chemistwarehouse.py` providers, `registry.py` provider factories + per-provider TTL, `common.py` provider protocol + coercion, `__init__.py` public API |
 | `services/research_seed.py` | `InitialResearchService` singleton — autocomplete cache, LLM suggest, DB hydration |
 | `services/autocomplete_service.py` | Universal autocomplete — exact hash + semantic + trigram + LLM, JSON backups |
 | `services/chat_service.py` | `send_message_stream()`, prompt assembly, system cache |
@@ -343,13 +372,13 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | `services/metric_anomaly_service.py` | Anomaly detection on metric time series |
 | `services/context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
 | `services/boss_conversations.py` | Boss prompt-driven setup conversations (Gmail, Drive, Population Norms) |
-| `services/initial_research.py` | Seed research cache from JSON backups + DB hydration |
 | `services/system_documents.py` | Legal document seeding |
 | `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
 | `services/document_processor.py` | `process_text()`, `process_multimodal()` with other detection |
 | `services/document_schemas.py` | Document type definitions, extraction helpers |
 | `services/pdf_export.py` | PDF report generation |
 | `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
+| `services/semantic_cache.py` | Shared embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `normalise_ws()`, `match_semantic()` two-tier cascade. Used by `context.py` (Brain) and `research_seed.py` (autocomplete) so both caches behave identically. Storage/persistence stays per-domain. |
 | `services/logger.py` | Structured logger — all categories, toggleable flags |
 
 ### Chat Tools
@@ -358,12 +387,13 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | `chat_tools/__init__.py` | Tool registry. `_TOOL_ORDER` is the SSOT for tool names. `execute_tool()`, `build_gemini_tools()`, `build_openai_tools()`. |
 | `chat_tools/helpers.py` | `TABLE_MODELS`, `_model_to_dict()`, `_sanitize()`, `SORT_VALUES`, `apply_sort` |
 | `chat_tools/chat_documents.py` | `query_documents`, `create_document`, `refresh_document` |
-| `chat_tools/chat_integrations.py` | `integrations_gmail`, `integrations_drive`, `integrations_wearable` |
+| `chat_tools/chat_integrations.py` | `integrations_gmail`, `integrations_drive`, `integrations_calendar`, `integrations_wearable` |
 | `chat_tools/chat_metrics.py` | `query_metrics`, `query_metric_types`, `create_metric` |
 | `chat_tools/chat_supplements.py` | `query_supplements`, `manage_supplement` |
 | `chat_tools/chat_medications.py` | `query_medications`, `manage_medication` |
 | `chat_tools/chat_diagnoses.py` | `query_diagnoses`, `manage_diagnosis` |
 | `chat_tools/chat_entity_research.py` | `query_entity_research` — unified research lookup across supplement/medication/diagnosis |
+| `chat_tools/chat_procurement.py` | `query_procurement` — product search, product detail, best product, next purchases, saved recommendations; `manage_procurement` — save/remove a saved purchase pick |
 | `chat_tools/chat_norms.py` | `query_metric_norms` — percentile distributions for age/sex |
 | `chat_tools/chat_anomalies.py` | `query_metric_anomalies` — metric anomaly detection |
 | `chat_tools/chat_system.py` | `admin_records` — describe/get/update/delete records by table |
@@ -386,6 +416,8 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | `routers/imports.py` | `/imports` — Samsung Health, Health Connect upload |
 | `routers/gmail.py` | `/integrations/gmail` — OAuth, search, status, setup-chat |
 | `routers/drive.py` | `/integrations/drive` — OAuth, search, status, setup-chat |
+| `routers/calendar.py` | `/integrations/calendar` — OAuth, status, sync, event archive |
+| `routers/procurement.py` | `/procurement` — product search, ranking, next purchases, recommendations |
 | `routers/reports.py` | `/reports` — generate, list, delete |
 | `routers/chat.py` | `/chat` — send, stream, conversations, messages |
 | `routers/voice.py` | `/ws/voice` — WebSocket voice streaming |
@@ -412,9 +444,11 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | `services/export_parser/fitbit.py` | Fitbit export parser |
 | `services/export_parser/health_connect.py` | Health Connect export parser |
 
-### Backend — Gmail / Drive / Voice
+### Backend — Calendar / Gmail / Drive / Voice
 | File | Purpose |
 |------|---------|
+| `services/calendar/client_calendar.py` | Google Calendar client — calendars and events |
+| `services/calendar/sync_calendar.py` | Calendar archive sync and health-event document promotion |
 | `services/gmail/client_gmail.py` | `GmailClient` — search, get_message, get_attachment |
 | `services/gmail/parsers.py` | `email_to_markdown()`, `parse_email_date()` |
 | `services/gmail/sync_gmail.py` | `start_integrations_gmail_sync()`, ORM watcher |
@@ -516,7 +550,8 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | `pages/Chat.jsx` | Full-page chat view |
 | `pages/Insights.jsx` | AI insights — generate, list, view |
 | `pages/Stack.jsx` | Supplement stack management |
-| `pages/Integrations.jsx` | Integration management — Gmail, Drive, wearables |
+| `pages/Integrations.jsx` | Integration management — Gmail, Drive, Calendar, wearables |
+| `pages/Shopping.jsx` | Stack-aware procurement and product recommendation workspace |
 | `pages/HealthCorrelation.jsx` | Metric correlation explorer |
 | `pages/Reports.jsx` | AI reports — generate, list, view |
 | `pages/Diagnoses.jsx` | Diagnosis tracking |
@@ -576,6 +611,8 @@ Three-tier lookup: exact hash (MD5, <1ms) → semantic (cosine ≥0.95, ~5ms) �
 ### Tile Design System (SSOT)
 
 Every card uses `Tile` + `TileGrid`. All tiles MUST pass a `category` prop. Widths: `quarter` (default), `half`, `full`. `TileGrid` accepts `minTileWidth` (default 280px) and `gap`. Optional `onRemove` (DeleteButton, hover-only) and `onClick`. Before writing any card, ask "Can this be a Tile?"
+
+**Hover-to-expand grids use `flow`.** Pass `flow` to `TileGrid` for any grid whose tiles grow on hover (e.g. metric tiles, TriggerTiles). `flow` switches the container from fixed grid tracks to a flex row so a tile can widen in place instead of grabbing a new column (which wraps the tile to a new row at the row edge — the cause of the perpetual hover/collapse flicker). The geometry is pure CSS: `.tile-grid-flow > .tile:hover` grows, and `.tile:hover ~ .tile` (only the siblings *after* the hovered tile, in source order) shrink their `flex-basis` to free real space. Shrinking only the following siblings means nothing to the left of the cursor ever moves, so the hovered tile's left edge stays pinned under the pointer and `:hover` can't drop. `useTileHoverExpansion` (JS) only gates the expanded *content* (the chart), with a short close delay to smooth micro-transits; it no longer drives geometry.
 
 ### Content-Driven UI — Mute, Glow, Auto-Expand
 

@@ -7,6 +7,7 @@ from sqlalchemy import select as db_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
+from core.background import spawn
 from db.database import async_session_maker
 from models.document import HealthDocument
 from models.integration import DriveSearchProfile, UserIntegration
@@ -212,7 +213,7 @@ async def start_integrations_drive_sync(
             logger.exception("Drive sync failed for user %s", user_id)
             await tracker.failed("Drive sync failed — check token and try reconnecting")
 
-    asyncio.create_task(_run())
+    spawn(_run())
     return {
         "message": "Drive sync started. Progress will appear as toast notifications.",
         "job_id": job_id,

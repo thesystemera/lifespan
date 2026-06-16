@@ -14,7 +14,7 @@ import { useDocumentTypes } from '../context/DocumentTypesContext'
 import useFileUpload from '../hooks/useFileUpload'
 import { logger } from '../services/logger'
 import { useConfirm } from '../context/ConfirmContext'
-import { FolderOpen, ChevronDown, ChevronRight, Trash2 } from 'lucide-react'
+import { FolderOpen, ChevronDown, ChevronRight, Trash2, Plug, MessageCircle } from 'lucide-react'
 import { Tile, TileGrid } from '../design-language/Tile'
 import AccordionSection from '../design-language/AccordionSection'
 import DocumentViewer, { resolveDocTitle } from '../design-language/DocumentViewer'
@@ -24,7 +24,7 @@ import UploadResultsTray from '../design-language/UploadResultsTray'
 import ScorecardCard from '../components/ScorecardCard'
 import BodyCompositionTile from '../design-language/BodyCompositionTile'
 import { LabPanelTile, DocumentCard, NuggetTile, DataSourcesSummary } from '../components/DashboardTiles'
-import { UploadResultTile } from '../components/UploadResults'
+import UploadResultTile from '../design-language/UploadResultTile'
 import TriggerTile from '../design-language/TriggerTile'
 import useTriggerTile from '../hooks/useTriggerTile'
 import useTileHoverExpansion from '../hooks/useTileHoverExpansion'
@@ -38,6 +38,8 @@ import { makeClientId } from '../utils/clientIds'
 import { spectrumPosition } from '../design-language/NormsIndicator'
 import LoadingState from '../design-language/LoadingState'
 import EmptyState from '../design-language/EmptyState'
+import ErrorState from '../design-language/ErrorState'
+import SignalBadge from '../design-language/SignalBadge'
 import ToggleSwitch from '../design-language/ToggleSwitch'
 import Tooltip from '../design-language/Tooltip'
 
@@ -120,8 +122,7 @@ function sameId(left, right) {
   return left != null && right != null && String(left) === String(right)
 }
 
-function HoverTile({ hoverKey, expanded, children }) {
-  const hover = useTileHoverExpansion()
+function HoverTile({ hover, hoverKey, expanded, children }) {
   const viewSize = expanded ? 'full' : hover.isHovered(hoverKey) ? 'half' : 'quarter'
   return children(viewSize, hover.getHoverProps(hoverKey))
 }
@@ -171,6 +172,7 @@ export default function Dashboard() {
   const nuggetsVersion = useDataVersion(['nuggets', 'metrics', 'documents'])
   const insightsVersion = useDataVersion('insights')
   const confirm = useConfirm()
+  const tileHover = useTileHoverExpansion()
   const { types: documentTypes, getDocumentType } = useDocumentTypes()
   const normsGenerateRef = useRef(null)
 
@@ -628,7 +630,7 @@ export default function Dashboard() {
     }, 45000)
   }, [clearUploadResults, revokePreviewUrl, uploadFiles, markDataChanged, mergeDocument])
 
-  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+  const { getRootProps, getInputProps, isDragActive, open: openFilePicker } = useDropzone({
     onDrop,
     accept: DROPZONE_ACCEPT,
     multiple: true,
@@ -697,10 +699,17 @@ export default function Dashboard() {
     }
 
     if (dateRange > 0) {
-      const cutoff = new Date()
-      cutoff.setHours(0, 0, 0, 0)
-      cutoff.setDate(cutoff.getDate() - dateRange)
-      const filter = (arr) => arr.filter((d) => new Date(d.fullDate || d.date) >= cutoff)
+      const filter = (arr) => {
+        if (!arr.length) return arr
+        const newest = arr.reduce((max, d) => {
+          const t = new Date(d.fullDate || d.date).getTime()
+          return t > max ? t : max
+        }, 0)
+        const cutoff = new Date(newest)
+        cutoff.setHours(0, 0, 0, 0)
+        cutoff.setDate(cutoff.getDate() - dateRange)
+        return arr.filter((d) => new Date(d.fullDate || d.date) >= cutoff)
+      }
       Object.keys(byType).forEach((type) => {
         byType[type] = filter(byType[type])
         if (history[type]) history[type] = filter(history[type])
@@ -737,19 +746,42 @@ export default function Dashboard() {
   if (error) {
     return (
       <div className="page dashboard">
-        <EmptyState>
+        <ErrorState actionLabel="Retry" onAction={() => { setError(''); setLoading(true); loadData(); }}>
           <p><strong>Something went wrong</strong></p>
           <p>{error}</p>
-          <button className="btn-primary" onClick={() => { setError(''); setLoading(true); loadData(); }} style={{ marginTop: '0.75rem' }}>Retry</button>
-        </EmptyState>
+        </ErrorState>
       </div>
     )
   }
 
   const $ = (id) => sectionStates[id] || { hasData: false, glowKey: 0 }
   const allDocsDeleting = getMutationState?.(mutationKey('document', 'all'))?.status === 'pending'
+  const isFirstRun = !!sources && !(sources.metrics?.count > 0) && !(sources.documents?.count > 0)
   return (
     <div className="page dashboard">
+      {isFirstRun && (
+        <div className="dashboard-welcome">
+          <h2>Let's build your health profile</h2>
+          <p>Lifespan turns lab PDFs, GP notes, photos and wearable exports into one living picture of your health. Start with whatever is closest to hand:</p>
+          <div className="welcome-steps">
+            <button type="button" className="welcome-step" onClick={openFilePicker}>
+              <FolderOpen size={18} />
+              <strong>Drop a file</strong>
+              <span>Any blood result, scan or letter — AI extracts the data</span>
+            </button>
+            <button type="button" className="welcome-step" onClick={() => document.getElementById('section-integrations')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+              <Plug size={18} />
+              <strong>Connect a source</strong>
+              <span>Gmail, Drive, Calendar or your wearable</span>
+            </button>
+            <button type="button" className="welcome-step" onClick={() => window.dispatchEvent(new CustomEvent('lifespan:open-chat'))}>
+              <MessageCircle size={18} />
+              <strong>Just ask</strong>
+              <span>Tell the AI what you take or how you slept</span>
+            </button>
+          </div>
+        </div>
+      )}
       <div {...getRootProps()} className={`dashboard-dropzone ${isDragActive ? 'active' : ''} ${uploadState ? 'uploading' : ''}`}>
         <input {...getInputProps()} />
         {uploadState ? (
@@ -810,7 +842,7 @@ export default function Dashboard() {
               renderItems = Object.entries(panelGroups).map(([panelSlug, markers]) => {
                 const tileKey = `panel:${panelSlug}`
                 return (
-                  <HoverTile key={tileKey} hoverKey={tileKey} expanded={!!expandedTiles[tileKey]}>
+                  <HoverTile hover={tileHover} key={tileKey} hoverKey={tileKey} expanded={!!expandedTiles[tileKey]}>
                     {(viewSize, hoverProps) => (
                       <Tile
                         width={viewSize}
@@ -848,7 +880,7 @@ export default function Dashboard() {
                   if (n.source) spectrumTitle += `\nSource: ${n.source}`
                 }
                 return (
-                <HoverTile key={type} hoverKey={type} expanded={!!expandedTiles[type]}>
+                <HoverTile hover={tileHover} key={type} hoverKey={type} expanded={!!expandedTiles[type]}>
                   {(viewSize, hoverProps) => (
                     <Tile
                       width={viewSize}
@@ -889,7 +921,7 @@ export default function Dashboard() {
                   <CatIcon size={20} /> {getCategory(cat).label}
                 </h3>
                 ) })()}
-                <TileGrid minTileWidth="300px" orderKey={`metrics:${cat}`} reorderable>
+                <TileGrid minTileWidth="300px" orderKey={`metrics:${cat}`} reorderable flow>
                   {catIdx === 0 && scorecard?.vitals && scorecard.vitals.contributors > 0 && (
                     <Tile width="half" category="body" className="metric-tile scorecard-tile" watermark>
                       <ScorecardCard kind="vitals" data={scorecard.vitals} />
@@ -909,7 +941,7 @@ export default function Dashboard() {
                     (() => {
                       const tileKey = 'body-composition'
                       return (
-                    <HoverTile key={tileKey} hoverKey={tileKey} expanded={!!expandedTiles[tileKey]}>
+                    <HoverTile hover={tileHover} key={tileKey} hoverKey={tileKey} expanded={!!expandedTiles[tileKey]}>
                       {(viewSize, hoverProps) => (
                         <Tile
                           width={viewSize}
@@ -960,7 +992,7 @@ export default function Dashboard() {
           const generalTypes = Object.entries(insightTypes).filter(([, meta]) => meta.dashboard_section === 'metrics' && !meta.dashboard_subsection)
           if (generalTypes.length === 0) return null
           return (
-            <TileGrid minTileWidth="300px" gap="0.875rem" style={{ marginTop: '0.5rem' }} orderKey="metrics:insights" reorderable>
+            <TileGrid minTileWidth="300px" gap="0.875rem" style={{ marginTop: '0.5rem' }} orderKey="metrics:insights" reorderable flow>
               {generalTypes.map(([key, meta]) => (
                 <InsightTriggerTile
                   key={key}
@@ -1098,7 +1130,7 @@ export default function Dashboard() {
                   <div className="doc-group-header" onClick={() => setExpandedGroups((p) => ({ ...p, [type]: !isOpen }))}>
                     {(() => { const DocIcon = meta.icon; return <span className="doc-group-icon"><DocIcon size={16} /></span> })()}
                     <span className="doc-group-name">{meta.label}</span>
-                    <span className="doc-group-count">{docs.length}</span>
+                    <SignalBadge tone="meta" category={type} size="sm">{docs.length}</SignalBadge>
                     <span className="doc-group-chevron">{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
                   </div>
                   {isOpen && (
@@ -1109,7 +1141,7 @@ export default function Dashboard() {
                         const docRefreshing = docMutation?.status === 'pending' && docMutation?.action === 'refresh'
                         const pendingLabel = docDeleting ? 'Deleting' : docRefreshing ? 'Rescanning' : ''
                         return (
-                        <HoverTile key={doc.id} hoverKey={doc.id} expanded={false}>
+                        <HoverTile hover={tileHover} key={doc.id} hoverKey={doc.id} expanded={false}>
                           {(viewSize, hoverProps) => (
                             <Tile category={doc.document_type} className="document-card" width={viewSize} watermark
                               onClick={() => setSelectedDoc(doc)} onRemove={() => delDoc(doc.id)}

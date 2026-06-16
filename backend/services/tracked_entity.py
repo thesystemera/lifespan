@@ -54,6 +54,7 @@ async def resolve_entity_identity(
             "canonical_name": research.canonical_name,
             "canonical_key": normalise_name(research.canonical_name),
             "research_preview": build_research_preview_from_record(research, "research"),
+            "identity_source": "research",
         }
 
     ac = await initial_research_service.suggest(name, category, db, limit=1)
@@ -65,12 +66,14 @@ async def resolve_entity_identity(
             "canonical_name": canonical_name,
             "canonical_key": normalise_name(canonical_name),
             "research_preview": preview,
+            "identity_source": "autocomplete_cache",
         }
 
     return {
         "canonical_name": name,
         "canonical_key": fallback_key or normalise_name(name),
         "research_preview": None,
+        "identity_source": "raw_name",
     }
 
 

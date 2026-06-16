@@ -8,6 +8,7 @@ import { GeneratingIndicator } from '../design-language/BaseModal'
 import { TileGrid } from '../design-language/Tile'
 import TriggerTile from '../design-language/TriggerTile'
 import TypeSelector from '../design-language/TypeSelector'
+import MetaStrip from '../design-language/MetaStrip'
 import PageShell from '../components/PageShell'
 import { getCategory } from '../design-language/theme'
 import { logger } from '../services/logger'
@@ -192,21 +193,20 @@ export default function Reports({ embedded, sources }) {
       />
 
       {reportType === 'specialist_referral' && (
-        <div className="source-chips" style={{ marginTop: '0.5rem' }}>
-          {SPECIALTIES.map((s) => (
-            <span
-              key={s}
-              className={`source-chip ${specialty === s ? 'active' : ''}`}
-              style={{ cursor: 'pointer' }}
-              onClick={() => {
-                setSpecialty(specialty === s ? '' : s)
-                if (specialty !== s) generate('specialist_referral')
-              }}
-            >
-              {specialty === s && <Check size={14} style={{ marginRight: 2, verticalAlign: -2 }} />}{s}
-            </span>
-          ))}
-        </div>
+        <MetaStrip
+          style={{ marginTop: '0.5rem' }}
+          items={SPECIALTIES.map((s) => ({
+            key: s,
+            content: s,
+            active: specialty === s,
+            tone: specialty === s ? 'info' : 'meta',
+            icon: specialty === s ? Check : undefined,
+            onClick: () => {
+              setSpecialty(specialty === s ? '' : s)
+              if (specialty !== s) generate('specialist_referral')
+            },
+          }))}
+        />
       )}
 
       {generating && (
@@ -219,7 +219,7 @@ export default function Reports({ embedded, sources }) {
       )}
 
       {reports.length > 0 && !generating && (
-        <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="reports:history" reorderable>
+        <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="reports:history" reorderable flow>
           {reports.map((r) => (
             <TriggerTile
               key={r.id}

@@ -1,4 +1,5 @@
 import asyncio
+from core.background import spawn
 import uuid as _uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -403,7 +404,7 @@ def make_sweep(domain, find_fn, research_for_fn):
             entity_name.capitalize(), len(unresearched), entity_name,
         )
         for item in unresearched:
-            asyncio.create_task(research_for_fn(str(item.id)))
+            spawn(research_for_fn(str(item.id)))
         return len(unresearched)
 
     return sweep

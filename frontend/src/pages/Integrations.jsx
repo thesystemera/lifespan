@@ -7,13 +7,23 @@ import { Archive, CalendarDays, SearchCheck } from 'lucide-react'
 import { TileGrid } from '../design-language/Tile'
 import { BaseModal } from '../design-language/BaseModal'
 import IntegrationTile from '../design-language/IntegrationTile'
+import ProviderToggleTile from '../design-language/ProviderToggleTile'
+import SignalBadge from '../design-language/SignalBadge'
 import { logger } from '../services/logger'
 import ErrorState from '../design-language/ErrorState'
+
+const SHOPPING_PROVIDER_SUBTITLES = {
+  iherb: 'Global supplement marketplace',
+  vitacost: 'North America value retailer',
+  myprotein: 'UK / Europe direct-to-consumer',
+  chemistwarehouse: 'Australia / New Zealand pharmacy',
+}
 
 export default function Integrations({ embedded }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
   const [gmail, setGmail] = useState(null)
   const [drive, setDrive] = useState(null)
@@ -27,6 +37,7 @@ export default function Integrations({ embedded }) {
   const [driveFolders, setDriveFolders] = useState([])
   const [driveFiles, setDriveFiles] = useState([])
   const [calendarEvents, setCalendarEvents] = useState([])
+  const [shopping, setShopping] = useState(null)
   const [syncing, setSyncing] = useState({})
   const [form, setForm] = useState({ display_name: '', query: '' })
   const [driveForm, setDriveForm] = useState({ display_name: '', query: '', folder_id: '', folder_name: '', full_text: false })
@@ -94,6 +105,25 @@ export default function Integrations({ embedded }) {
   const fetchCalendarEvents = useCallback(async () => {
     try { setCalendarEvents((await api.get('/integrations/calendar/events')).data) } catch { setCalendarEvents([]) }
   }, [])
+  const fetchShopping = useCallback(async () => {
+    try { setShopping((await api.get('/procurement/providers')).data) } catch { setShopping(null) }
+  }, [])
+  const toggleProvider = (provider, enabled) => async () => {
+    setShopping((prev) => {
+      if (!prev) return prev
+      const prefs = {}
+      prev.available.forEach((p) => { prefs[p] = enabled ? p === provider : (p === provider ? false : (prev.prefs?.[p] ?? false)) })
+      return { ...prev, prefs, enabled: enabled ? [provider] : [] }
+    })
+    try {
+      await api.put(`/procurement/providers/${provider}`, { enabled })
+      fetchShopping()
+    } catch (err) {
+      logger.error('Provider toggle failed', provider, err)
+      setError(err.response?.data?.detail || 'Failed to update provider')
+      fetchShopping()
+    }
+  }
 
   const searchParamString = searchParams.toString()
 
@@ -106,6 +136,7 @@ export default function Integrations({ embedded }) {
         fetchFitbit(),
         fetchOura(),
         fetchWithings(),
+        fetchShopping(),
       ])
       if (gmailStatus?.connected) {
         fetchProfiles()
@@ -129,7 +160,7 @@ export default function Integrations({ embedded }) {
       window.dispatchEvent(new CustomEvent('lifespan:open-chat', { detail: { conversation_id: convId, watch: true } }))
     }
     if (params.get('gmail') === 'reconnect') {
-      setError('Authorization updated. Click Connect to try again.')
+      setNotice('Authorization updated. Click Connect to try again.')
       setSearchParams({}, { replace: true })
     }
     if (params.get('drive') === 'connected') {
@@ -138,26 +169,26 @@ export default function Integrations({ embedded }) {
       window.dispatchEvent(new CustomEvent('lifespan:open-chat', { detail: { conversation_id: convId, watch: true } }))
     }
     if (params.get('drive') === 'reconnect') {
-      setError('Authorization updated. Click Connect to try again.')
+      setNotice('Authorization updated. Click Connect to try again.')
       setSearchParams({}, { replace: true })
     }
     if (params.get('calendar') === 'connected') {
-      setError('Calendar connected. Run a sync to pull appointments and meetings.')
+      setNotice('Calendar connected. Run a sync to pull appointments and meetings.')
       setSearchParams({}, { replace: true })
     }
     if (params.get('calendar') === 'reconnect') {
-      setError('Authorization updated. Click Connect to try again.')
+      setNotice('Authorization updated. Click Connect to try again.')
       setSearchParams({}, { replace: true })
     }
     if (params.get('fitbit') === 'connected') {
-      setError('Fitbit connected. Sync your data below.')
+      setNotice('Fitbit connected. Sync your data below.')
       setSearchParams((p) => { const next = new URLSearchParams(p); next.delete('fitbit'); return next }, { replace: true })
     }
     if (params.get('oura') === 'connected') {
-      setError('Oura connected. Sync your data below.')
+      setNotice('Oura connected. Sync your data below.')
       setSearchParams((p) => { const next = new URLSearchParams(p); next.delete('oura'); return next }, { replace: true })
     }
-  }, [integrationsVersion, fetchGmail, fetchDrive, fetchCalendar, fetchFitbit, fetchOura, fetchWithings, fetchProfiles, fetchEmails, fetchDriveProfiles, fetchDriveFiles, fetchCalendarEvents, searchParamString, setSearchParams])
+  }, [integrationsVersion, fetchGmail, fetchDrive, fetchCalendar, fetchFitbit, fetchOura, fetchWithings, fetchProfiles, fetchEmails, fetchDriveProfiles, fetchDriveFiles, fetchCalendarEvents, fetchShopping, searchParamString, setSearchParams])
 
   useEffect(() => {
     function handleMessage(e) {
@@ -168,7 +199,7 @@ export default function Integrations({ embedded }) {
       }
       if (e.data.event === 'gmail-reconnect') {
         fetchGmail()
-        setError('Authorization updated. Click Connect to try again.')
+        setNotice('Authorization updated. Click Connect to try again.')
       }
       if (e.data.event === 'drive-connected') {
         fetchDrive()
@@ -176,15 +207,15 @@ export default function Integrations({ embedded }) {
       }
       if (e.data.event === 'drive-reconnect') {
         fetchDrive()
-        setError('Authorization updated. Click Connect to try again.')
+        setNotice('Authorization updated. Click Connect to try again.')
       }
       if (e.data.event === 'calendar-connected') {
         fetchCalendar()
-        setError('Calendar connected. Run a sync to pull appointments and meetings.')
+        setNotice('Calendar connected. Run a sync to pull appointments and meetings.')
       }
       if (e.data.event === 'calendar-reconnect') {
         fetchCalendar()
-        setError('Authorization updated. Click Connect to try again.')
+        setNotice('Authorization updated. Click Connect to try again.')
       }
     }
     window.addEventListener('message', handleMessage)
@@ -241,6 +272,7 @@ export default function Integrations({ embedded }) {
   const runSyncSingle = (provider) => async () => {
     setSyncing((s) => ({ ...s, [provider]: true }))
     setError('')
+    setNotice('')
     try {
       const res = await mutateAction({
         key: mutationKey('sync', provider),
@@ -252,9 +284,9 @@ export default function Integrations({ embedded }) {
         request: () => api.post(`/integrations/${provider}/sync`),
       })
       if (provider === 'drive') {
-        setError(`Drive: ${res.data.processed} files imported, ${res.data.other_filtered} skipped`)
+        setNotice(`Drive: ${res.data.processed} files imported, ${res.data.other_filtered} skipped`)
       } else {
-        setError(`Synced ${res.data.metrics_inserted} new metrics`)
+        setNotice(`Synced ${res.data.metrics_inserted} new metrics`)
       }
     } catch (err) {
       logger.error('Sync failed', provider, err)
@@ -302,10 +334,21 @@ export default function Integrations({ embedded }) {
     } finally { setLoading(false) }
   }
 
+  const startSetupChat = useCallback(async (provider) => {
+    window.dispatchEvent(new CustomEvent('lifespan:open-chat'))
+    const res = await api.post(`/integrations/${provider}/setup-chat`)
+    const convId = res.data?.conversation_id
+    if (convId) {
+      window.dispatchEvent(new CustomEvent('lifespan:open-chat', { detail: { conversation_id: convId, watch: true } }))
+    }
+    return convId
+  }, [])
+
   const runSync = (provider, integrationId) => async () => {
     const key = `${provider}-${integrationId}`
     setSyncing((s) => ({ ...s, [key]: true }))
     setError('')
+    setNotice('')
     try {
       const res = await mutateAction({
         key: mutationKey('sync', integrationId),
@@ -317,32 +360,38 @@ export default function Integrations({ embedded }) {
         request: () => api.post(`/integrations/${provider}/sync/${integrationId}`),
       })
       if (provider === 'gmail') {
-        setError('Gmail sync started')
+        setNotice('Gmail sync started')
         fetchEmails()
       } else if (provider === 'drive') {
-        setError(`Drive: ${res.data.processed} files imported, ${res.data.other_filtered} skipped`)
+        setNotice(`Drive: ${res.data.processed} files imported, ${res.data.other_filtered} skipped`)
       } else if (provider === 'calendar') {
-        setError('Calendar sync started')
+        setNotice('Calendar sync started')
         fetchCalendarEvents()
       } else {
-        setError(`Synced ${res.data.metrics_inserted} new metrics`)
+        setNotice(`Synced ${res.data.metrics_inserted} new metrics`)
       }
     } catch (err) {
       logger.error('Sync failed', provider, err)
-      setError(err.response?.data?.detail || `${provider} sync failed`)
+      const detail = err.response?.data?.detail
+      if (provider === 'gmail' && detail === 'No search profiles') {
+        setNotice('Gmail needs search queries first')
+        try {
+          await startSetupChat('gmail')
+        } catch (setupErr) {
+          logger.error('Gmail setup chat failed', setupErr)
+          setError('Gmail needs search queries, but setup chat failed to open')
+        }
+      } else {
+        setError(detail || `${provider} sync failed`)
+      }
     } finally { setSyncing((s) => ({ ...s, [key]: false })) }
   }
 
   const refineSetup = (provider) => async (e) => {
     e.stopPropagation()
     setLoading(true)
-    window.dispatchEvent(new CustomEvent('lifespan:open-chat'))
     try {
-      const res = await api.post(`/integrations/${provider}/setup-chat`)
-      const convId = res.data?.conversation_id
-      if (convId) {
-        window.dispatchEvent(new CustomEvent('lifespan:open-chat', { detail: { conversation_id: convId, watch: true } }))
-      }
+      await startSetupChat(provider)
     } catch (err) {
       setError(err.response?.data?.detail || 'Failed to start refine chat')
     } finally { setLoading(false) }
@@ -485,6 +534,7 @@ export default function Integrations({ embedded }) {
     <>
       {!embedded && <h1>Integrations</h1>}
       {error && <ErrorState>{error}</ErrorState>}
+      {notice && <div className="alert alert-success-msg">{notice}</div>}
 
       <TileGrid minTileWidth="340px" orderKey="integrations:providers" reorderable>
         <IntegrationTile
@@ -576,6 +626,23 @@ export default function Integrations({ embedded }) {
         />
       </TileGrid>
 
+      {shopping?.available?.length > 0 && (
+        <div style={{ marginTop: '1.75rem' }}>
+          <TileGrid minTileWidth="340px">
+            {shopping.available.map((provider) => (
+              <ProviderToggleTile
+                key={provider}
+                provider={provider}
+                enabled={shopping.enabled.includes(provider)}
+                recommended={shopping.recommended.includes(provider)}
+                subtitle={SHOPPING_PROVIDER_SUBTITLES[provider]}
+                onToggle={(next) => toggleProvider(provider, next)()}
+              />
+            ))}
+          </TileGrid>
+        </div>
+      )}
+
       {settingsModal === 'gmail' && (
         <BaseModal title="Gmail" onClose={() => { setSettingsModal(null); setModalTab('queries') }} maxWidth="600px">
           <div className="modal-tabs">
@@ -622,9 +689,9 @@ export default function Integrations({ embedded }) {
                     <div className="email-header"><strong>{e.subject || '(no subject)'}</strong><span className="muted">{e.from_address}</span></div>
                     <div className="email-meta">
                       <span>{e.date?.slice(0, 10)}</span>
-                      {e.attachment_count > 0 && <span className="badge">{e.attachment_count} attachments</span>}
+                      {e.attachment_count > 0 && <SignalBadge tone="info" size="sm">{e.attachment_count} attachments</SignalBadge>}
                       {e.ai_processed_at
-                        ? <span className="badge processed">{e.ai_extracted?.document_category || 'processed'}</span>
+                        ? <SignalBadge tone="success" size="sm">{e.ai_extracted?.document_category || 'processed'}</SignalBadge>
                         : <button className="btn-ghost btn-small" onClick={() => processEmail(e.id)} disabled={getMutationState?.(mutationKey('email', e.id))?.status === 'pending'}>
                           {getMutationState?.(mutationKey('email', e.id))?.status === 'pending' ? 'Processing...' : 'Process'}
                         </button>}
@@ -700,7 +767,7 @@ export default function Integrations({ embedded }) {
                   <li key={f.id} className="email-item">
                     <div className="email-header">
                       <strong>{f.raw_notes?.replace(/^Synced from Google Drive: /, '') || f.file_key}</strong>
-                      <span className="badge processed">{f.document_type}</span>
+                      <SignalBadge tone="success" size="sm">{f.document_type}</SignalBadge>
                     </div>
                     <div className="email-meta">
                       <span>{f.recorded_at?.slice(0, 10)}</span>
@@ -727,7 +794,7 @@ export default function Integrations({ embedded }) {
                 <li key={event.id} className="email-item">
                   <div className="email-header">
                     <strong>{event.title || '(busy)'}</strong>
-                    {event.is_health_related && <span className="badge processed">health</span>}
+                    {event.is_health_related && <SignalBadge tone="success" size="sm">health</SignalBadge>}
                   </div>
                   <div className="email-meta">
                     <span>{event.start_at?.slice(0, 10)}</span>

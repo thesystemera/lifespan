@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import json
 import os
 import re as _re
@@ -18,12 +17,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
-from services.llm_service import LLMTask, llm_domain_name, llm_generate
+from core.background import spawn
+from services.llm_service import LLMTask, llm_generate, get_system_cache
 from db.database import async_session_maker
 from models import health_record as health_models
 from models.autocomplete import AutocompleteCache
 from services import logger
 from services.health_utils import normalise_name
+from services.semantic_cache import embed_text, match_semantic, md5_hex, trigram_similarity
 from services.vector_index import AnnoyVectorIndex
 
 def _parse_dosage_hints(research) -> tuple[str | None, float | None, str | None]:
@@ -299,29 +300,11 @@ class InitialResearchService:
         if imported:
             logger.cache("InitialResearch: imported %d entries from JSON backups", imported)
 
-    async def _embed(self, text: str) -> np.ndarray:
-        return await asyncio.to_thread(
-            self.model.encode,
-            text,
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )
+    async def _embed(self, text: str) -> np.ndarray | None:
+        return await embed_text(self.model, text)
 
     def _hash_query(self, query: str, category: str) -> str:
-        return hashlib.md5(f"{category}:{normalise_name(query)}".encode()).hexdigest()
-
-    @staticmethod
-    def _trigram_similarity(a: str, b: str) -> float:
-        def _trigrams(s):
-            s = "  " + s.lower() + " "
-            return {s[i : i + 3] for i in range(len(s) - 2)}
-
-        ta = _trigrams(a)
-        tb = _trigrams(b)
-        if not ta or not tb:
-            return 0.0
-        return len(ta & tb) / min(len(ta), len(tb))
+        return md5_hex(f"{category}:{normalise_name(query)}")
 
     async def suggest(
         self,
@@ -387,55 +370,47 @@ class InitialResearchService:
                 else _settings.AUTOCOMPLETE_CACHE_SIMILARITY_THRESHOLD
             )
 
-            candidates = await self._get_index(category).query_async(query_embedding, top_n=10)
-            best_match = None
-            best_similarity = 0.0
-            best_hash = None
-            if candidates:
-                best_hash, best_similarity = candidates[0]
-                best_match = self.cache.get(best_hash)
-
-            if best_match and best_similarity >= threshold:
-                best_match["times_reused"] += 1
-                best_match["last_used"] = time.time()
-                self.semantic_hits += 1
-                self._update_db_stats_async(best_hash, best_match)
-                enriched = await self._enrich_with_research(best_match["suggestions"], category, db)
-                self._log_stats()
+            def _resolve(keys: list[str]) -> dict:
                 return {
-                    "suggestions": enriched[:limit],
-                    "meta": {
-                        "source": "cache",
-                        "cache_hit": "semantic",
-                        "matched_query": best_match["query_text"],
-                        "similarity": round(best_similarity, 4),
-                        "query_ms": round((time.perf_counter() - t0) * 1000, 1),
-                    },
+                    h: self.cache[h]
+                    for h in keys
+                    if h in self.cache and self.cache[h].get("category") == category
                 }
 
-            if best_match and best_similarity >= threshold * 0.85:
-                for cache_hash, _ in candidates:
-                    cached = self.cache.get(cache_hash)
-                    if not cached or cached.get("category") != category:
-                        continue
-                    trigram_sim = self._trigram_similarity(norm, cached["query_text"])
-                    if trigram_sim > 0.80:
-                        cached["times_reused"] += 1
-                        cached["last_used"] = time.time()
-                        self.trigram_hits += 1
-                        self._update_db_stats_async(cache_hash, cached)
-                        enriched = await self._enrich_with_research(cached["suggestions"], category, db)
-                        self._log_stats()
-                        return {
-                            "suggestions": enriched[:limit],
-                            "meta": {
-                                "source": "cache",
-                                "cache_hit": "trigram",
-                                "matched_query": cached["query_text"],
-                                "trigram_sim": round(trigram_sim, 4),
-                                "query_ms": round((time.perf_counter() - t0) * 1000, 1),
-                            },
-                        }
+            match = await match_semantic(
+                self._get_index(category),
+                query_embedding,
+                semantic_threshold=threshold,
+                trigram_threshold=0.80,
+                resolve=_resolve,
+                trigram_of=lambda row: trigram_similarity(norm, row["query_text"]),
+            )
+            if match is not None:
+                row = match.row
+                row["times_reused"] += 1
+                row["last_used"] = time.time()
+                self._update_db_stats_async(match.key, row)
+                enriched = await self._enrich_with_research(row["suggestions"], category, db)
+                self._log_stats()
+                if match.tier == "semantic":
+                    self.semantic_hits += 1
+                    meta = {
+                        "source": "cache",
+                        "cache_hit": "semantic",
+                        "matched_query": row["query_text"],
+                        "similarity": round(match.similarity, 4),
+                        "query_ms": round((time.perf_counter() - t0) * 1000, 1),
+                    }
+                else:
+                    self.trigram_hits += 1
+                    meta = {
+                        "source": "cache",
+                        "cache_hit": "trigram",
+                        "matched_query": row["query_text"],
+                        "trigram_sim": round(match.trigram, 4),
+                        "query_ms": round((time.perf_counter() - t0) * 1000, 1),
+                    }
+                return {"suggestions": enriched[:limit], "meta": meta}
 
         self.llm_calls += 1
         suggestions, llm_provider = await self._llm_generate(norm, category, cfg, limit)
@@ -486,7 +461,7 @@ class InitialResearchService:
     async def _llm_generate(self, query: str, category: str, cfg: dict, limit: int) -> tuple[list[dict], str]:
         _settings = get_settings()
         suggestions = await self._run_autocomplete_research(query, category, cfg, limit)
-        return suggestions, llm_domain_name(_settings.LLM_AUTOCOMPLETE).lower()
+        return suggestions, "llm_autocomplete"
 
     async def _run_autocomplete_research(self, query: str, category: str, cfg: dict, limit: int) -> list[dict]:
         _settings = get_settings()
@@ -497,11 +472,13 @@ class InitialResearchService:
             "diagnoses": "diagnosis or condition",
         }.get(category, "health entity")
         user_prompt = f'The user typed "{query}" in a {category_label} search. What {category_label}(s) are they looking for?'
+        cached = await get_system_cache("LLM_AUTOCOMPLETE", system_prompt, task=f"{LLMTask.AUTOCOMPLETE.value}.{category}")
 
         try:
             raw = await llm_generate(
-                spec=_settings.LLM_AUTOCOMPLETE,
+                spec="LLM_AUTOCOMPLETE",
                 system=system_prompt,
+                cached_content=cached,
                 prompt=user_prompt,
                 json_mode=True,
                 response_schema=InitialResearchResult,
@@ -732,7 +709,7 @@ class InitialResearchService:
             except (OSError, ValueError, RuntimeError):
                 pass
 
-        asyncio.create_task(_update())
+        spawn(_update())
 
     def _log_stats(self):
         total = self.exact_hits + self.semantic_hits + self.trigram_hits + self.llm_calls

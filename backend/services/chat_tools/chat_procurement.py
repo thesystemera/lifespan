@@ -10,28 +10,30 @@ from services.processing_hub import emit_data_changed
 from services.procurement import (
     ProductCriteria,
     find_best_value_product,
+    get_product_detail,
     list_saved_recommendations,
     locale_from_user,
     next_best_purchase_options,
+    remove_saved_recommendation,
     save_recommendation,
     search_products,
 )
-from services.research_seed import initial_research_service
 from services.research_supplement import find_canonical
+from services.tracked_entity import resolve_entity_identity
 
 
 PROCUREMENT_SCHEMAS = [
     {
         "name": "query_procurement",
         "cost": "medium",
-        "description": "Query Lifespan's cached iHerb product/value layer. Use this for best-value supplement purchases, replacement products for stack items, low-supply next purchases, saved purchase recommendations, and saving a recommendation to the user's purchase panel. The tool returns parsed/cached product facts and ranked candidates; never invent products, prices, doses, serving counts, stock, ratings, or availability beyond this output. For supplement identity, it uses the existing supplement research/autocomplete cascade and stack canonical keys rather than a separate canonical system.",
+        "description": "Read Lifespan's cached iHerb product/value layer. Use this for best-value supplement purchases, replacement products for stack items, low-supply next purchases, a single product's full detail, and listing saved purchase picks. The tool returns parsed/cached product facts and ranked candidates; never invent products, prices, doses, serving counts, stock, ratings, or availability beyond this output. For supplement identity, it uses the existing supplement research/autocomplete cascade and stack canonical keys rather than a separate canonical system. To add or remove a saved purchase pick, use manage_procurement.",
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["search_products", "best_product", "replacement_product", "next_purchases", "saved_recommendations", "save_recommendation"],
-                    "description": "search_products searches the cached/scraped iHerb product cache by raw query. best_product ranks iHerb candidates for a supplement or chemical form. replacement_product uses an existing stack item as defaults. next_purchases ranks active stack items and includes low-supply context. saved_recommendations lists saved future purchase picks. save_recommendation saves a known cached product to the panel."
+                    "enum": ["search_products", "product_detail", "best_product", "replacement_product", "next_purchases", "saved_recommendations"],
+                    "description": "search_products searches the cached/scraped iHerb product cache by raw query. product_detail fetches one product's full cached detail (description, full price, raw facts) by provider_product_id. best_product ranks iHerb candidates for a supplement or chemical form. replacement_product uses an existing stack item as defaults. next_purchases ranks active stack items and includes low-supply context. saved_recommendations lists saved future purchase picks."
                 },
                 "query": {
                     "type": "string",
@@ -39,11 +41,15 @@ PROCUREMENT_SCHEMAS = [
                 },
                 "supplement_name": {
                     "type": "string",
-                    "description": "Supplement name for best_product, replacement_product, or save_recommendation."
+                    "description": "Supplement name for best_product or replacement_product."
                 },
                 "stack_item_id": {
                     "type": "string",
                     "description": "Existing supplement_stack ID for replacement_product when known."
+                },
+                "provider_product_id": {
+                    "type": "string",
+                    "description": "Cached iHerb product ID for product_detail."
                 },
                 "form": {
                     "type": "string",
@@ -68,23 +74,55 @@ PROCUREMENT_SCHEMAS = [
                 },
                 "refresh": {
                     "type": "boolean",
-                    "description": "If true, bypass fresh search cache. Use sparingly."
+                    "description": "If true, bypass fresh search/detail cache. Use sparingly."
                 },
                 "cached_only": {
                     "type": "boolean",
                     "description": "If true, rank only products already stored in Lifespan's procurement cache and do not contact the provider."
                 },
-                "save_recommendation": {
+                "save_top": {
                     "type": "boolean",
-                    "description": "For best_product, replacement_product, or next_purchases, save the top candidate(s) to the purchase panel."
+                    "description": "For best_product, replacement_product, or next_purchases, also save the top candidate(s) to the purchase panel as a convenience. To save a specific product instead, use manage_procurement action='save'."
+                }
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "manage_procurement",
+        "cost": "low",
+        "description": "Add or remove a saved purchase pick on the user's shopping panel. Use action='save' to add a cached iHerb product to the panel (it must already exist in the procurement cache - find it first with query_procurement). Use action='remove' to delete a saved pick by its recommendation id from query_procurement action='saved_recommendations'. This is the shopping-cart equivalent for the purchase shortlist; saving the same product again updates the existing pick rather than duplicating it.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["save", "remove"],
+                    "description": "save adds a cached product to the purchase panel. remove deletes a saved pick by recommendation_id."
                 },
                 "provider_product_id": {
                     "type": "string",
-                    "description": "Cached iHerb product ID to save when action is save_recommendation."
+                    "description": "Cached iHerb product ID to save when action is save."
+                },
+                "supplement_name": {
+                    "type": "string",
+                    "description": "Supplement name this pick is for when action is save."
+                },
+                "form": {
+                    "type": "string",
+                    "description": "Requested chemical form/variant to store with the saved pick, e.g. MK-7, glycinate."
                 },
                 "reason": {
                     "type": "string",
                     "description": "Short user-facing reason to store with a saved recommendation."
+                },
+                "locale": {
+                    "type": "string",
+                    "description": "Country/locale override such as NZ, AU, US, en-NZ. Defaults to the user's profile country/locale."
+                },
+                "recommendation_id": {
+                    "type": "string",
+                    "description": "Saved recommendation ID to delete when action is remove."
                 }
             },
             "required": ["action"]
@@ -102,6 +140,11 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
         if len(query) < 2:
             raise ValueError("query is required for search_products")
         return await search_products(db, query, locale, refresh=bool(args.get("refresh")), allow_fetch=not bool(args.get("cached_only")))
+    if action == "product_detail":
+        provider_product_id = (args.get("provider_product_id") or "").strip()
+        if not provider_product_id:
+            raise ValueError("provider_product_id is required for product_detail")
+        return await get_product_detail(db, provider_product_id, locale, refresh=bool(args.get("refresh")))
     if action == "saved_recommendations":
         return await list_saved_recommendations(db, user_id, locale=locale)
     if action == "next_purchases":
@@ -113,11 +156,9 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
             limit=_limit(args.get("limit"), 12, 1, 25),
             ranking_mode=args.get("ranking_mode") or "overall",
         )
-        if args.get("save_recommendation"):
+        if args.get("save_top"):
             result["saved"] = await _save_top_purchase_recommendations(result, user_id, locale, db)
         return result
-    if action == "save_recommendation":
-        return await _save_explicit_recommendation(args, user_id, locale, db)
     if action == "replacement_product":
         item = await _find_stack_item(args, user_id, db)
         criteria = ProductCriteria(
@@ -137,20 +178,21 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
             limit=_limit(args.get("limit"), 8, 1, 20),
         )
         result["stack_item"] = _stack_item_to_dict(item)
-        if args.get("save_recommendation"):
+        if args.get("save_top"):
             result["saved"] = await _save_top_candidate(result, user_id, locale, db)
         return result
     if action == "best_product":
         supplement_name = (args.get("supplement_name") or "").strip()
         if len(supplement_name) < 2:
             raise ValueError("supplement_name is required for best_product")
-        identity = await _resolve_supplement_identity(supplement_name, db)
+        identity = await resolve_entity_identity(supplement_name, "supplements", db, find_canonical)
         result = await find_best_value_product(
             db,
             ProductCriteria(
                 supplement_name=supplement_name,
                 canonical_name=identity["canonical_name"],
                 canonical_key=identity["canonical_key"],
+                aliases=tuple((identity.get("research_preview") or {}).get("aliases") or []),
                 requested_form=args.get("form"),
                 target_dose_mg=args.get("target_dose_mg"),
                 ranking_mode=args.get("ranking_mode") or "overall",
@@ -161,10 +203,26 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
             limit=_limit(args.get("limit"), 8, 1, 20),
         )
         result["identity_source"] = identity["identity_source"]
-        if args.get("save_recommendation"):
+        if args.get("save_top"):
             result["saved"] = await _save_top_candidate(result, user_id, locale, db)
         return result
-    raise ValueError("Unknown procurement action")
+    raise ValueError("Unknown procurement query action")
+
+
+async def _manage_procurement(args: dict, user_id: str, db: AsyncSession) -> dict:
+    action = args["action"]
+    user = await _get_user(user_id, db)
+    locale = locale_from_user(user, args.get("locale"))
+    if action == "save":
+        return await _save_explicit_recommendation(args, user_id, locale, db)
+    if action == "remove":
+        recommendation_id = (args.get("recommendation_id") or "").strip()
+        if not recommendation_id:
+            raise ValueError("recommendation_id is required for remove")
+        result = await remove_saved_recommendation(db, user_id, recommendation_id)
+        await emit_data_changed(user_id, {"shopping"})
+        return result
+    raise ValueError("action must be save or remove")
 
 
 async def _get_user(user_id: str, db: AsyncSession) -> User:
@@ -173,30 +231,6 @@ async def _get_user(user_id: str, db: AsyncSession) -> User:
     if not user:
         raise ValueError("User not found")
     return user
-
-
-async def _resolve_supplement_identity(name: str, db: AsyncSession) -> dict[str, str | None]:
-    research = await find_canonical(db, name)
-    if research:
-        return {
-            "canonical_name": research.canonical_name,
-            "canonical_key": normalise_name(research.canonical_name),
-            "identity_source": "research",
-        }
-    ac = await initial_research_service.suggest(name, "supplements", db, limit=1)
-    suggestions = ac.get("suggestions") or []
-    if suggestions and suggestions[0].get("canonical"):
-        canonical = suggestions[0]["canonical"]
-        return {
-            "canonical_name": canonical,
-            "canonical_key": normalise_name(canonical),
-            "identity_source": "autocomplete_cache",
-        }
-    return {
-        "canonical_name": name,
-        "canonical_key": normalise_name(name),
-        "identity_source": "raw_name",
-    }
 
 
 async def _find_stack_item(args: dict, user_id: str, db: AsyncSession) -> SupplementStack:
@@ -291,7 +325,7 @@ async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, d
     supplement_name = (args.get("supplement_name") or "").strip()
     if not product_id or not supplement_name:
         raise ValueError("provider_product_id and supplement_name are required")
-    identity = await _resolve_supplement_identity(supplement_name, db)
+    identity = await resolve_entity_identity(supplement_name, "supplements", db, find_canonical)
     saved = await save_recommendation(
         db,
         user_id=user_id,
@@ -335,4 +369,5 @@ def _limit(value, default: int, minimum: int, maximum: int) -> int:
 
 PROCUREMENT_HANDLERS = {
     "query_procurement": _query_procurement,
+    "manage_procurement": _manage_procurement,
 }

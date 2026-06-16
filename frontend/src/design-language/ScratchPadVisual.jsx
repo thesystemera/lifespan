@@ -4,6 +4,7 @@ import { CloseButton } from './BaseModal'
 import MarkdownRenderer from './MarkdownRenderer'
 import TableRenderer from './TableRenderer'
 import { createCSSInjector } from './theme'
+import { ChartCardShell } from './ChartShell'
 
 const CSS = `
 .sp-card-shell{position:relative}
@@ -14,16 +15,6 @@ const CSS = `
 .sp-card-action:hover{background:var(--surface-raised);color:var(--text);border-color:var(--accent)}
 .sp-card-close{position:static;opacity:.65}
 .sp-card-close:hover{opacity:1}
-.sp-chart-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1rem;position:relative}
-.sp-chart-title{font-size:.85rem;font-weight:600;color:var(--text);margin:0 4.25rem .5rem 0}
-.sp-chart-wrap{margin:0 -.5rem}
-.sp-legend{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:.5rem;font-size:.75rem;color:var(--text-muted)}
-.sp-legend-item{display:flex;align-items:center;gap:.35rem}
-.sp-legend-dot{width:8px;height:8px;border-radius:50%;display:inline-block}
-.sp-legend-range{color:var(--text-muted);font-size:.68rem;opacity:.7}
-.sp-annotations{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem;font-size:.72rem;color:var(--accent)}
-.sp-anno{display:flex;align-items:center;gap:.3rem}
-.sp-anno-marker{width:6px;height:6px;border-radius:50%;background:var(--accent);display:inline-block}
 .sp-note-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1rem;position:relative}
 .sp-note-title{font-size:.85rem;font-weight:600;color:var(--text);margin:0 4.25rem .5rem 0}
 .sp-note-content{font-size:.8rem;color:#cbd5e1;line-height:1.5}
@@ -111,7 +102,7 @@ function ChartVisual({ visual, onOpen, onRemove, height }) {
   return (
     <div className={`sp-card-shell${onOpen ? ' interactive' : ''}`} {...openProps(onOpen)}>
       <CardActions onOpen={onOpen} onRemove={onRemove} />
-      <Suspense fallback={<div className="sp-chart-card"><p className="sp-chart-title">{visual.title}</p></div>}>
+      <Suspense fallback={<ChartCardShell title={visual.title} />}>
         <ChartCard visual={visual} height={height} />
       </Suspense>
     </div>

@@ -242,7 +242,7 @@ export default function Insights({ embedded, sources }) {
         />
       )}
       {runs.length > 0 && !generating && (
-        <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="insights:history" reorderable>
+        <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="insights:history" reorderable flow>
           {runs.map((run) => (
             <TriggerTile
               key={run.id}
@@ -256,16 +256,18 @@ export default function Insights({ embedded, sources }) {
               pendingLabel="Deleting"
               getRating={(r) => r.insights?.assessment || null}
               getSummary={(r) => r.insights?.card_summary || ''}
-              getMeta={(r) => (
-                <>
-                  {r.insights?.observations?.length > 0 && (
-                    <span className="meta-chip">{r.insights.observations.length} observation{r.insights.observations.length !== 1 ? 's' : ''}</span>
-                  )}
-                  {r.insights?.correlations?.length > 0 && (
-                    <span className="meta-chip">{r.insights.correlations.length} correlation{r.insights.correlations.length !== 1 ? 's' : ''}</span>
-                  )}
-                </>
-              )}
+              getMeta={(r) => [
+                r.insights?.observations?.length > 0 && {
+                  key: 'observations',
+                  tone: 'info',
+                  content: `${r.insights.observations.length} observation${r.insights.observations.length !== 1 ? 's' : ''}`,
+                },
+                r.insights?.correlations?.length > 0 && {
+                  key: 'correlations',
+                  category: 'correlation',
+                  content: `${r.insights.correlations.length} correlation${r.insights.correlations.length !== 1 ? 's' : ''}`,
+                },
+              ].filter(Boolean)}
             />
           ))}
         </TileGrid>
