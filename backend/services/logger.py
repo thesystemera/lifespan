@@ -26,7 +26,7 @@ LOG_CATEGORIES = {
     'VECTOR':    {'color_fg': 'YELLOW', 'color_bg': 'BG_BLUE',               'enabled': False},
     'GENERATE':  {'color': 'MAGENTA',                                        'enabled': False},
     'TRANSCRIPT': {'color': 'BLUE',                                           'enabled': True},
-    'LATENCY':    {'color': 'GRAY',                                           'enabled': True},
+    'LATENCY':    {'color': 'GRAY',                                           'enabled': False},
     'STREAM':     {'color': 'CYAN',                                           'enabled': False},
     'INFO':       {'color': 'WHITE',                                          'enabled': False},
     'WARNING':    {'color': 'YELLOW',                                         'enabled': True},

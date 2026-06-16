@@ -188,6 +188,7 @@ EXTRACTED_ITEM_SCHEMAS: dict[str, Any] = {
     "medications": {
         "name": "string",
         "brand": "string or null",
+        "ingredients": [{"name": "string (active ingredient as labelled)", "dose": "number or null", "unit": "string or null (mg, mcg, IU, g, etc.)"}],
         "dosage": "string or null (human-readable, e.g. '10mg once daily')",
         "dose_mg": "number or null (numeric dose in milligrams)",
         "form": "string or null (route, e.g. 'Oral tablet', 'IV', 'Topical')",
@@ -202,6 +203,7 @@ EXTRACTED_ITEM_SCHEMAS: dict[str, Any] = {
     "supplements": {
         "name": "string",
         "brand": "string or null",
+        "ingredients": [{"name": "string (active ingredient as labelled)", "dose": "number or null", "unit": "string or null (mg, mcg, IU, g, billion CFU, etc.)"}],
         "dosage": "string or null (human-readable original dose when not fully represented by dose_mg, e.g. IU/mcg mixed units)",
         "dose_mg": "number or null",
         "form": "string or null",
@@ -298,24 +300,17 @@ CATEGORY_GUIDANCE: dict[str, str] = {
         "medication-specific facts: prescriber and reason."
     ),
     "supplement": (
-        "Supplement receipts, orders, or self-reported stack entries. Fill "
-        "`supplements` with only label/document facts: name, brand, dose_mg, form, "
-        "quantity, frequency, purchase_date, started_at, and stopped_at. `name` is the "
-        "clean supplement/ingredient identity, NOT the product title — put manufacturer/label "
-        "names in `brand`, and strip dose strengths, serving counts, units, delivery-form "
-        "words, and marketing phrases from `name` when they are not the active ingredient. "
-        "If an item is actually a prescription or OTC medication, put it in `medications` "
-        "instead. quantity means "
-        "the total usable supply count across purchased containers (capsules, tablets, "
-        "servings, etc.), never the raw number of bottles/items bought in an order line. "
-        "Product titles often contain this as text like '500 mg, 120 Veg Capsules' "
-        "or '60 tablets'; extract that count. If the document shows 2 bottles of "
-        "60 capsules, quantity is 120. purchase_date is the "
-        "order/receipt/dispense date. Infer started_at like a human would from "
-        "delivery estimates, shipping status, document date, or normal delivery time "
-        "when no explicit start date is shown. stopped_at is only for explicit "
-        "stop/discontinue/pause/end instructions, never computed run-out. If it's a "
-        "receipt, also fill `orders`."
+        "Supplement receipts, orders, or self-reported stack entries. If an item is "
+        "actually a prescription or OTC medication, put it in `medications` instead. "
+        "quantity means the total usable supply count across purchased containers "
+        "(capsules, tablets, servings, etc.), never the raw number of bottles/items bought "
+        "in an order line. Product titles often contain this as text like "
+        "'500 mg, 120 Veg Capsules' or '60 tablets'; extract that count. If the document "
+        "shows 2 bottles of 60 capsules, quantity is 120. purchase_date is the "
+        "order/receipt/dispense date. Infer started_at like a human would from delivery "
+        "estimates, shipping status, document date, or normal delivery time when no explicit "
+        "start date is shown. stopped_at is only for explicit stop/discontinue/pause/end "
+        "instructions, never computed run-out. If it's a receipt, also fill `orders`."
     ),
     "appointment": (
         "Doctor visits, scans, or scheduled procedures. Fill `appointments` with "
@@ -412,13 +407,13 @@ If the content is NOT clearly health-related (personal photos, selfies, memes, r
 1. Pick the BEST primary category for `document_category`.
 2. ALSO populate `document_categories` with EVERY category this document touches. A discharge summary commonly has labs + meds + diagnoses + a follow-up appointment, so document_categories should include `discharge_summary`, `lab_results`, `medication`, and `appointment`. Use ONLY values from the Base Categories list above.
 3. Set confidence based on how clearly it matches (0.6-1.0 for obvious matches, 0.3-0.6 for ambiguous).
-4. Extract ALL health-relevant information into the `extracted` arrays — fill multiple arrays when the document warrants it. Only extract what is explicitly stated — never infer diagnoses, conditions, or medications from other data points like lab values or vital signs. Abnormal values belong in `metrics.flag`, not in inferred diagnoses.
+4. Extract ALL health-relevant information into the `extracted` arrays — fill multiple arrays when the document warrants it. Extract EVERY distinct item/line — never skip, merge, or omit one, even if some fields are unknown; the array counts must match what the document shows. Only extract what is explicitly stated — never infer diagnoses, conditions, or medications from other data points like lab values or vital signs. Abnormal values belong in `metrics.flag`, not in inferred diagnoses.
 5. Use ISO 8601 dates (YYYY-MM-DD). Infer when possible — never omit dates entirely.
 6. Use null for missing values — never omit keys.
 7. Medical shorthand: `?Condition` or `Condition/?Condition` means suspected/query. Extract the base condition name and set status to "suspected" to capture uncertainty.
 
 Never invent alternate keys for facts that already fit the schema. For visual documents, labels, screenshots, charts, tables, scans, product photos, handwritten notes, and embedded images can contain core facts. If an important field is missing or uncertain from the text layer, inspect the visual evidence before finalising.
-For medications and supplements, `name` is the clean health item identity. Put manufacturer/label names in `brand`; put strengths in `dose_mg` or `dosage`; put pill/serving/container counts in `quantity`; put route/form words in `form`. Do not pack brand, dose, quantity, or marketing text into `name`.
+For medications and supplements, `name` is the clean health item identity — expand abbreviations to the full canonical name (e.g. 'NAC' -> 'N-Acetyl Cysteine', 'TMG' -> 'Trimethylglycine'); for a single-ingredient item `name` is that ingredient's full clean name, never a receipt abbreviation. Put manufacturer/label names in `brand`; put pill/serving/container counts in `quantity`; put route/form words in `form`. Do not pack brand, dose, quantity, or marketing text into `name`. List every active in `ingredients` with its dose and unit exactly as labelled — a combo like Vitamin D3 + K2 gets one entry per active (D3 1000 IU, K2 45 mcg); a single-ingredient item gets one entry mirroring the name.
 
 ## Per-Category Guidance
 {guidance}

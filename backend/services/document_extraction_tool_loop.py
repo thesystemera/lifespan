@@ -395,6 +395,8 @@ def _system_prompt() -> str:
 
 You receive the original visual document plus a first-pass structured extraction. Your job is to visually audit the document, decide whether the first-pass extraction missed or misread anything, use the available tools where higher-resolution inspection is needed, then return the complete corrected extraction JSON.
 
+COMPLETENESS: this is not only about fixing fields on existing entries. If the document clearly shows a relevant item (a line item, supplement, medication, metric, diagnosis, appointment, etc.) that is ABSENT from the first-pass extraction, ADD it as a new entry. Compare the items visible in the document against the first-pass list and recover any the first pass dropped.
+
 Do not rely only on text/OCR from the first pass. Look at the document images/pages. If a label, table cell, small image, chart, handwritten region, scan, product photo, form field, or other visual area may contain important evidence but is too small or uncertain in the full-page view, call inspect_document_region. Prefer targeted regions over full pages. Use normalized bbox coordinates from 0 to 1 when useful. Do not guess from memory. If a crop remains unreadable, leave the field null.
 
 This process must stay generic across document types: labels, tables, screenshots, scans, forms, charts, prescriptions, orders, lab results, and handwritten/printed regions may all contain critical facts.
@@ -420,6 +422,7 @@ def _user_prompt(first_pass: dict[str, Any], page_count: int, gap_reasons: list[
         "First-pass extraction:\n"
         f"{json.dumps(first_pass, indent=2, default=str)}\n\n"
         "Return the same schema with corrected document facts. Preserve good first-pass values. "
+        "Check completeness against the document: if a relevant item is shown but missing from the first-pass list above, add it as a new entry (the gap list only covers items already found — it will not flag a whole item that was dropped). "
         "Inspect the original visual pages yourself and call tools when a relevant field may be visible but unread. "
         "Keep schema keys exact; do not invent alternate keys. For any product or supply record, distinguish order-line quantity from usable supply quantity. "
         "Do not include recommendations/ads as purchased, prescribed, or user-reported items."

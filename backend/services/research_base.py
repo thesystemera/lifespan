@@ -136,6 +136,10 @@ def make_link_research_identity(domain):
         canonical_key = normalise_name(research.canonical_name)
         changed = False
         for row in rows:
+            # Multi-ingredient combos have no single stable canonical name — renaming
+            # them churns the name and re-triggers research endlessly. Keep the extracted name.
+            if len(getattr(row, "ingredients", None) or []) > 1:
+                continue
             if row.canonical_name != research.canonical_name:
                 row.canonical_name = research.canonical_name
                 changed = True

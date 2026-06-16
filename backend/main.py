@@ -92,23 +92,25 @@ async def lifespan(_app: FastAPI):
 
     loop = asyncio.get_running_loop()
     loop.slow_callback_duration = 0.2
-    logger.info("Event loop watchdog enabled (200ms threshold)")
     start_process_pool()
     logger.service("CPU process pool ready (%s workers)", settings.CPU_PROCESS_WORKERS)
 
-    async def _watchdog():
-        while True:
-            t0 = time.time()
-            await asyncio.sleep(0.1)
-            dt = (time.time() - t0) * 1000
-            if dt > 200:
-                inflight = [(m, p, (time.time() - ts) * 1000) for m, p, ts in _inflight.values()]
-                inflight.sort(key=lambda x: -x[2])
-                top = inflight[:3]
-                labels = ", ".join(f"{m} {p.split('?')[0]} ({age:.0f}ms)" for m, p, age in top) if top else "no requests in-flight"
-                logger.error("🔴 EVENT LOOP BLOCKED for %.0fms — %s", dt, labels)
+    if settings.EVENT_LOOP_WATCHDOG_ENABLED:
+        logger.info("Event loop watchdog enabled (200ms threshold)")
 
-    spawn(_watchdog())
+        async def _watchdog():
+            while True:
+                t0 = time.time()
+                await asyncio.sleep(0.1)
+                dt = (time.time() - t0) * 1000
+                if dt > 200:
+                    inflight = [(m, p, (time.time() - ts) * 1000) for m, p, ts in _inflight.values()]
+                    inflight.sort(key=lambda x: -x[2])
+                    top = inflight[:3]
+                    labels = ", ".join(f"{m} {p.split('?')[0]} ({age:.0f}ms)" for m, p, age in top) if top else "no requests in-flight"
+                    logger.error("🔴 EVENT LOOP BLOCKED for %.0fms — %s", dt, labels)
+
+        spawn(_watchdog())
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
