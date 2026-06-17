@@ -150,20 +150,6 @@ class SamsungHealthParser(BaseExportParser):
     _csv_index: dict[str, str] = {}
     _json_index: dict[tuple[str, str], str] = {}
 
-    def detect(self, path: str) -> bool:
-        if os.path.isfile(path) and zipfile.is_zipfile(path):
-            with zipfile.ZipFile(path, "r") as zf:
-                return any(
-                    any(p in n for p in _USEFUL_CSVS.keys())
-                    for n in zf.namelist()
-                )
-        if os.path.isdir(path):
-            for root_dir, _, files in os.walk(path):
-                if any(any(f.startswith(p) for p in _USEFUL_CSVS.keys()) for f in files):
-                    return True
-            return False
-        return False
-
     async def parse(self, path: str, user_id: str, emit=None) -> dict[str, Any]:
         stages = []
         extracted_dir = None

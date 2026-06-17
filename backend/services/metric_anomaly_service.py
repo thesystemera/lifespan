@@ -1,5 +1,4 @@
 import asyncio
-import re
 import time
 import numpy as np
 from collections import defaultdict
@@ -11,10 +10,9 @@ from sqlalchemy.orm import Session
 
 from core.config import get_settings
 from db.database import async_session_maker
-from models.document import HealthDocument
 from models.health_record import HealthMetric, MetricNorm, MetricSnapshot
 from services import logger
-from services.health_utils import clean_metric_type, resolve_age_bracket
+from services.health_utils import clean_metric_type, get_user_demographics, resolve_age_bracket
 from services.metric_lens import expand_metric_row, get_series_direction, get_series_embed, get_series_label
 from services.metric_unit_normalizer import convert_unit_with_conversions
 
@@ -375,7 +373,9 @@ async def _load_norm_context(user_id: str, metric_types: list[str], db) -> dict[
     if not metric_types:
         return {}
 
-    age, sex = await _get_user_demographics(user_id, db)
+    demographics = await get_user_demographics(db, user_id)
+    age = demographics["age"]
+    sex = demographics["sex"]
     bracket = resolve_age_bracket(age) if age else None
     rows = await _query_norm_rows(metric_types, bracket, sex, db)
     context = _match_norm_rows(metric_types, rows)
@@ -386,46 +386,6 @@ async def _load_norm_context(user_id: str, metric_types: list[str], db) -> dict[
         context.update(_match_norm_rows(missing, broader_rows))
 
     return context
-
-async def _get_user_demographics(user_id: str, db) -> tuple[int | None, str | None]:
-    age = None
-    sex = None
-    age_result = await db.execute(
-        select(HealthMetric.value, HealthMetric.record_metadata).where(
-            HealthMetric.user_id == user_id,
-            HealthMetric.metric_type == "age",
-        ).order_by(HealthMetric.recorded_at.desc()).limit(1)
-    )
-    age_row = age_result.first()
-    if age_row:
-        age = int(float(age_row[0]))
-        meta = age_row[1] or {}
-        if isinstance(meta, dict):
-            sex = meta.get("sex")
-
-    if age and sex:
-        return age, str(sex).lower()
-
-    mem_result = await db.execute(
-        select(HealthDocument).where(
-            HealthDocument.user_id == user_id,
-            HealthDocument.document_type == "memory_note",
-        )
-    )
-    for mem in mem_result.scalars().all():
-        ed = mem.extracted_data or {}
-        content = ed.get("content") or ""
-        if not age:
-            age_match = re.search(r"age[:\s]+(\d+)", content, re.IGNORECASE)
-            if age_match:
-                age = int(age_match.group(1))
-        if not sex:
-            sex_match = re.search(r"sex[:\s]+(\w+)", content, re.IGNORECASE)
-            if sex_match:
-                sex = sex_match.group(1).lower()
-        if age and sex:
-            break
-    return age, sex
 
 async def _query_norm_rows(
     metric_types: list[str],

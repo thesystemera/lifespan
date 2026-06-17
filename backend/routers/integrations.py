@@ -1,4 +1,3 @@
-import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 
@@ -13,18 +12,17 @@ from core.background import spawn
 from core.security import encrypt_token, decrypt_token
 from db.database import get_db
 from models.health_record import HealthMetric
-from models.integration import UserIntegration
+from models.integration import EmailSearchProfile, UserIntegration
 from models.user import User
 from routers.auth import get_current_user, RateLimiter
 from services.wearable.sync_fitbit import start_integrations_fitbit_sync
 from services.document_ingest import create_generated_document
-from services.integration_helpers import upsert_integration, disconnect_integration
+from services.integration_helpers import upsert_integration, active_integration, disconnect_integration_for_user
 from services.wearable.sync_oura import start_integrations_oura_sync
 from services.gmail.sync_gmail import run_pull as gmail_run_pull
-from services.drive.sync_drive import start_integrations_drive_sync
-from services.calendar.sync_calendar import start_integrations_calendar_sync
-from models.integration import EmailSearchProfile
-from services import logger
+from services.drive.sync_drive import DRIVE_SCOPES, start_integrations_drive_sync
+from services.calendar.sync_calendar import CALENDAR_SCOPES, start_integrations_calendar_sync
+from services import google_oauth, logger
 from services.wearable.oauth import fitbit_authorization_url as fitbit_auth_url
 from services.wearable.oauth import fitbit_exchange_code as fitbit_exchange
 from services.wearable.oauth import fitbit_refresh_token as fitbit_refresh_token
@@ -71,14 +69,12 @@ async def sync_stale(current_user: User = Depends(get_current_user), db: AsyncSe
             triggered.append({"provider": "gmail", "integration_id": str(integ.id), "account": integ.account_email})
 
         elif integ.provider == "drive":
-            access_token = decrypt_token(integ.access_token_encrypted)
-            refresh_token = decrypt_token(integ.refresh_token_encrypted) if integ.refresh_token_encrypted else None
+            access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integ, DRIVE_SCOPES)
             await start_integrations_drive_sync(str(current_user.id), access_token, refresh_token, db, str(integ.id))
             triggered.append({"provider": "drive", "integration_id": str(integ.id), "account": integ.account_email})
 
         elif integ.provider == "calendar":
-            access_token = decrypt_token(integ.access_token_encrypted)
-            refresh_token = decrypt_token(integ.refresh_token_encrypted) if integ.refresh_token_encrypted else None
+            access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integ, CALENDAR_SCOPES)
             await start_integrations_calendar_sync(str(current_user.id), access_token, refresh_token, db, str(integ.id))
             triggered.append({"provider": "calendar", "integration_id": str(integ.id), "account": integ.account_email})
 
@@ -245,14 +241,7 @@ async def fitbit_sync(
     db: AsyncSession = Depends(get_db),
     _rate: None = Depends(RateLimiter("documents")),
 ):
-    result = await db.execute(
-        select(UserIntegration).where(
-            UserIntegration.user_id == current_user.id,
-            UserIntegration.provider == "fitbit",
-            UserIntegration.is_active == True,
-        )
-    )
-    integration = result.scalar_one_or_none()
+    integration = await active_integration(db, current_user.id, "fitbit")
     if not integration or not integration.access_token_encrypted:
         raise HTTPException(status_code=400, detail="Fitbit not connected")
 
@@ -279,15 +268,9 @@ async def fitbit_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(
-        select(UserIntegration).where(
-            UserIntegration.user_id == current_user.id,
-            UserIntegration.provider == "fitbit",
-        )
-    )
-    integration = result.scalar_one_or_none()
+    integration = await active_integration(db, current_user.id, "fitbit")
     return {
-        "connected": bool(integration and integration.is_active),
+        "connected": integration is not None,
         "provider": "fitbit",
     }
 
@@ -296,18 +279,9 @@ async def fitbit_disconnect(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == current_user.id,
-        UserIntegration.provider == "fitbit",
-    ))
-    integration = result.scalar_one_or_none()
-    if integration and integration.access_token_encrypted:
-        try:
-            await fitbit_revoke(decrypt_token(integration.access_token_encrypted))
-        except (OSError, RuntimeError, ValueError):
-            pass
+    integration = await active_integration(db, current_user.id, "fitbit")
     if integration:
-        await disconnect_integration(db, integration.id)
+        await disconnect_integration_for_user(db, integration.id, current_user.id, revoke_token=fitbit_revoke)
     return {"disconnected": True}
 
 @router.get("/oura/connect")
@@ -330,25 +304,12 @@ async def oura_callback(
 
 @router.get("/oura/status")
 async def oura_status(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(
-        select(UserIntegration).where(
-            UserIntegration.user_id == current_user.id,
-            UserIntegration.provider == "oura",
-        )
-    )
-    integration = result.scalar_one_or_none()
-    return {"connected": bool(integration and integration.is_active)}
+    integration = await active_integration(db, current_user.id, "oura")
+    return {"connected": integration is not None}
 
 @router.post("/oura/sync")
 async def oura_sync(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db), _rate: None = Depends(RateLimiter("documents"))):
-    result = await db.execute(
-        select(UserIntegration).where(
-            UserIntegration.user_id == current_user.id,
-            UserIntegration.provider == "oura",
-            UserIntegration.is_active == True,
-        )
-    )
-    integration = result.scalar_one_or_none()
+    integration = await active_integration(db, current_user.id, "oura")
     if not integration or not integration.access_token_encrypted:
         raise HTTPException(status_code=400, detail="Oura not connected")
 
@@ -358,13 +319,9 @@ async def oura_sync(current_user: User = Depends(get_current_user), db: AsyncSes
 
 @router.delete("/oura/disconnect")
 async def oura_disconnect(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == current_user.id,
-        UserIntegration.provider == "oura",
-    ))
-    integration = result.scalar_one_or_none()
+    integration = await active_integration(db, current_user.id, "oura")
     if integration:
-        await disconnect_integration(db, integration.id)
+        await disconnect_integration_for_user(db, integration.id, current_user.id)
     return {"disconnected": True}
 
 @router.get("/withings/connect")
@@ -387,17 +344,12 @@ async def withings_callback(
 
 @router.get("/withings/status")
 async def withings_status(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == current_user.id, UserIntegration.provider == "withings"))
-    integration = result.scalar_one_or_none()
-    return {"connected": bool(integration and integration.is_active)}
+    integration = await active_integration(db, current_user.id, "withings")
+    return {"connected": integration is not None}
 
 @router.post("/withings/sync")
 async def withings_sync(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db), _rate: None = Depends(RateLimiter("documents"))):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == current_user.id, UserIntegration.provider == "withings",
-        UserIntegration.is_active == True))
-    integration = result.scalar_one_or_none()
+    integration = await active_integration(db, current_user.id, "withings")
     if not integration or not integration.access_token_encrypted:
         raise HTTPException(status_code=400, detail="Withings not connected")
     access_token = decrypt_token(integration.access_token_encrypted)
@@ -406,11 +358,7 @@ async def withings_sync(current_user: User = Depends(get_current_user), db: Asyn
 
 @router.delete("/withings/disconnect")
 async def withings_disconnect(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == current_user.id,
-        UserIntegration.provider == "withings",
-    ))
-    integration = result.scalar_one_or_none()
+    integration = await active_integration(db, current_user.id, "withings")
     if integration:
-        await disconnect_integration(db, integration.id)
+        await disconnect_integration_for_user(db, integration.id, current_user.id)
     return {"disconnected": True}

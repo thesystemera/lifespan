@@ -41,7 +41,7 @@ _PRIO_LOW = 10
 class TTSService:
     def __init__(self, vector_service=None):
         logger.tts("TTSService: OK -> %s (voice=%s).", settings.TTS_SERVER_URL, settings.TTS_VOICE)
-        self.client = httpx.AsyncClient(timeout=120)
+        self.client = httpx.AsyncClient(timeout=settings.TTS_HTTP_TIMEOUT)
         self._low_priority_gate = asyncio.Event()
         self._low_priority_gate.set()
         self.vector_service = vector_service

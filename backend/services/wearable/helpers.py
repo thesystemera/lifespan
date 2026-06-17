@@ -1,4 +1,3 @@
-import asyncio
 from core.background import spawn
 import hashlib
 import base64

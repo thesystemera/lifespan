@@ -18,7 +18,7 @@ from services.health_utils import (
     compute_supply_status,
     fetch_user_norms_by_series,
     format_snapshot_flag_details,
-    get_norm_demographics,
+    get_user_demographics,
     normalise_name,
     resolve_age_bracket,
 )
@@ -31,12 +31,11 @@ from services.document_schemas import EXTRACTED_ITEM_SCHEMAS
 from services.research_supplement import find_canonical, get_or_research
 from services.research_medication import find_canonical as find_canonical_medication, get_or_research as get_or_research_medication
 from services.research_diagnosis import find_canonical as find_canonical_diagnosis, get_or_research as get_or_research_diagnosis
-from services.research_seed import initial_research_service
-from services.document_ingest import create_generated_document
 from services.document_sync import find_active_duplicate
 from services.tracked_entity import (
     apply_field_updates,
-    build_manual_extracted_data,
+    create_metric_record,
+    create_tracked_record,
     fill_missing,
     group_and_output,
     lookup_research,
@@ -46,6 +45,7 @@ from services.tracked_entity import (
     merge_supply_fields,
     resolve_entity_identity,
     row_source_document_ids,
+    set_entity_identity,
     take_earliest,
 )
 
@@ -132,41 +132,16 @@ async def create_metric(
     db: AsyncSession = Depends(get_db),
     _rate: None = Depends(RateLimiter("documents")),
 ):
-    metadata = data.record_metadata or {}
-    doc = await create_generated_document(db,
-        user_id=current_user.id,
-        document_type="manual_metric",
-        title=f"Manual Metric: {data.metric_type}",
-        extracted_data=build_manual_extracted_data(
-            category="manual_metric",
-            array_key="metrics",
-            item={
-                "name": data.metric_type,
-                "value": data.value,
-                "unit": data.unit,
-                "date": data.recorded_at.strftime("%Y-%m-%d"),
-            },
-            recorded_at=data.recorded_at,
-            raw_summary=f"Manual metric: {data.metric_type}",
-        ),
-        content_md=f"# Manual Metric: {data.metric_type}\n\nValue: {data.value} {data.unit or ''}".strip(),
-        recorded_at=data.recorded_at,
-    )
-    await db.flush()
-    metadata["document_id"] = str(doc.id)
-    metric = HealthMetric(
+    metric = await create_metric_record(
+        db,
         user_id=current_user.id,
         metric_type=data.metric_type,
         value=data.value,
         unit=data.unit,
-        source=data.source,
-        source_document_id=doc.id,
         recorded_at=data.recorded_at,
-        record_metadata=metadata,
+        source=data.source,
+        record_metadata=data.record_metadata or {},
     )
-    db.add(metric)
-    await db.commit()
-    await db.refresh(metric)
     return metric
 
 @router.get("/metrics", response_model=list[MetricOut])
@@ -225,7 +200,7 @@ async def get_metric_norms(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    demographics = await get_norm_demographics(db, current_user.id)
+    demographics = await get_user_demographics(db, current_user.id)
     age = demographics["age"]
     sex = demographics["sex"]
 
@@ -488,51 +463,43 @@ async def create_supplement(
         )
 
     recorded_at = data.started_at or data.purchase_date or datetime.now(timezone.utc)
-    doc = await create_generated_document(db,
+    supp = await create_tracked_record(
+        db,
         user_id=current_user.id,
-        document_type="supplement",
-        title=f"Manual Supplement: {data.supplement_name}",
-        extracted_data=build_manual_extracted_data(
-            category="supplement",
-            array_key="supplements",
-            item={
-                "name": data.supplement_name,
-                "brand": data.brand,
-                "dose_mg": data.dose_mg,
-                "form": data.form,
-                "quantity": data.quantity,
-                "frequency": data.frequency,
-                "purchase_date": data.purchase_date.strftime("%Y-%m-%d") if data.purchase_date else None,
-                "started_at": data.started_at.strftime("%Y-%m-%d") if data.started_at else None,
-            },
-            recorded_at=recorded_at,
-            raw_summary=f"Manual supplement: {data.supplement_name}",
-        ),
+        name=data.supplement_name,
+        category="supplement",
+        array_key="supplements",
+        model_cls=SupplementStack,
+        find_fn=find_canonical,
+        identity=identity,
+        item={
+            "name": data.supplement_name,
+            "brand": data.brand,
+            "dose_mg": data.dose_mg,
+            "form": data.form,
+            "quantity": data.quantity,
+            "frequency": data.frequency,
+            "purchase_date": data.purchase_date.strftime("%Y-%m-%d") if data.purchase_date else None,
+            "started_at": data.started_at.strftime("%Y-%m-%d") if data.started_at else None,
+        },
+        field_values={
+            "supplement_name": data.supplement_name,
+            "brand": data.brand,
+            "form": data.form,
+            "dose_mg": data.dose_mg,
+            "frequency": data.frequency,
+            "quantity": data.quantity,
+            "purchase_date": data.purchase_date,
+            "started_at": data.started_at,
+            "stopped_at": data.stopped_at,
+            "notes": data.notes,
+        },
+        recorded_at=recorded_at,
+        title_prefix="Manual Supplement",
+        raw_summary=f"Manual supplement: {data.supplement_name}",
         content_md=f"# Manual Supplement: {data.supplement_name}\n\n{data.notes or ''}".strip(),
         raw_notes=data.notes,
-        recorded_at=recorded_at,
     )
-    await db.flush()
-
-    supp = SupplementStack(
-        user_id=current_user.id,
-        supplement_name=data.supplement_name,
-        canonical_name=identity["canonical_name"],
-        canonical_key=identity["canonical_key"],
-        source_document_id=doc.id,
-        brand=data.brand,
-        form=data.form,
-        dose_mg=data.dose_mg,
-        frequency=data.frequency,
-        quantity=data.quantity,
-        purchase_date=data.purchase_date,
-        started_at=data.started_at,
-        stopped_at=data.stopped_at,
-        notes=data.notes,
-    )
-    db.add(supp)
-    await db.commit()
-    await db.refresh(supp)
     out = await _supplement_output([supp], db)
     return out[0]
 
@@ -584,10 +551,7 @@ async def update_supplement(
     elif data.stopped_at is not None:
         supp.stopped_at = data.stopped_at
     if data.supplement_name is not None:
-        identity = await resolve_entity_identity(data.supplement_name, "supplements", db, find_canonical)
-        supp.supplement_name = data.supplement_name
-        supp.canonical_name = identity["canonical_name"]
-        supp.canonical_key = identity["canonical_key"]
+        await set_entity_identity(db, supp, name=data.supplement_name, name_attr="supplement_name", category="supplements", find_fn=find_canonical)
     apply_field_updates(
         supp, data,
         direct_fields=("dose_mg", "quantity", "purchase_date", "started_at", "notes"),
@@ -776,59 +740,49 @@ async def create_medication(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    identity = await resolve_entity_identity(data.medication_name, "medications", db, find_canonical_medication)
     recorded_at = data.started_at or data.purchase_date or datetime.now(timezone.utc)
-    doc = await create_generated_document(db,
+    med = await create_tracked_record(
+        db,
         user_id=current_user.id,
-        document_type="medication",
-        title=f"Manual Medication: {data.medication_name}",
-        extracted_data=build_manual_extracted_data(
-            category="medication",
-            array_key="medications",
-            item={
-                "name": data.medication_name,
-                "brand": data.brand,
-                "dose_mg": data.dose_mg,
-                "form": data.form,
-                "quantity": data.quantity,
-                "purchase_date": data.purchase_date.strftime("%Y-%m-%d") if data.purchase_date else None,
-                "started_at": data.started_at.strftime("%Y-%m-%d") if data.started_at else None,
-                "prescriber": data.prescriber,
-                "dosage": data.prescribed_dose,
-                "reason": data.reason,
-                "frequency": data.frequency,
-            },
-            recorded_at=recorded_at,
-            raw_summary=f"Manual medication: {data.medication_name}",
-        ),
+        name=data.medication_name,
+        category="medication",
+        array_key="medications",
+        model_cls=MedicationStack,
+        find_fn=find_canonical_medication,
+        item={
+            "name": data.medication_name,
+            "brand": data.brand,
+            "dose_mg": data.dose_mg,
+            "form": data.form,
+            "quantity": data.quantity,
+            "purchase_date": data.purchase_date.strftime("%Y-%m-%d") if data.purchase_date else None,
+            "started_at": data.started_at.strftime("%Y-%m-%d") if data.started_at else None,
+            "prescriber": data.prescriber,
+            "dosage": data.prescribed_dose,
+            "reason": data.reason,
+            "frequency": data.frequency,
+        },
+        field_values={
+            "medication_name": data.medication_name,
+            "brand": data.brand,
+            "form": data.form,
+            "dose_mg": data.dose_mg,
+            "frequency": data.frequency,
+            "quantity": data.quantity,
+            "purchase_date": data.purchase_date,
+            "prescriber": data.prescriber,
+            "prescribed_dose": data.prescribed_dose,
+            "reason": data.reason,
+            "started_at": data.started_at,
+            "stopped_at": data.stopped_at,
+            "notes": data.notes,
+        },
+        recorded_at=recorded_at,
+        title_prefix="Manual Medication",
+        raw_summary=f"Manual medication: {data.medication_name}",
         content_md=f"# Manual Medication: {data.medication_name}\n\n{data.notes or ''}".strip(),
         raw_notes=data.notes,
-        recorded_at=recorded_at,
     )
-    await db.flush()
-
-    med = MedicationStack(
-        user_id=current_user.id,
-        medication_name=data.medication_name,
-        canonical_name=identity["canonical_name"],
-        canonical_key=identity["canonical_key"],
-        source_document_id=doc.id,
-        brand=data.brand,
-        form=data.form,
-        dose_mg=data.dose_mg,
-        frequency=data.frequency,
-        quantity=data.quantity,
-        purchase_date=data.purchase_date,
-        prescriber=data.prescriber,
-        prescribed_dose=data.prescribed_dose,
-        reason=data.reason,
-        started_at=data.started_at,
-        stopped_at=data.stopped_at,
-        notes=data.notes,
-    )
-    db.add(med)
-    await db.commit()
-    await db.refresh(med)
     out = await _medication_output([med], db)
     return out[0]
 
@@ -866,10 +820,7 @@ async def update_medication(
     elif data.stopped_at is not None:
         med.stopped_at = data.stopped_at
     if data.medication_name is not None:
-        identity = await resolve_entity_identity(data.medication_name, "medications", db, find_canonical_medication)
-        med.medication_name = data.medication_name
-        med.canonical_name = identity["canonical_name"]
-        med.canonical_key = identity["canonical_key"]
+        await set_entity_identity(db, med, name=data.medication_name, name_attr="medication_name", category="medications", find_fn=find_canonical_medication)
     apply_field_updates(
         med, data,
         direct_fields=("dose_mg", "frequency", "quantity", "purchase_date", "started_at", "notes"),
@@ -1001,45 +952,35 @@ async def create_diagnosis(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    identity = await resolve_entity_identity(data.diagnosis_name, "diagnoses", db, find_canonical_diagnosis)
     recorded_at = data.diagnosed_at or datetime.now(timezone.utc)
-    doc = await create_generated_document(db,
+    diag = await create_tracked_record(
+        db,
         user_id=current_user.id,
-        document_type="diagnosis",
-        title=f"Manual Diagnosis: {data.diagnosis_name}",
-        extracted_data=build_manual_extracted_data(
-            category="diagnosis",
-            array_key="diagnoses",
-            item={
-                "name": data.diagnosis_name,
-                "date": recorded_at.strftime("%Y-%m-%d"),
-                "status": data.status or "active",
-                "severity": data.severity,
-            },
-            recorded_at=recorded_at,
-            raw_summary=f"Manual diagnosis: {data.diagnosis_name}",
-        ),
+        name=data.diagnosis_name,
+        category="diagnosis",
+        array_key="diagnoses",
+        model_cls=DiagnosisList,
+        find_fn=find_canonical_diagnosis,
+        item={
+            "name": data.diagnosis_name,
+            "date": recorded_at.strftime("%Y-%m-%d"),
+            "status": data.status or "active",
+            "severity": data.severity,
+        },
+        field_values={
+            "diagnosis_name": data.diagnosis_name,
+            "diagnosed_at": data.diagnosed_at,
+            "resolved_at": data.resolved_at,
+            "status": data.status or "active",
+            "severity": data.severity,
+            "notes": data.notes,
+        },
+        recorded_at=recorded_at,
+        title_prefix="Manual Diagnosis",
+        raw_summary=f"Manual diagnosis: {data.diagnosis_name}",
         content_md=f"# Manual Diagnosis: {data.diagnosis_name}\n\n{data.notes or ''}".strip(),
         raw_notes=data.notes,
-        recorded_at=recorded_at,
     )
-    await db.flush()
-
-    diag = DiagnosisList(
-        user_id=current_user.id,
-        diagnosis_name=data.diagnosis_name,
-        canonical_name=identity["canonical_name"],
-        canonical_key=identity["canonical_key"],
-        source_document_id=doc.id,
-        diagnosed_at=data.diagnosed_at,
-        resolved_at=data.resolved_at,
-        status=data.status or "active",
-        severity=data.severity,
-        notes=data.notes,
-    )
-    db.add(diag)
-    await db.commit()
-    await db.refresh(diag)
     out = await _diagnosis_output([diag], db)
     return out[0]
 
@@ -1073,10 +1014,7 @@ async def update_diagnosis(
         raise HTTPException(status_code=404, detail="Diagnosis not found")
 
     if data.diagnosis_name is not None:
-        identity = await resolve_entity_identity(data.diagnosis_name, "diagnoses", db, find_canonical_diagnosis)
-        diag.diagnosis_name = data.diagnosis_name
-        diag.canonical_name = identity["canonical_name"]
-        diag.canonical_key = identity["canonical_key"]
+        await set_entity_identity(db, diag, name=data.diagnosis_name, name_attr="diagnosis_name", category="diagnoses", find_fn=find_canonical_diagnosis)
     apply_field_updates(
         diag, data,
         direct_fields=("diagnosed_at", "resolved_at", "notes"),

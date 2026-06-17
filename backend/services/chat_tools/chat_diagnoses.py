@@ -1,15 +1,12 @@
 ﻿import asyncio
 from datetime import datetime, timezone
-from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.research_seed import initial_research_service
-from services.document_ingest import create_generated_document
 from services.research_diagnosis import find_canonical, get_or_research
 from services.health_utils import normalise_name, parse_iso_date
-from services.tracked_entity import build_manual_extracted_data
+from services.tracked_entity import create_tracked_record, entity_research_cascade, resolve_entity_identity
 
 from models.health_record import DiagnosisResearch, DiagnosisList
 from .helpers import SORT_VALUES, apply_sort
@@ -177,48 +174,19 @@ async def _query_diagnosis_research(args: dict, user_id: str, db: AsyncSession) 
     }
 
 async def _research_one_diagnosis(name: str, auto_research: bool, user_id: str, db: AsyncSession) -> dict:
-    result = await find_canonical(db, name)
-    if result:
-        return _diag_research_to_dict(result, source="local_db")
-
-    ac = await initial_research_service.suggest(name, "diagnoses", db, limit=1)
-    ac_suggestions = ac.get("suggestions", [])
-    if ac_suggestions:
-        top = ac_suggestions[0]
-        canonical = top.get("canonical", "")
-        ac_result = await find_canonical(db, canonical)
-        if ac_result:
-            return _diag_research_to_dict(ac_result, source="autocomplete_cache",
-                                          matched_query=name, matched_canonical=canonical)
-        return {
-            "found": True,
-            "source": "autocomplete_cache",
-            "canonical_name": top.get("canonical"),
-            "aliases": top.get("aliases", []),
-            "scientific_rating": top.get("scientific_rating"),
-            "quick_summary": top.get("quick_summary") or top.get("description"),
-            "matched_query": name,
-            "in_research_db": top.get("in_research_db", False),
-            "note": "Quick match from initial research cache. Not yet in the full research database. Use auto_research=true to trigger a full research run.",
-        }
-
-    if auto_research:
-        researched = await get_or_research(name, db, user_id)
-        if researched:
-            return _diag_research_to_dict(researched, source="fresh_research")
-        return {
-            "found": False,
-            "diagnosis_name": name,
-            "source": "research_failed",
-            "message": "Research for this diagnosis failed or returned no results."
-        }
-
-    return {
-        "found": False,
-        "diagnosis_name": name,
-        "source": "not_found",
-        "message": "No research found. The name may be misspelled or this condition hasn't been researched yet. Pass auto_research: true to trigger on-demand research."
-    }
+    return await entity_research_cascade(
+        name,
+        category="diagnoses",
+        find_fn=find_canonical,
+        research_fn=get_or_research,
+        record_formatter=_diag_research_to_dict,
+        name_key="diagnosis_name",
+        failed_noun="diagnosis",
+        notfound_noun="condition",
+        auto_research=auto_research,
+        user_id=user_id,
+        db=db,
+    )
 
 def _diag_research_to_dict(result: DiagnosisResearch, source: str, **extra) -> dict:
     return {
@@ -246,12 +214,12 @@ async def _create_diagnosis(args: dict, user_id: str, db: AsyncSession) -> dict:
     if not name or len(name) < 2:
         raise ValueError("Diagnosis name is too short or invalid")
 
-    norm_key = normalise_name(name)
+    identity = await resolve_entity_identity(name, "diagnoses", db, find_canonical)
     existing_result = await db.execute(
         select(DiagnosisList).where(
             DiagnosisList.user_id == user_id,
             DiagnosisList.status != "resolved",
-            DiagnosisList.canonical_key == norm_key,
+            DiagnosisList.canonical_key == identity["canonical_key"],
         )
     )
     existing = existing_result.scalar_one_or_none()
@@ -274,46 +242,35 @@ async def _create_diagnosis(args: dict, user_id: str, db: AsyncSession) -> dict:
         except (ValueError, AttributeError):
             diagnosed_at = datetime.now(timezone.utc)
 
-    diag_id = uuid4()
-    doc = await create_generated_document(db,
+    diag = await create_tracked_record(
+        db,
         user_id=user_id,
-        document_type="diagnosis",
-        title=f"Chat Diagnosis: {name}",
-        extracted_data=build_manual_extracted_data(
-            category="diagnosis",
-            array_key="diagnoses",
-            item={
-                "name": name,
-                "status": args.get("status", "active"),
-                "severity": args.get("severity"),
-            },
-            recorded_at=diagnosed_at,
-            raw_summary=f"Diagnosed: {name}",
-            confidence=0.9,
-            source="chat",
-            extra_meta={"diagnosis_id": str(diag_id)},
-        ),
+        name=name,
+        category="diagnosis",
+        array_key="diagnoses",
+        model_cls=DiagnosisList,
+        find_fn=find_canonical,
+        identity=identity,
+        item={
+            "name": name,
+            "status": args.get("status", "active"),
+            "severity": args.get("severity"),
+        },
+        field_values={
+            "diagnosis_name": name,
+            "diagnosed_at": diagnosed_at,
+            "status": args.get("status", "active"),
+            "severity": args.get("severity"),
+            "notes": args.get("notes"),
+        },
+        recorded_at=diagnosed_at,
+        title_prefix="Chat Diagnosis",
+        raw_summary=f"Diagnosed: {name}",
         content_md=f"# Chat Diagnosis: {name}\n\n{args.get('notes', '')}".strip(),
         raw_notes=args.get("notes", f"AI-created: {name}"),
-        recorded_at=diagnosed_at,
+        source="chat",
+        confidence=0.9,
     )
-    await db.flush()
-
-    diag = DiagnosisList(
-        id=diag_id,
-        user_id=user_id,
-        diagnosis_name=name,
-        canonical_name=name,
-        canonical_key=normalise_name(name),
-        source_document_id=doc.id,
-        diagnosed_at=diagnosed_at,
-        status=args.get("status", "active"),
-        severity=args.get("severity"),
-        notes=args.get("notes"),
-    )
-    db.add(diag)
-    await db.commit()
-    await db.refresh(diag)
 
     return {
         "id": str(diag.id),
@@ -323,7 +280,7 @@ async def _create_diagnosis(args: dict, user_id: str, db: AsyncSession) -> dict:
         "status": diag.status,
         "severity": diag.severity,
         "notes": diag.notes,
-        "timeline_document_id": str(doc.id),
+        "timeline_document_id": str(diag.source_document_id),
     }
 
 async def _update_diagnosis(args: dict, user_id: str, db: AsyncSession) -> dict:

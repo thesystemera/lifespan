@@ -9,6 +9,7 @@ from services.health_utils import normalise_name
 from services.processing_hub import emit_data_changed
 from services.procurement import (
     ProductCriteria,
+    RANKING_MODES,
     find_best_value_product,
     get_product_detail,
     list_saved_recommendations,
@@ -61,7 +62,7 @@ PROCUREMENT_SCHEMAS = [
                 },
                 "ranking_mode": {
                     "type": "string",
-                    "enum": ["overall", "best_value", "best_reviewed", "lowest_price", "relevance"],
+                    "enum": list(RANKING_MODES),
                     "description": "Ranking lens. overall is Lifespan's primary blend of relevance, price per active amount, review confidence, and dose fit. best_value prioritises price per gram/active amount. best_reviewed prioritises Bayesian review score and confidence. lowest_price is the simple iHerb-style sticker-price sort. relevance prioritises label match."
                 },
                 "locale": {

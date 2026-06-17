@@ -45,23 +45,6 @@ _COMPLEX_PREFIXES = ("heart_rate-", "sleep-", "exercise-", "activity-")
 class FitbitParser(BaseExportParser):
     platform = "fitbit"
 
-    def detect(self, path: str) -> bool:
-        if os.path.isfile(path) and zipfile.is_zipfile(path):
-            with zipfile.ZipFile(path, "r") as zf:
-                names = [n.lower() for n in zf.namelist()]
-                return any("fitbit/" in n for n in names) or any(
-                    os.path.basename(n).startswith(("steps-", "heart_rate-", "sleep-"))
-                    for n in names if n.endswith(".json")
-                )
-        if os.path.isdir(path):
-            for root_dir, dirs, files in os.walk(path):
-                if any(d.lower() == "fitbit" for d in dirs):
-                    return True
-                if any(f.startswith(("steps-", "heart_rate-", "sleep-")) and f.endswith(".json") for f in files):
-                    return True
-            return False
-        return False
-
     async def parse(self, path: str, user_id: str, emit=None) -> dict[str, Any]:
         stages = []
         extracted_dir = None

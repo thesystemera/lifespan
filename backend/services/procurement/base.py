@@ -5,12 +5,18 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from core.config import get_settings
 from core.locale import normalise_country
 from core.scraper_transport import ScraperTransport
 from services import logger
 from services.health_utils import clean_text
-from services.procurement.common import ProgressCallback, coerce_float, coerce_int
+from services.procurement.common import (
+    ProgressCallback,
+    coerce_float,
+    coerce_int,
+    provider_config_float,
+    provider_config_int,
+    provider_config_str,
+)
 from services.procurement.parsing import (
     availability_from_offer,
     canonical_url,
@@ -46,10 +52,13 @@ class BaseHtmlProvider:
     blocked_markers: tuple[str, ...] = ("__cf_chl", "cf-challenge", "challenge-platform", "_incapsula_", "incapsula incident", "px-captcha", "perimeterx", "datadome", "enable javascript and cookies")
 
     def __init__(self):
-        self.settings = get_settings()
-        self.transport = ScraperTransport(self.provider_name, timeout=self.settings.PROVIDER_HTTP_TIMEOUT)
-        self.search_cache_ttl_hours = self.settings.PROVIDER_SEARCH_CACHE_TTL_HOURS
-        self.detail_cache_ttl_hours = self.settings.PROVIDER_DETAIL_CACHE_TTL_HOURS
+        self.transport = ScraperTransport(self.provider_name, timeout=provider_config_float(self.provider_name, "http_timeout", 15.0))
+        self.search_cache_ttl_hours = provider_config_int(self.provider_name, "search_cache_ttl_hours", 720)
+        self.detail_cache_ttl_hours = provider_config_int(self.provider_name, "detail_cache_ttl_hours", 2160)
+        self.max_search_results = provider_config_int(self.provider_name, "max_search_results", 240)
+        self.max_search_pages = provider_config_int(self.provider_name, "max_search_pages", 6)
+        self.search_page_concurrency = provider_config_int(self.provider_name, "search_page_concurrency", 3)
+        self.scraper_mode = provider_config_str(self.provider_name, "scraper_mode", "rendered")
 
     def base_url(self, locale: str) -> str:
         return self.hosts.get(normalise_country(locale), self.hosts.get(self.default_country) or next(iter(self.hosts.values()), ""))
@@ -71,9 +80,9 @@ class BaseHtmlProvider:
     async def search_products(self, query: str, locale: str, progress_callback: ProgressCallback | None = None) -> list[dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
         page_stats = []
-        max_pages = max(1, self.settings.PROVIDER_MAX_SEARCH_PAGES)
-        concurrency = max(1, min(self.settings.PROVIDER_SEARCH_PAGE_CONCURRENCY, max_pages))
-        max_results = self.settings.PROVIDER_MAX_SEARCH_RESULTS
+        max_pages = max(1, self.max_search_pages)
+        concurrency = max(1, min(self.search_page_concurrency, max_pages))
+        max_results = self.max_search_results
         if progress_callback:
             await progress_callback({"event": "search_start", "query": query, "locale": locale, "max_pages": max_pages})
         for batch_start in range(1, max_pages + 1, concurrency):
@@ -137,7 +146,7 @@ class BaseHtmlProvider:
             url,
             locale=locale,
             blocked_markers=self.blocked_markers,
-            mode=self.settings.PROVIDER_SCRAPER_MODE,
+            mode=self.scraper_mode,
         )
         logger.shopping("%s fetch OK url=%s mode=%s status=%s profile=%s attempt=%d ms=%d", self.provider_name, url, response.mode, response.status_code, response.profile, response.attempt, response.elapsed_ms)
         return response.text

@@ -2,7 +2,6 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
-from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,14 +9,18 @@ from services import logger
 
 from db.database import get_db
 from core.config import get_settings
-from core.security import decrypt_token
 from routers.auth import get_current_user, RateLimiter
 from models.user import User
-from models.integration import UserIntegration, EmailSearchProfile, EmailArchive
+from models.integration import EmailSearchProfile, EmailArchive
 from services import google_oauth
 from services.document_ingest import ingest_document_bytes
 from services.gmail.sync_gmail import GMAIL_SCOPES, run_pull
-from services.integration_helpers import upsert_integration, disconnect_integration
+from services.integration_helpers import (
+    active_integration,
+    disconnect_integration_for_user,
+    get_user_integration,
+    integration_status,
+)
 from services.boss_conversations import start_boss_conversation
 
 router = APIRouter(prefix="/integrations/gmail", tags=["gmail"])
@@ -26,100 +29,26 @@ router = APIRouter(prefix="/integrations/gmail", tags=["gmail"])
 async def gmail_connect(current_user: User = Depends(get_current_user)):
     settings = get_settings()
     auth_url, _ = google_oauth.get_authorization_url(GMAIL_SCOPES,
-        state=str(current_user.id),
+        state=google_oauth.state_for_provider("gmail", current_user.id),
         redirect_uri=settings.GMAIL_REDIRECT_URI,
     )
     return {"authorization_url": auth_url}
 
 @router.get("/callback")
 async def gmail_callback(code: str, state: str, db: AsyncSession = Depends(get_db)):
-    logger.integration("gmail_callback hit state=%s code_present=%s", state, bool(code))
-    settings = get_settings()
-    result = google_oauth.exchange_code_safe(GMAIL_SCOPES, settings.GMAIL_REDIRECT_URI, code, state=state)
-    if result.error:
-        logger.integration("gmail_callback FAILED — error=%s scope_changed=%s state=%s", result.error, result.is_scope_changed, state)
-        if result.is_scope_changed:
-            logger.integration("gmail_callback scope changed — revoking old tokens for state=%s", state)
-            user_id = uuid.UUID(state)
-            old_result = await db.execute(select(UserIntegration).where(
-                UserIntegration.user_id == user_id,
-                UserIntegration.provider == "gmail",
-                UserIntegration.is_active == True,
-            ))
-            for old in old_result.scalars().all():
-                if old.access_token_encrypted:
-                    await google_oauth.revoke_google_token(decrypt_token(old.access_token_encrypted))
-                old.is_active = False
-                old.access_token_encrypted = None
-                old.refresh_token_encrypted = None
-            await db.commit()
-            frontend = settings.FRONTEND_URL
-            return HTMLResponse(content=f"""<!DOCTYPE html>
-<html><head><title>Reconnecting…</title></head><body>
-<p>Authorization updated. This window will close shortly.</p>
-<script>
-(function() {{
-    if (window.opener && window.opener !== window) {{
-        try {{ window.opener.postMessage({{source: 'lifespan', event: 'gmail-reconnect'}}, '*'); }} catch(e) {{}}
-        setTimeout(function() {{ window.close(); }}, 600);
-    }} else {{
-        window.location.href = '{frontend}/integrations?gmail=reconnect';
-    }}
-}})();
-</script>
-</body></html>""", status_code=200)
-        raise HTTPException(status_code=400, detail=f"OAuth failed: {result.error}")
-
-    user_id = uuid.UUID(state)
-    account_email = await google_oauth.fetch_google_email(result.credentials.token)
-    logger.integration("gmail_callback email=%s user=%s", account_email, str(user_id))
-    await upsert_integration(db,
-        user_id=user_id,
+    return await google_oauth.handle_callback(
+        db,
         provider="gmail",
-        access_token=result.credentials.token,
-        refresh_token=result.credentials.refresh_token,
-        token_expiry=result.credentials.expiry.replace(tzinfo=timezone.utc) if result.credentials.expiry else None,
-        scope=" ".join(result.credentials.scopes) if result.credentials.scopes else None,
-        account_email=account_email,
+        scopes=GMAIL_SCOPES,
+        redirect_uri=get_settings().GMAIL_REDIRECT_URI,
+        code=code,
+        state=state,
+        on_first_connect=lambda db, user_id: start_boss_conversation(db, user_id, "gmail"),
     )
-
-    active_result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == user_id,
-        UserIntegration.provider == "gmail",
-        UserIntegration.is_active == True,
-    ))
-    gmail_count = len(active_result.scalars().all())
-
-    setup_conversation_id = None
-    if gmail_count == 1:
-        setup_conversation_id = await start_boss_conversation(db, user_id, "gmail")
-
-    frontend = settings.FRONTEND_URL
-    conv_param = f"&conversation_id={setup_conversation_id}" if setup_conversation_id else ""
-    conv_js = f"'{setup_conversation_id}'" if setup_conversation_id else "null"
-    return HTMLResponse(content=f"""<!DOCTYPE html>
-<html><head><title>Gmail Connected</title></head><body>
-<p>Gmail connected. This window will close shortly.</p>
-<script>
-(function() {{
-    if (window.opener && window.opener !== window) {{
-        try {{ window.opener.postMessage({{source: 'lifespan', event: 'gmail-connected', conversation_id: {conv_js}}}, '*'); }} catch(e) {{}}
-        setTimeout(function() {{ window.close(); }}, 600);
-    }} else {{
-        window.location.href = '{frontend}/integrations?gmail=connected{conv_param}';
-    }}
-}})();
-</script>
-</body></html>""", status_code=200)
 
 @router.post("/setup-chat")
 async def gmail_setup_chat(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == current_user.id,
-        UserIntegration.provider == "gmail",
-        UserIntegration.is_active == True,
-    ))
-    if not result.first():
+    if not await active_integration(db, current_user.id, "gmail"):
         raise HTTPException(status_code=400, detail="Gmail not connected")
 
     conversation_id = await start_boss_conversation(db, current_user.id, "gmail")
@@ -129,39 +58,20 @@ async def gmail_setup_chat(current_user: User = Depends(get_current_user), db: A
 
 @router.get("/status")
 async def gmail_status(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == current_user.id,
-        UserIntegration.provider == "gmail",
-        UserIntegration.is_active == True,
-    ).order_by(UserIntegration.connected_at.desc()))
-    accounts = result.scalars().all()
-    return {
-        "connected": len(accounts) > 0,
-        "accounts": [{
-            "id": a.id,
-            "account_email": a.account_email,
-            "connected_at": a.connected_at.isoformat() if a.connected_at else None,
-            "scope": a.scope,
-        } for a in accounts],
-    }
+    return await integration_status(db, current_user.id, "gmail")
 
 @router.delete("/disconnect/{integration_id}")
 async def gmail_disconnect(integration_id: uuid.UUID, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.id == integration_id,
-        UserIntegration.user_id == current_user.id,
-    ))
-    integration = result.scalar_one_or_none()
+    integration = await disconnect_integration_for_user(
+        db,
+        integration_id,
+        current_user.id,
+        revoke_token=google_oauth.revoke_google_token,
+    )
     if not integration:
         raise HTTPException(status_code=404, detail="Integration not found")
 
     logger.integration("gmail_disconnect id=%s email=%s", str(integration_id), integration.account_email)
-    if integration.access_token_encrypted:
-        access_token = decrypt_token(integration.access_token_encrypted)
-        revoked = await google_oauth.revoke_google_token(access_token)
-        logger.integration("gmail_disconnect google revoke result=%s", revoked)
-
-    await disconnect_integration(db, integration_id)
     return {"status": "disconnected"}
 
 @router.get("/search-profiles")
@@ -204,12 +114,7 @@ async def gmail_sync(
     db: AsyncSession = Depends(get_db),
     _rate: None = Depends(RateLimiter("documents")),
 ):
-    result = await db.execute(select(UserIntegration).where(
-        UserIntegration.id == integration_id,
-        UserIntegration.user_id == current_user.id,
-        UserIntegration.is_active == True,
-    ))
-    integration = result.scalar_one_or_none()
+    integration = await get_user_integration(db, integration_id, current_user.id, active=True)
     if not integration:
         raise HTTPException(status_code=400, detail="Gmail integration not found")
 

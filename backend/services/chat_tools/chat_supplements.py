@@ -1,16 +1,14 @@
 ﻿import asyncio
 from datetime import datetime, timezone
-from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.research_seed import initial_research_service
 from services.document_ingest import create_generated_document
 from services.document_sync import find_active_duplicate
 from services.health_utils import compute_supply_status, normalise_name, parse_iso_date
 from services.research_supplement import find_canonical, get_or_research
-from services.tracked_entity import build_manual_extracted_data
+from services.tracked_entity import build_manual_extracted_data, create_tracked_record, entity_research_cascade, resolve_entity_identity
 
 from models.health_record import SupplementResearch
 from .helpers import SupplementStack, SORT_VALUES, apply_sort
@@ -221,48 +219,19 @@ async def _query_supplement_research(args: dict, user_id: str, db: AsyncSession)
     }
 
 async def _research_one_supplement(name: str, auto_research: bool, user_id: str, db: AsyncSession) -> dict:
-    result = await find_canonical(db, name)
-    if result:
-        return _research_to_dict(result, source="local_db")
-
-    ac = await initial_research_service.suggest(name, "supplements", db, limit=1)
-    ac_suggestions = ac.get("suggestions", [])
-    if ac_suggestions:
-        top = ac_suggestions[0]
-        canonical = top.get("canonical", "")
-        ac_result = await find_canonical(db, canonical)
-        if ac_result:
-            return _research_to_dict(ac_result, source="autocomplete_cache",
-                                     matched_query=name, matched_canonical=canonical)
-        return {
-            "found": True,
-            "source": "autocomplete_cache",
-            "canonical_name": top.get("canonical"),
-            "aliases": top.get("aliases", []),
-            "scientific_rating": top.get("scientific_rating"),
-            "quick_summary": top.get("quick_summary") or top.get("description"),
-            "matched_query": name,
-            "in_research_db": top.get("in_research_db", False),
-            "note": "Quick match from initial research cache. Not yet in the full research database. Use auto_research=true to trigger a full research run.",
-        }
-
-    if auto_research:
-        researched = await get_or_research(name, db, user_id)
-        if researched:
-            return _research_to_dict(researched, source="fresh_research")
-        return {
-            "found": False,
-            "supplement_name": name,
-            "source": "research_failed",
-            "message": "Research for this supplement failed or returned no results."
-        }
-
-    return {
-        "found": False,
-        "supplement_name": name,
-        "source": "not_found",
-        "message": "No research found. The name may be misspelled or this supplement hasn't been researched yet. Pass auto_research: true to trigger on-demand research."
-    }
+    return await entity_research_cascade(
+        name,
+        category="supplements",
+        find_fn=find_canonical,
+        research_fn=get_or_research,
+        record_formatter=_research_to_dict,
+        name_key="supplement_name",
+        failed_noun="supplement",
+        notfound_noun="supplement",
+        auto_research=auto_research,
+        user_id=user_id,
+        db=db,
+    )
 
 def _research_to_dict(result: SupplementResearch, source: str, **extra) -> dict:
     return {
@@ -305,7 +274,10 @@ async def _create_supplement(args: dict, user_id: str, db: AsyncSession) -> dict
             started_at = parse_iso_date(raw)
         except (ValueError, AttributeError):
             started_at = datetime.now(timezone.utc)
+    identity = await resolve_entity_identity(name, "supplements", db, find_canonical)
     existing = await find_active_duplicate(db, user_id, name)
+    if not existing and identity["canonical_name"] != name:
+        existing = await find_active_duplicate(db, user_id, identity["canonical_name"])
     if existing:
         return {
             "id": str(existing.id),
@@ -329,55 +301,44 @@ async def _create_supplement(args: dict, user_id: str, db: AsyncSession) -> dict
             "message": f"'{name}' is already in your active stack as '{existing.supplement_name}'. Use manage_supplement action='update' to modify it, or admin_records on supplement_stack if you need to change a specific field.",
         }
 
-    supp_id = uuid4()
-    doc = await create_generated_document(db,
+    supp = await create_tracked_record(
+        db,
         user_id=user_id,
-        document_type="supplement",
-        title=f"Chat Supplement: {name}",
-        extracted_data=build_manual_extracted_data(
-            category="supplement",
-            array_key="supplements",
-            item={
-                "name": name,
-                "brand": args.get("brand"),
-                "dose_mg": args.get("dose_mg"),
-                "form": args.get("form"),
-                "quantity": args.get("quantity"),
-                "frequency": args.get("frequency"),
-                "purchase_date": purchase_date.strftime("%Y-%m-%d") if purchase_date else None,
-                "started_at": started_at.strftime("%Y-%m-%d"),
-            },
-            recorded_at=started_at,
-            raw_summary=f"Started {name}" + (f" {args['dose_mg']}mg" if args.get("dose_mg") else ""),
-            confidence=0.9,
-            source="chat",
-            extra_meta={"supplement_id": str(supp_id)},
-        ),
+        name=name,
+        category="supplement",
+        array_key="supplements",
+        model_cls=SupplementStack,
+        find_fn=find_canonical,
+        identity=identity,
+        item={
+            "name": name,
+            "brand": args.get("brand"),
+            "dose_mg": args.get("dose_mg"),
+            "form": args.get("form"),
+            "quantity": args.get("quantity"),
+            "frequency": args.get("frequency"),
+            "purchase_date": purchase_date.strftime("%Y-%m-%d") if purchase_date else None,
+            "started_at": started_at.strftime("%Y-%m-%d"),
+        },
+        field_values={
+            "supplement_name": name,
+            "brand": args.get("brand"),
+            "form": args.get("form"),
+            "dose_mg": args.get("dose_mg"),
+            "frequency": args.get("frequency"),
+            "quantity": args.get("quantity"),
+            "purchase_date": purchase_date,
+            "started_at": started_at,
+            "notes": args.get("notes"),
+        },
+        recorded_at=started_at,
+        title_prefix="Chat Supplement",
+        raw_summary=f"Started {name}" + (f" {args['dose_mg']}mg" if args.get("dose_mg") else ""),
         content_md=f"# Chat Supplement: {name}\n\n{args.get('notes', '')}".strip(),
         raw_notes=args.get("notes", f"AI-created: {name}"),
-        recorded_at=started_at,
+        source="chat",
+        confidence=0.9,
     )
-    await db.flush()
-
-    supp = SupplementStack(
-        id=supp_id,
-        user_id=user_id,
-        supplement_name=name,
-        canonical_name=name,
-        canonical_key=normalise_name(name),
-        source_document_id=doc.id,
-        brand=args.get("brand"),
-        form=args.get("form"),
-        dose_mg=args.get("dose_mg"),
-        frequency=args.get("frequency"),
-        quantity=args.get("quantity"),
-        purchase_date=purchase_date,
-        started_at=started_at,
-        notes=args.get("notes"),
-    )
-    db.add(supp)
-    await db.commit()
-    await db.refresh(supp)
 
     return {
         "id": str(supp.id),
@@ -397,7 +358,7 @@ async def _create_supplement(args: dict, user_id: str, db: AsyncSession) -> dict
         ),
         "started_at": supp.started_at.isoformat() if supp.started_at else None,
         "notes": supp.notes,
-        "timeline_document_id": str(doc.id),
+        "timeline_document_id": str(supp.source_document_id),
     }
 
 async def _update_supplement(args: dict, user_id: str, db: AsyncSession) -> dict:

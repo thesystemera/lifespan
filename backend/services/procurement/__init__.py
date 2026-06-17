@@ -1,5 +1,5 @@
 from services.procurement.iherb import IHERB_PROVIDER, IHerbProvider
-from services.procurement.ranking import ProductCriteria
+from services.procurement.ranking import ProductCriteria, RANKING_MODES, RANKING_MODE_PATTERN
 from services.procurement.registry import get_provider, known_providers
 from services.procurement.service import (
     find_best_value_product,
@@ -19,6 +19,8 @@ __all__ = [
     "IHERB_PROVIDER",
     "IHerbProvider",
     "ProductCriteria",
+    "RANKING_MODES",
+    "RANKING_MODE_PATTERN",
     "find_best_value_product",
     "get_product_detail",
     "get_provider",

@@ -1,5 +1,3 @@
-import asyncio
-import hashlib
 import io
 import os
 import re as _re
@@ -12,10 +10,9 @@ from typing import Any
 from sqlalchemy import select
 from models.document import HealthDocument
 from models.health_record import HealthMetric, MetricNorm
-from services.metric_lens import get_series_unit, primary_series_key
+from services.metric_lens import get_series_unit
 from services.metric_unit_normalizer import scale_norm_for_display
 
-from fastapi import UploadFile, HTTPException
 
 def normalise_name(name: str) -> str:
     n = name.lower().strip()
@@ -148,7 +145,7 @@ def normalise_sex(raw: str | None) -> str | None:
     return None
 
 async def fetch_user_norms_by_series(db, user_id) -> dict[str, dict[str, Any]]:
-    demographics = await get_norm_demographics(db, user_id)
+    demographics = await get_user_demographics(db, user_id)
     age = demographics["age"]
     sex = demographics["sex"]
     if not age or not sex:
@@ -180,7 +177,27 @@ async def fetch_user_norms_by_series(db, user_id) -> dict[str, dict[str, Any]]:
     return out
 
 
-async def get_norm_demographics(db, user_id) -> dict[str, Any]:
+def _extract_demographics_from_text(content: str, age: int | None = None, sex: str | None = None) -> tuple[int | None, str | None]:
+    if not age:
+        age_match = _re.search(r"\bage\s*[:=-]?\s*(\d{1,3})\b", content, _re.IGNORECASE)
+        if not age_match:
+            age_match = _re.search(r"\b(\d{1,3})\s*(?:years?\s*old|yo)\b", content, _re.IGNORECASE)
+        if age_match:
+            age = int(age_match.group(1))
+
+    if not sex:
+        sex_match = _re.search(
+            r"\b(?:sex|biological sex|gender)\s*[:=-]?\s*(male|female|m|f|man|woman)\b",
+            content,
+            _re.IGNORECASE,
+        )
+        if sex_match:
+            sex = normalise_sex(sex_match.group(1))
+
+    return age, sex
+
+
+async def get_user_demographics(db, user_id) -> dict[str, Any]:
     age = None
     sex = None
 
@@ -192,7 +209,7 @@ async def get_norm_demographics(db, user_id) -> dict[str, Any]:
     )
     age_row = age_result.first()
     if age_row:
-        age = int(float(age_row[0]))
+        age = parse_optional_int(age_row[0])
         meta = age_row[1] or {}
         if isinstance(meta, dict):
             sex = normalise_sex(meta.get("sex"))
@@ -207,22 +224,7 @@ async def get_norm_demographics(db, user_id) -> dict[str, Any]:
         for mem in mem_result.scalars().all():
             ed = mem.extracted_data or {}
             content = ed.get("content") or ""
-            if not age:
-                age_match = _re.search(r"\bage\s*[:=-]?\s*(\d{1,3})\b", content, _re.IGNORECASE)
-                if not age_match:
-                    age_match = _re.search(r"\b(\d{1,3})\s*(?:years?\s*old|yo)\b", content, _re.IGNORECASE)
-                if age_match:
-                    age = int(age_match.group(1))
-
-            if not sex:
-                sex_match = _re.search(
-                    r"\b(?:sex|biological sex|gender)\s*[:=-]?\s*(male|female|m|f|man|woman)\b",
-                    content,
-                    _re.IGNORECASE,
-                )
-                if sex_match:
-                    sex = normalise_sex(sex_match.group(1))
-
+            age, sex = _extract_demographics_from_text(content, age, sex)
             if age and sex:
                 break
 
@@ -262,19 +264,6 @@ def compute_flag_valence(flags: dict | None) -> str:
     if "improving" in interpretations and "concerning" in interpretations:
         return "mixed"
     return "neutral"
-
-async def validate_upload(file: UploadFile, max_size: int) -> tuple[bytes, str]:
-    if file.headers:
-        content_length = file.headers.get("content-length")
-        if content_length and int(content_length) > max_size:
-            raise HTTPException(status_code=413, detail=f"File too large ({int(content_length) / 1024 / 1024:.0f}MB). Max {max_size / 1024 / 1024:.0f}MB")
-
-    content = await file.read()
-    if len(content) > max_size:
-        raise HTTPException(status_code=413, detail=f"File too large ({len(content) / 1024 / 1024:.0f}MB). Max {max_size / 1024 / 1024:.0f}MB")
-
-    file_sha256 = (await asyncio.to_thread(hashlib.sha256, content)).hexdigest()
-    return content, file_sha256
 
 _PRIMARY_VALUE_KEYS = (
     "systolic", "resting", "total_steps", "score", "total",

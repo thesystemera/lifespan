@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from core.config import get_settings
 from core.background import spawn
-from core.security import encrypt_token, decrypt_token
+from core.security import decrypt_token
 from db.database import async_session_maker
 from models.document import HealthDocument
 from models.integration import UserIntegration, EmailSearchProfile, EmailArchive
@@ -111,18 +111,15 @@ async def run_pull(user_id: str, integration_id: str, enc_access: str, enc_refre
     access_token = decrypt_token(enc_access)
     refresh_token = decrypt_token(enc_refresh) if enc_refresh else None
 
-    creds = google_oauth.refresh_credentials(GMAIL_SCOPES, refresh_token) if refresh_token else None
-    if creds and creds.token:
-        access_token = creds.token
-        async with async_session_maker() as db:
-            integration = await db.get(UserIntegration, uuid.UUID(integration_id))
-            if integration:
-                integration.access_token_encrypted = encrypt_token(creds.token)
-                if creds.refresh_token:
-                    integration.refresh_token_encrypted = encrypt_token(creds.refresh_token)
-                integration.token_expiry = creds.expiry.replace(tzinfo=timezone.utc) if creds.expiry else None
-                await db.commit()
-        logger.integration("run_pull token refreshed user=%s", user_id)
+    async with async_session_maker() as db:
+        integration = await db.get(UserIntegration, uuid.UUID(integration_id))
+        if integration and integration.access_token_encrypted:
+            access_token, refresh_token = await google_oauth.refresh_integration_credentials(
+                db,
+                integration,
+                GMAIL_SCOPES,
+                force=True,
+            )
 
     gmail = client_gmail.GmailClient(access_token, refresh_token)
 

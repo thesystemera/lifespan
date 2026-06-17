@@ -1,16 +1,25 @@
 import re
 
 from google.genai import types
-from services.llm_service import LLMTask, gemini_create_cache_sync, llm_generate
+from services.llm_service import LLMTask, get_system_cache, llm_generate
 from core.config import get_settings
 from services import logger
 
 settings = get_settings()
 
+VOICE_BRAIN_TASKS = {
+    "interject": LLMTask.VOICE_BRAIN_INTERJECT.value,
+    "impulse": LLMTask.VOICE_BRAIN_IMPULSE.value,
+    "interrupt": LLMTask.VOICE_BRAIN_INTERRUPT.value,
+    "paralanguage": LLMTask.VOICE_BRAIN_PARALANGUAGE.value,
+    "prelude": LLMTask.VOICE_BRAIN_PRELUDE.value,
+    "breath": LLMTask.VOICE_BRAIN_BREATH.value,
+    "interlude": LLMTask.VOICE_BRAIN_INTERLUDE.value,
+}
+
+
 class BrainService:
     def __init__(self):
-        self._caches = {}
-
         self._interject_system_instruction = (
             "You are [Assistant], listening to [User] speak in a live phone conversation. Your job is to produce "
             "a single natural verbal back-channel — a brief acknowledgement that signals you're actively listening "
@@ -174,52 +183,43 @@ class BrainService:
             "CRITICAL: Output only the numbered list. No quotes, no preamble, no explanation."
         )
 
-    def _create_cache(self, name: str, system_instruction: str, model: str = None):
-        model = model or settings.VOICE_GEMINI_CHAT_MODEL
-        if not settings.GEMINI_CACHE_ENABLED:
-            return None
-        if len(system_instruction) // 4 < settings.GEMINI_CACHE_MIN_TOKENS:
-            return None
-        cache = gemini_create_cache_sync(
-            model=model,
-            config=types.CreateCachedContentConfig(
-                system_instruction=system_instruction,
-                display_name=f"lifespan_{name}",
-                ttl=settings.GEMINI_CACHE_TTL,
-            ),
-            task=LLMTask.VOICE_CACHE_CREATE.value,
-        )
-        self._caches[name] = cache
-        return cache
-
-    def _get_cache_name(self, name: str) -> str | None:
-        cache = self._caches.get(name)
-        return cache.name if cache else None
-
-    def _make_config(self, cache_key: str, temperature: float, max_tokens: int,
-                     system_instruction: str = None, thinking_budget: int = 0):
-        cache_name = self._get_cache_name(cache_key)
+    def _make_config(self, temperature: float, max_tokens: int, *,
+                     system_instruction: str | None = None, cached_content: str | None = None,
+                     thinking_budget: int = 0):
         cfg = types.GenerateContentConfig(
             temperature=temperature,
             max_output_tokens=max_tokens,
             thinking_config=types.ThinkingConfig(thinking_budget=thinking_budget),
         )
-        if cache_name:
-            cfg.cached_content = cache_name
+        if cached_content:
+            cfg.cached_content = cached_content
         elif system_instruction:
             cfg.system_instruction = system_instruction
         return cfg
 
     async def _generate(self, contents, cache_key, temperature, max_tokens, system_instruction=None, thinking_budget=0):
+        task = VOICE_BRAIN_TASKS.get(cache_key, f"voice.brain.{cache_key}")
         try:
+            cached = await get_system_cache(
+                "LLM_VOICE",
+                system_instruction,
+                display_prefix=f"voice_{cache_key}",
+                task=task,
+            )
             return await llm_generate(
                 spec="LLM_VOICE",
                 contents=contents,
-                config=self._make_config(cache_key, temperature, max_tokens, system_instruction, thinking_budget),
-                task=f"voice.brain.{cache_key}",
+                config=self._make_config(
+                    temperature,
+                    max_tokens,
+                    system_instruction=system_instruction if not cached else None,
+                    cached_content=cached,
+                    thinking_budget=thinking_budget,
+                ),
+                task=task,
             )
         except (ValueError, RuntimeError, OSError) as e:
-            logger.llm("voice.brain.%s failed: %s", cache_key, e)
+            logger.llm("%s failed: %s", task, e)
             return None
 
     @staticmethod
@@ -268,7 +268,6 @@ class BrainService:
 
     async def generate_paralanguage_prompt(self, para_tag):
         return await self._generate(
-            model=settings.VOICE_GEMINI_TASK_MODEL,
             contents=para_tag,
             cache_key="paralanguage",
             temperature=settings.VOICE_ADVANCED_TEMPERATURE,

@@ -227,7 +227,7 @@ async def refresh(data: RefreshRequest, request: Request, db: AsyncSession = Dep
 
 @router.post("/ws-ticket")
 async def issue_ws_ticket(current_user: User = Depends(get_current_user), _rate: None = Depends(RateLimiter("ws_tickets"))):
-    return {"ticket": create_ticket(str(current_user.id)), "expires_in": 30}
+    return {"ticket": create_ticket(str(current_user.id)), "expires_in": settings.WS_TICKET_TTL_SECONDS}
 
 @router.get("/me", response_model=UserOut)
 async def read_users_me(current_user: User = Depends(get_current_user)):

@@ -1,6 +1,5 @@
 import asyncio
 import os
-import re as _re
 
 from typing import Any
 from uuid import UUID
@@ -12,8 +11,7 @@ from sqlalchemy.orm import class_mapper
 from core.config import get_settings
 from core.user_time import user_time_context
 from .helpers import TABLE_MODELS, USER_SCOPED_TABLES, _model_to_dict, User
-from .chat_memory import _select_user_memories, _memory_content
-from services.health_utils import parse_iso_date, normalise_sex
+from services.health_utils import get_user_demographics, parse_iso_date
 
 settings = get_settings()
 
@@ -21,7 +19,7 @@ SYSTEM_SCHEMAS = [
     {
         "name": "get_user_profile",
         "cost": "low",
-        "description": "Get basic info about the user (name, email, age, sex, timezone, local time, locale, and location). Scans memory files for demographics saved via manage_memory(action='save').",
+        "description": "Get basic info about the user (name, email, age, sex, timezone, local time, locale, and location).",
         "parameters": {
             "type": "object",
             "properties": {},
@@ -65,32 +63,13 @@ async def _get_user_profile(_args: dict, user_id: str, db: AsyncSession) -> dict
     if not user:
         return {"error": "User not found"}
 
-    age = None
-    sex = None
-    mem_result = await db.execute(_select_user_memories(user_id))
-    for mem in mem_result.scalars().all():
-        content = _memory_content(mem)
-        if not age:
-            m = _re.search(r"\bage\s*[:=-]?\s*(\d{1,3})\b", content, _re.IGNORECASE)
-            if not m:
-                m = _re.search(r"\b(\d{1,3})\s*(?:years?\s*old|yo)\b", content, _re.IGNORECASE)
-            if m:
-                age = int(m.group(1))
-        if not sex:
-            m = _re.search(
-                r"\b(?:sex|biological sex|gender)\s*[:=-]?\s*(male|female|m|f|man|woman)\b",
-                content, _re.IGNORECASE,
-            )
-            if m:
-                sex = normalise_sex(m.group(1))
-        if age and sex:
-            break
+    demographics = await get_user_demographics(db, user_id)
 
     return {
         "email": user.email,
         "full_name": user.full_name,
-        "age": age,
-        "sex": sex,
+        "age": demographics["age"],
+        "sex": demographics["sex"],
         "time_context": user_time_context(user),
     }
 

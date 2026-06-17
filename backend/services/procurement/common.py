@@ -4,6 +4,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from core.config import get_settings
 from core.scraper_transport import ScraperBlockedError
 
 
@@ -37,6 +38,33 @@ def provider_error_status(error: Exception) -> str:
     if any(token in text for token in ("challenge", "blocked", "forbidden", "too many requests", "captcha", "cloudflare")):
         return "blocked"
     return "error"
+
+
+def provider_config(provider_name: str) -> dict[str, Any]:
+    settings = get_settings()
+    profiles = settings.PROCUREMENT_PROVIDER_CONFIG or {}
+    base = dict(profiles.get("default") or {})
+    override = dict(profiles.get(provider_name) or {})
+    return {**base, **override}
+
+
+def provider_config_int(provider_name: str, key: str, default: int) -> int:
+    try:
+        return int(provider_config(provider_name).get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def provider_config_float(provider_name: str, key: str, default: float) -> float:
+    try:
+        return float(provider_config(provider_name).get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def provider_config_str(provider_name: str, key: str, default: str) -> str:
+    value = provider_config(provider_name).get(key, default)
+    return str(value) if value is not None else default
 
 
 def coerce_float(value: Any) -> float | None:

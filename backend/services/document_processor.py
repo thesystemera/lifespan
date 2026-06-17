@@ -202,36 +202,6 @@ def _normalise_extraction(data: dict[str, Any]) -> dict[str, Any]:
 
     return data
 
-async def process_text(
-    text: str,
-    user_id: str,
-    db: AsyncSession,
-    prior_category: str | None = None,
-) -> dict[str, Any]:
-    examples = await _fetch_prior_examples(db, user_id, prior_category)
-
-    few_shot = _build_few_shot_examples(examples)
-    system_prompt = build_extraction_prompt()
-    cached = await get_system_cache("LLM_EXTRACTION", system_prompt, task=LLMTask.DOC_EXTRACT_TEXT.value)
-    user_prompt = "## Document to Process\n\n" + text[:80_000]
-    if few_shot:
-        user_prompt = f"## Prior Examples (use as guidance)\n{few_shot}\n\n" + user_prompt
-
-    logger.extract("text extraction request — text_len=%d prior=%s", len(text), prior_category)
-    text = await llm_generate(
-        spec="LLM_EXTRACTION",
-        system=system_prompt,
-        cached_content=cached,
-        prompt=user_prompt,
-        json_mode=True,
-        task=LLMTask.DOC_EXTRACT_TEXT.value,
-    )
-
-    data = _parse_extraction_response(text)
-    data = _normalise_extraction(data)
-    _log_extraction_result("text extraction result", data)
-    return data
-
 async def process_multimodal(
     text: str | None,
     images: list[tuple[bytes, str]],

@@ -14,7 +14,7 @@ from models.health_record import (
 )
 from models.integration import UserIntegration
 from models.report import HealthReport
-from services.health_utils import normalise_name
+from services.health_utils import normalise_name, parse_iso_date
 from services.research_medication import find_canonical as find_medication_canonical
 from services.research_diagnosis import find_canonical as find_diagnosis_canonical
 
@@ -39,7 +39,7 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
         raw = (doc[1] or {}).get("document_date")
         if raw and isinstance(raw, str):
             try:
-                return datetime.fromisoformat(raw).replace(tzinfo=timezone.utc)
+                return parse_iso_date(raw)
             except (ValueError, TypeError):
                 pass
         return doc[2]

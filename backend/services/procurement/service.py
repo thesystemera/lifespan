@@ -22,8 +22,8 @@ from models.procurement import (
 from models.user import User
 from services import logger
 from services.health_utils import clean_text, compute_supply_status, normalise_name
-from services.procurement.common import ProductProvider, ProgressCallback, as_decimal, coerce_float, coerce_int, provider_error_status
-from services.procurement.iherb import IHERB_PROVIDER, IHerbProvider
+from services.procurement.common import ProductProvider, ProgressCallback, as_decimal, coerce_float, coerce_int, provider_config_int, provider_error_status
+from services.procurement.iherb import IHERB_PROVIDER
 from services.procurement.registry import (
     get_provider,
     known_providers,
@@ -49,6 +49,13 @@ def locale_from_user(user: User | None, explicit_locale: str | None = None) -> s
     if user and user.locale:
         return normalise_country(user.locale)
     return "US"
+
+
+def _default_provider() -> ProductProvider:
+    names = _resolve_provider_names(None)
+    if not names:
+        raise ValueError("No procurement providers available")
+    return get_provider(names[0])
 
 
 async def _load_provider_prefs(db: AsyncSession, user_id: Any) -> dict[str, bool]:
@@ -123,7 +130,7 @@ async def search_products(
     if not clean_query:
         raise ValueError("query is required")
     locale_key = normalise_country(locale)
-    provider = provider or IHerbProvider()
+    provider = provider or _default_provider()
     now = datetime.now(timezone.utc)
     query_key = _query_key(clean_query)
     cache = await _get_search_cache(db, provider.provider_name, locale_key, query_key)
@@ -132,7 +139,8 @@ async def search_products(
         cache_state = "hit" if cache.expires_at > now else "stale"
         if (products and cache.expires_at > now) or not allow_fetch:
             logger.shopping(
-                "iHerb search cache %s query=%r locale=%s status=%s products=%d",
+                "%s search cache %s query=%r locale=%s status=%s products=%d",
+                provider.provider_name,
                 cache_state,
                 clean_query,
                 locale_key,
@@ -152,7 +160,8 @@ async def search_products(
             }
         if products:
             logger.shopping(
-                "iHerb search cache stale query=%r locale=%s products=%d; fetching provider",
+                "%s search cache stale query=%r locale=%s products=%d; fetching provider",
+                provider.provider_name,
                 clean_query,
                 locale_key,
                 len(products),
@@ -160,7 +169,8 @@ async def search_products(
         blocked_until = (cache.fetched_at or now) + timedelta(hours=get_settings().SCRAPER_BLOCKED_CACHE_TTL_HOURS)
         if cache.status == "blocked" and blocked_until > now:
             logger.shopping(
-                "iHerb search blocked cache query=%r locale=%s expires=%s",
+                "%s search blocked cache query=%r locale=%s expires=%s",
+                provider.provider_name,
                 clean_query,
                 locale_key,
                 blocked_until.isoformat(),
@@ -177,14 +187,15 @@ async def search_products(
                 "products": [],
             }
         logger.shopping(
-            "iHerb search cache empty query=%r locale=%s status=%s; fetching provider",
+            "%s search cache empty query=%r locale=%s status=%s; fetching provider",
+            provider.provider_name,
             clean_query,
             locale_key,
             cache.status,
         )
 
     if not allow_fetch:
-        logger.shopping("iHerb search cache miss skipped query=%r locale=%s", clean_query, locale_key)
+        logger.shopping("%s search cache miss skipped query=%r locale=%s", provider.provider_name, clean_query, locale_key)
         return {
             "provider": provider.provider_name,
             "locale": locale_key,
@@ -195,7 +206,7 @@ async def search_products(
             "products": [],
         }
 
-    logger.shopping("iHerb search cache miss query=%r locale=%s refresh=%s", clean_query, locale_key, refresh)
+    logger.shopping("%s search cache miss query=%r locale=%s refresh=%s", provider.provider_name, clean_query, locale_key, refresh)
     try:
         scraped = await provider.search_products(clean_query, locale_key, progress_callback=progress_callback)
         result = await _cache_provider_products(
@@ -210,7 +221,7 @@ async def search_products(
         return result
     except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
         status = provider_error_status(e)
-        logger.shopping("iHerb search cache miss failed query=%r locale=%s status=%s error=%s", clean_query, locale_key, status, e)
+        logger.shopping("%s search cache miss failed query=%r locale=%s status=%s error=%s", provider.provider_name, clean_query, locale_key, status, e)
         return await _cache_provider_error(
             db,
             provider.provider_name,
@@ -264,7 +275,7 @@ async def _cache_provider_products(
         error=None,
     )
     await db.commit()
-    logger.shopping("iHerb search cached query=%r locale=%s products=%d", clean_query, locale_key, len(rows))
+    logger.shopping("%s search cached query=%r locale=%s products=%d", provider_name, clean_query, locale_key, len(rows))
     return {
         "provider": provider_name,
         "locale": locale_key,
@@ -315,7 +326,7 @@ async def get_product_detail(
     provider: ProductProvider | None = None,
 ) -> dict[str, Any]:
     locale_key = normalise_country(locale)
-    provider = provider or IHerbProvider()
+    provider = provider or _default_provider()
     row = await _product_by_provider_id(db, provider.provider_name, provider_product_id, locale_key)
     now = datetime.now(timezone.utc)
     detail_cutoff = now - timedelta(hours=provider_detail_ttl_hours(provider.provider_name))
@@ -501,9 +512,12 @@ async def next_best_purchase_options(
     ranking_mode: str = "overall",
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    settings = get_settings()
     locale_key = locale_from_user(user, locale)
     provider_names = _resolve_provider_names(providers)
+    default_fetch_limit = max(
+        (provider_config_int(name, "stack_background_fetch_limit", 25) for name in provider_names),
+        default=25,
+    )
     result = await db.execute(
         select(SupplementStack)
         .where(SupplementStack.user_id == user.id, SupplementStack.stopped_at.is_(None))
@@ -529,7 +543,7 @@ async def next_best_purchase_options(
 
     fetch_provider = allow_fetch or refresh
     fetch_budget = max(0, min(
-        fetch_limit if fetch_limit is not None else settings.IHERB_STACK_BACKGROUND_FETCH_LIMIT,
+        fetch_limit if fetch_limit is not None else default_fetch_limit,
         25,
     )) if fetch_provider else 0
     target_rows = stack_rows
@@ -568,7 +582,7 @@ async def next_best_purchase_options(
                 fetch_states,
                 locale_key,
                 provider_name=name,
-                concurrency=settings.IHERB_STACK_FETCH_CONCURRENCY,
+                concurrency=provider_config_int(name, "stack_fetch_concurrency", 3),
                 total=len(target_slice),
                 progress_callback=progress_callback,
             )
@@ -659,7 +673,8 @@ async def _fetch_stack_catalogs(
             except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
                 status = provider_error_status(e)
                 logger.shopping(
-                    "iHerb stack catalog failed query=%r locale=%s status=%s error=%s",
+                    "%s stack catalog failed query=%r locale=%s status=%s error=%s",
+                    provider_name,
                     query,
                     locale_key,
                     status,
@@ -861,14 +876,14 @@ async def _hydrate_ranked_product_details(
     refresh: bool,
     allow_fetch: bool,
 ) -> list[dict[str, Any]] | None:
-    settings = get_settings()
-    if not allow_fetch or settings.IHERB_DETAIL_HYDRATE_LIMIT <= 0 or not ranked_candidates:
+    hydrate_limit = provider_config_int(provider.provider_name, "detail_hydrate_limit", 0)
+    if not allow_fetch or hydrate_limit <= 0 or not ranked_candidates:
         return None
     by_id = {str(product.get("provider_product_id")): product for product in products if product.get("provider_product_id")}
     hydrated: dict[str, dict[str, Any]] = {}
     attempted = 0
     for candidate in ranked_candidates:
-        if attempted >= settings.IHERB_DETAIL_HYDRATE_LIMIT:
+        if attempted >= hydrate_limit:
             break
         if not (candidate.get("match") or {}).get("name_matched"):
             continue
@@ -883,14 +898,14 @@ async def _hydrate_ranked_product_details(
             detail = await get_product_detail(db, product_id, locale, refresh=refresh, provider=provider)
         except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
             status = provider_error_status(e)
-            logger.shopping("iHerb detail hydrate failed product=%s locale=%s status=%s error=%s", product_id, locale, status, e)
+            logger.shopping("%s detail hydrate failed product=%s locale=%s status=%s error=%s", provider.provider_name, product_id, locale, status, e)
             if status == "blocked":
                 break
         else:
             hydrated_product = detail.get("product")
             if hydrated_product:
                 hydrated[product_id] = hydrated_product
-                logger.shopping("iHerb detail hydrated product=%s locale=%s", product_id, locale)
+                logger.shopping("%s detail hydrated product=%s locale=%s", provider.provider_name, product_id, locale)
     if not hydrated:
         return None
     return [hydrated.get(str(product.get("provider_product_id")), by_id.get(str(product.get("provider_product_id")), product)) for product in products]

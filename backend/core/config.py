@@ -116,9 +116,9 @@ class Settings(BaseSettings):
     CHAT_EMBED_CURRENT_CONTEXT_CHARS: int = 500
     CHAT_EMBED_PRIOR_MESSAGES: int = 3
 
-    # -- Chat system-instruction cache (Gemini caches.create) --
+    # -- Gemini system-instruction cache --
     GEMINI_CACHE_ENABLED: bool = True
-    CHAT_CACHE_UNSUPPORTED_MODELS: list[str] = ["gemini-2.5-flash-lite"]
+    GEMINI_CACHE_UNSUPPORTED_MODELS: list[str] = ["gemini-2.5-flash-lite"]
 
     # -- Scratchpad / visuals --
     VISUAL_DEDUPE_SECONDS: int = 30
@@ -136,6 +136,8 @@ class Settings(BaseSettings):
     LLM_CHAT_MAX_RETRIES: int = 0
     LLM_STREAM_TTFB_DEADLINE: float = 6.0
     LLM_STREAM_IDLE_TIMEOUT: float = 5.0
+    LLM_STREAM_HTTP_TIMEOUT: float = 120.0
+    CONTEXT_BRAIN_TIMEOUT: float = 60.0
 
     # -- LLM Timeouts & Retries: Research / Insights --
     GEMINI_HTTP_TIMEOUT: float = 45.0
@@ -222,24 +224,26 @@ class Settings(BaseSettings):
     SCRAPER_RENDERED_BLOCK_RESOURCE_TYPES: str = "image,media,font"
     SCRAPER_RENDERED_EXECUTABLE_PATH: str = ""
     SCRAPER_RENDERED_USER_DATA_DIR: str = ""
-    IHERB_HTTP_TIMEOUT: float = 15.0
-    IHERB_SCRAPER_MODE: str = "rendered"
-    IHERB_SEARCH_CACHE_TTL_HOURS: int = 720
-    IHERB_DETAIL_CACHE_TTL_HOURS: int = 2160
-    IHERB_MAX_SEARCH_RESULTS: int = 360
-    IHERB_MAX_SEARCH_PAGES: int = 15
-    IHERB_SEARCH_PAGE_CONCURRENCY: int = 4
-    IHERB_STACK_FETCH_CONCURRENCY: int = 4
-    IHERB_STACK_BACKGROUND_FETCH_LIMIT: int = 25
-    IHERB_DETAIL_HYDRATE_LIMIT: int = 0
-    PROVIDER_HTTP_TIMEOUT: float = 15.0
-    PROVIDER_SCRAPER_MODE: str = "rendered"
-    PROVIDER_SEARCH_CACHE_TTL_HOURS: int = 720
-    PROVIDER_DETAIL_CACHE_TTL_HOURS: int = 2160
-    PROVIDER_MAX_SEARCH_RESULTS: int = 240
-    PROVIDER_MAX_SEARCH_PAGES: int = 6
-    PROVIDER_SEARCH_PAGE_CONCURRENCY: int = 3
-    PROVIDER_SEARCH_FANOUT_CONCURRENCY: int = 3
+    PROCUREMENT_PROVIDER_CONFIG: dict[str, dict[str, int | float | str]] = {
+        "default": {
+            "http_timeout": 15.0,
+            "scraper_mode": "rendered",
+            "search_cache_ttl_hours": 720,
+            "detail_cache_ttl_hours": 2160,
+            "max_search_results": 240,
+            "max_search_pages": 6,
+            "search_page_concurrency": 3,
+            "stack_fetch_concurrency": 3,
+            "stack_background_fetch_limit": 25,
+            "detail_hydrate_limit": 0,
+        },
+        "iherb": {
+            "max_search_results": 360,
+            "max_search_pages": 15,
+            "search_page_concurrency": 4,
+            "stack_fetch_concurrency": 4,
+        },
+    }
     VITACOST_ENABLED: bool = True
     MYPROTEIN_ENABLED: bool = True
     CHEMISTWAREHOUSE_ENABLED: bool = True
@@ -276,8 +280,6 @@ class Settings(BaseSettings):
 
     # Voice / TTS
     VOICE_DATA_DIR: str = "data/voice"
-    VOICE_GEMINI_TASK_MODEL: str = "gemini-2.5-flash-lite"
-    VOICE_GEMINI_CHAT_MODEL: str = "gemini-2.5-flash-lite"
     GEMINI_CACHE_TTL: str = "86400s"
     GEMINI_CACHE_MIN_TOKENS: int = 1024
     VOICE_EMBED_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -295,6 +297,7 @@ class Settings(BaseSettings):
     VOICE_REALTIME_TEMPERATURE: float = 0.7
     TTS_SERVER_EXTERNAL: bool = False
     TTS_SERVER_URL: str = "http://localhost:8080"
+    TTS_HTTP_TIMEOUT: float = 120.0
     TTS_VOICE: str = "tara"
     TTS_SAMPLE_RATE: int = 24000
     TTS_QUALITY: str = "AVERAGE"
@@ -371,10 +374,10 @@ class Settings(BaseSettings):
     VOICE_EMOTIONAL_STATES: list[str] = ["angry", "disgusted", "fearful", "happy", "neutral", "sad", "surprised", "contemptuous"]
     VOICE_EMOTIONAL_COLORS: dict = {"angry": [255, 0, 0], "disgusted": [102, 51, 0], "fearful": [0, 128, 255], "happy": [255, 255, 128], "neutral": [255, 255, 255], "sad": [0, 0, 255], "surprised": [255, 165, 0], "contemptuous": [153, 0, 76]}
 
-    # Wearable / integration API clients
-    WEARABLE_HTTP_TIMEOUT: float = 30.0
-    WEARABLE_HTTP_RETRIES: int = 2
-    WEARABLE_HTTP_RETRY_DELAY: float = 1.0
+    # Integration API clients (Drive, Calendar, wearables)
+    INTEGRATION_HTTP_TIMEOUT: float = 30.0
+    INTEGRATION_HTTP_RETRIES: int = 2
+    INTEGRATION_HTTP_RETRY_DELAY: float = 1.0
     OAUTH_HTTP_TIMEOUT: float = 15.0
 
     # Autocomplete / universal search cache

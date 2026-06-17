@@ -506,7 +506,7 @@ async def _llm_extract_context(
                 ground_with_search=False,
                 on_thinking=on_thinking,
             ),
-            timeout=60.0,
+            timeout=settings.CONTEXT_BRAIN_TIMEOUT,
         )
         if payload is None or payload.get("_error"):
             return None

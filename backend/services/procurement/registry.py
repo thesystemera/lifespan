@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 from core.config import get_settings
 from services.procurement.chemistwarehouse import CHEMIST_WAREHOUSE_PROVIDER, ChemistWarehouseProvider
-from services.procurement.common import ProductProvider
+from services.procurement.common import ProductProvider, provider_config_int
 from services.procurement.iherb import IHERB_PROVIDER, IHerbProvider
 from services.procurement.myprotein import MYPROTEIN_PROVIDER, MyproteinProvider
 from services.procurement.vitacost import VITACOST_PROVIDER, VitacostProvider
@@ -42,14 +42,8 @@ def get_provider(name: str) -> ProductProvider:
 
 
 def provider_search_ttl_hours(name: str) -> int:
-    settings = get_settings()
-    if name == IHERB_PROVIDER:
-        return settings.IHERB_SEARCH_CACHE_TTL_HOURS
-    return settings.PROVIDER_SEARCH_CACHE_TTL_HOURS
+    return provider_config_int(name, "search_cache_ttl_hours", 720)
 
 
 def provider_detail_ttl_hours(name: str) -> int:
-    settings = get_settings()
-    if name == IHERB_PROVIDER:
-        return settings.IHERB_DETAIL_CACHE_TTL_HOURS
-    return settings.PROVIDER_DETAIL_CACHE_TTL_HOURS
+    return provider_config_int(name, "detail_cache_ttl_hours", 2160)

@@ -53,7 +53,8 @@ _REVIEW_PRIOR_RATING = 4.2
 _REVIEW_PRIOR_COUNT = 80
 
 
-_RANKING_MODES = {"overall", "best_value", "best_reviewed", "lowest_price", "relevance"}
+RANKING_MODES = ("overall", "best_value", "best_reviewed", "lowest_price", "relevance")
+RANKING_MODE_PATTERN = "^(" + "|".join(RANKING_MODES) + ")$"
 
 
 def rank_products(products: list[dict[str, Any]], criteria: ProductCriteria) -> list[dict[str, Any]]:
@@ -316,7 +317,7 @@ def _review_confidence(review_count: Any) -> float:
 
 def normalise_ranking_mode(value: str | None) -> str:
     mode = normalise_name(value or "overall").replace(" ", "_")
-    return mode if mode in _RANKING_MODES else "overall"
+    return mode if mode in RANKING_MODES else "overall"
 
 
 def _ranking_value_weight(mode: str) -> float:

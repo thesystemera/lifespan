@@ -5,9 +5,9 @@ from sqlalchemy import select, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.health_utils import fetch_user_norms_by_series, parse_iso_date
-from services.document_ingest import create_generated_document
 from services.metric_normalizer import normalize_metrics_data
 from services.metric_lens import series_keys_for
+from services.tracked_entity import create_metric_record
 
 from .helpers import HealthMetric
 
@@ -275,51 +275,18 @@ async def _create_metric(args: dict, user_id: str, db: AsyncSession) -> dict:
             "pulse": metadata.get("pulse"),
         }
 
-    doc = await create_generated_document(db,
-        user_id=user_id,
-        document_type="manual_metric",
-        title=f"Chat Metric: {args['metric_type']}",
-        extracted_data={
-            "document_category": "manual_metric",
-            "document_date": recorded_at.strftime("%Y-%m-%d"),
-            "confidence": 1.0,
-            "raw_summary": f"Chat metric: {args['metric_type']}",
-            "extracted": {
-                "metrics": [{
-                    "name": args["metric_type"],
-                    "value": args["value"],
-                    "unit": args.get("unit"),
-                    "date": recorded_at.strftime("%Y-%m-%d"),
-                }],
-                "supplements": [],
-                "medications": [],
-                "diagnoses": [],
-                "appointments": [],
-                "recommendations": [],
-                "contacts": [],
-                "orders": [],
-            },
-            "_meta": {"source": "chat", "projection_created": True},
-        },
-        content_md=f"# Chat Metric: {args['metric_type']}\n\nValue: {args['value']} {args.get('unit') or ''}".strip(),
-        recorded_at=recorded_at,
-    )
-    await db.flush()
-    metadata["document_id"] = str(doc.id)
-
-    metric = HealthMetric(
+    metric = await create_metric_record(
+        db,
         user_id=user_id,
         metric_type=args["metric_type"],
         value=args["value"],
         unit=args.get("unit"),
-        source=args.get("source", "chat"),
-        source_document_id=doc.id,
         recorded_at=recorded_at,
-        record_metadata=metadata if metadata else None,
+        source=args.get("source", "chat"),
+        record_metadata=metadata,
+        title_prefix="Chat Metric",
+        summary_prefix="Chat metric",
     )
-    db.add(metric)
-    await db.commit()
-    await db.refresh(metric)
     return {
         "id": str(metric.id),
         "metric_type": metric.metric_type,

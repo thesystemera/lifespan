@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from collections.abc import Sequence
 from typing import Any
 
@@ -16,6 +16,7 @@ from services.metric_lens import (
     series_keys_for,
 )
 from services.metric_rows import metric_row_attr
+from services.health_utils import parse_iso_date
 
 METRIC_ROW_COLUMNS = (
     HealthMetric.id,
@@ -29,7 +30,7 @@ METRIC_ROW_COLUMNS = (
 )
 
 def _parse_date(d: str) -> datetime:
-    return datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    return parse_iso_date(d)
 
 def _date_span(start: str, end: str) -> list[str]:
     d = _parse_date(start)

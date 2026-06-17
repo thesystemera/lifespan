@@ -53,6 +53,7 @@ from services.processing_hub import (
     stage_to_human,
     stage_percent,
     emit_data_changed,
+    document_deleted_change_payload,
     make_llm_activity_callback,
     make_tool_start_callback,
 )
@@ -572,53 +573,11 @@ async def delete_document(
     await db.delete(doc)
     await db.commit()
 
-    raw_scopes = {"documents", "sources", "insights", "reports"}
-    changed_models = {
-        "HealthDocument": {
-            "label": "Document",
-            "title": "Document deleted",
-            "actions": ["removed"],
-            "scopes": ["documents", "sources", "insights", "reports"],
-        },
-    }
-    if deleted["metrics"] or deleted["metric_snapshots"]:
-        raw_scopes.update({"metrics", "scorecard", "correlation", "nuggets", "sources"})
-        changed_models["HealthMetric"] = {
-            "label": "Metric",
-            "title": "Document metrics - removed",
-            "actions": ["removed"],
-            "scopes": ["metrics"],
-        }
-    if deleted["supplements"]:
-        raw_scopes.update({"supplements", "stack", "scorecard", "sources"})
-        changed_models["SupplementStack"] = {
-            "label": "Supplement",
-            "title": "Document supplements - removed",
-            "actions": ["removed"],
-            "scopes": ["supplements"],
-        }
-    if deleted["medications"]:
-        raw_scopes.update({"medications", "stack", "scorecard", "sources"})
-        changed_models["MedicationStack"] = {
-            "label": "Medication",
-            "title": "Document medications - removed",
-            "actions": ["removed"],
-            "scopes": ["medications"],
-        }
-    if deleted["diagnoses"]:
-        raw_scopes.update({"diagnoses", "stack", "scorecard", "sources"})
-        changed_models["DiagnosisList"] = {
-            "label": "Diagnosis",
-            "title": "Document diagnoses - removed",
-            "actions": ["removed"],
-            "scopes": ["diagnoses"],
-        }
-    if doc.document_type == "analysis_insight":
-        raw_scopes.add("insights")
-        changed_models["HealthDocument"]["scopes"].append("insights")
-    if doc.document_type == "analysis_report" or deleted_report:
-        raw_scopes.add("reports")
-        changed_models["HealthDocument"]["scopes"].append("reports")
+    raw_scopes, changed_models = document_deleted_change_payload(
+        doc,
+        deleted,
+        report_deleted=deleted_report,
+    )
     await emit_data_changed(str(current_user.id), raw_scopes, models=changed_models)
 
     return {

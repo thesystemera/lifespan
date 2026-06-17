@@ -1,6 +1,6 @@
 from pathlib import Path
 from fastapi import APIRouter
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 
 router = APIRouter(prefix="/legal", tags=["legal"])
 
@@ -235,7 +235,6 @@ async def legal_doc(slug: str, raw: bool = False):
     if md is None:
         return HTMLResponse("<h1>Not Found</h1>", status_code=404)
     if raw:
-        from fastapi.responses import PlainTextResponse
         return PlainTextResponse(md, media_type="text/markdown")
     body = _markdown_to_html(md)
     html = _HTML_PAGE.format(

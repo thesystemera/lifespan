@@ -8,7 +8,7 @@ from core.config import get_settings
 from services.analysis_common import check_cooldown
 from services.llm_service import LLMTask, parse_llm_json
 from services.document_ingest import create_generated_document
-from services.health_utils import get_norm_demographics
+from services.health_utils import get_user_demographics
 from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
 from services.tool_loop import run_tool_loop
 
@@ -459,7 +459,7 @@ async def generate_insights_with_tools(
     type_config = INSIGHT_TYPES.get(insight_type, INSIGHT_TYPES["full"])
     demographic_context = ""
     if insight_type == "population_norms":
-        demographics = await get_norm_demographics(db, user_id)
+        demographics = await get_user_demographics(db, user_id)
         if demographics["missing"]:
             demographic_context = (
                 "\n\nDEMOGRAPHICS STATUS: Missing "

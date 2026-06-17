@@ -9,7 +9,7 @@ from core.config import get_settings
 from services.analysis_common import check_cooldown
 from services.llm_service import LLMTask, parse_llm_json
 from models.document import HealthDocument
-from models.health_record import SupplementStack
+from models.health_record import SupplementStack, MedicationStack, DiagnosisList
 from models.report import HealthReport
 from services.document_ingest import create_generated_document
 from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
@@ -276,8 +276,6 @@ async def _build_emergency_card(user_id: str, db: AsyncSession) -> dict[str, Any
         supp_lines.append(f"| {s.supplement_name} | {dose} | {supply} | {rating} |")
 
     supp_table = "\n".join(supp_lines) if supp_lines else "| — | — | — | — |"
-
-    from models.health_record import MedicationStack, DiagnosisList
 
     active_meds = (await db.execute(
         select(MedicationStack).where(

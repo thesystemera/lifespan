@@ -137,18 +137,6 @@ def _epoch_ms_to_iso(ms: int) -> str:
 class HealthConnectParser(BaseExportParser):
     platform = "health_connect"
 
-    def detect(self, path: str) -> bool:
-        db_path = self._find_db(path)
-        if not db_path:
-            return False
-        try:
-            conn = sqlite3.connect(db_path)
-            tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-            conn.close()
-            return "steps_record_table" in tables and "heart_rate_record_table" in tables
-        except (sqlite3.DatabaseError, OSError):
-            return False
-
     def _find_db(self, path: str) -> str | None:
         if os.path.isfile(path) and path.lower().endswith(".db"):
             return path

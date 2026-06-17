@@ -52,7 +52,6 @@ class LLMTask(str, Enum):
     VOICE_BRAIN_PRELUDE = "voice.brain.prelude"
     VOICE_BRAIN_BREATH = "voice.brain.breath"
     VOICE_BRAIN_INTERLUDE = "voice.brain.interlude"
-    VOICE_CACHE_CREATE = "voice.cache_create"
 
     DOC_EXTRACT_TEXT = "doc.extract.text"
     DOC_EXTRACT_MULTIMODAL = "doc.extract.multimodal"
@@ -425,7 +424,7 @@ async def _stream_deepseek(
     ttfb = None
     chunk_count = 0
 
-    async with httpx.AsyncClient(timeout=120) as client:
+    async with httpx.AsyncClient(timeout=settings.LLM_STREAM_HTTP_TIMEOUT) as client:
         async with client.stream(
             "POST",
             settings.DEEPSEEK_API_BASE_URL,
@@ -1059,7 +1058,7 @@ def system_cache_key(system_instruction: str, *, extra: Any = None) -> str:
 
 async def get_system_cache(
     spec: str,
-    system_instruction: str,
+    system_instruction: str | None,
     *,
     tools: list | None = None,
     extra: Any = None,
@@ -1073,7 +1072,9 @@ async def get_system_cache(
     if not settings.GEMINI_CACHE_ENABLED or not system_instruction:
         return None
     provider, model = pick_llm(spec, task)
-    if provider != "gemini" or model in settings.CHAT_CACHE_UNSUPPORTED_MODELS:
+    if provider != "gemini" or model in settings.GEMINI_CACHE_UNSUPPORTED_MODELS:
+        return None
+    if len(system_instruction) // 4 < settings.GEMINI_CACHE_MIN_TOKENS:
         return None
     key = f"{display_prefix}:{spec}:{model}:{system_cache_key(system_instruction, extra=extra)}"
     memo = _SYSTEM_CACHE_MEMO.get(key)
@@ -1097,32 +1098,6 @@ async def get_system_cache(
     if name:
         logger.llm("System cache ready key=%s name=%s", key, name)
     return name
-
-
-def gemini_create_cache_sync(model: str, config, task: str = LLMTask.UNKNOWN.value):
-    key = _circuit_key(task, model=model, provider="gemini")
-    _check_circuit(key, task)
-    t0 = time.time()
-    try:
-        logger.llm("%s cache sync start model=%s", task, model)
-        client = _get_gemini_client()
-        cache = client.caches.create(model=model, config=config)
-        dt = (time.time() - t0) * 1000
-        um = getattr(cache, "usage_metadata", None)
-        cached_tokens = int(getattr(um, "total_token_count", 0) or 0) if um else 0
-        record_usage(
-            task=task, provider="gemini", model=model,
-            prompt_tokens=cached_tokens, output_tokens=0, cached_tokens=0, ms=dt,
-        )
-        logger.llm("%s cache sync OK %.0fms model=%s name=%s cached_tokens=%d", task, dt, model, getattr(cache, "name", "?"), cached_tokens)
-        _record_success(key, task)
-        return cache
-    except (APIError, httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
-        dt = (time.time() - t0) * 1000
-        _record_failure(key, task, e)
-        _log_llm_failure(task, 1, e)
-        record_error(task, "gemini", model, dt)
-        raise
 
 
 def gemini_generate_response_sync(model: str, contents, config, task: str = LLMTask.UNKNOWN.value):

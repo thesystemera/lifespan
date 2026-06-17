@@ -3,6 +3,8 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.health_record import HealthMetric
+from services.document_ingest import create_generated_document
 from services.document_schemas import EXTRACTED_ARRAY_KEYS
 from services.health_utils import (
     build_research_preview_from_record,
@@ -74,6 +76,65 @@ async def resolve_entity_identity(
         "canonical_key": fallback_key or normalise_name(name),
         "research_preview": None,
         "identity_source": "raw_name",
+    }
+
+
+async def entity_research_cascade(
+    name: str,
+    *,
+    category: str,
+    find_fn: Callable[[AsyncSession, str], Awaitable[Any]],
+    research_fn: Callable[[str, AsyncSession, str], Awaitable[Any]],
+    record_formatter: Callable[..., dict],
+    name_key: str,
+    failed_noun: str,
+    notfound_noun: str,
+    auto_research: bool,
+    user_id: str,
+    db: AsyncSession,
+) -> dict:
+    """Shared chat-tool research lookup: DB canonical → autocomplete suggestion → on-demand research (Rule 16 order)."""
+    result = await find_fn(db, name)
+    if result:
+        return record_formatter(result, source="local_db")
+
+    ac = await initial_research_service.suggest(name, category, db, limit=1)
+    suggestions = ac.get("suggestions", [])
+    if suggestions:
+        top = suggestions[0]
+        canonical = top.get("canonical", "")
+        ac_result = await find_fn(db, canonical)
+        if ac_result:
+            return record_formatter(ac_result, source="autocomplete_cache",
+                                    matched_query=name, matched_canonical=canonical)
+        return {
+            "found": True,
+            "source": "autocomplete_cache",
+            "canonical_name": top.get("canonical"),
+            "aliases": top.get("aliases", []),
+            "scientific_rating": top.get("scientific_rating"),
+            "quick_summary": top.get("quick_summary") or top.get("description"),
+            "matched_query": name,
+            "in_research_db": top.get("in_research_db", False),
+            "note": "Quick match from initial research cache. Not yet in the full research database. Use auto_research=true to trigger a full research run.",
+        }
+
+    if auto_research:
+        researched = await research_fn(name, db, user_id)
+        if researched:
+            return record_formatter(researched, source="fresh_research")
+        return {
+            "found": False,
+            name_key: name,
+            "source": "research_failed",
+            "message": f"Research for this {failed_noun} failed or returned no results.",
+        }
+
+    return {
+        "found": False,
+        name_key: name,
+        "source": "not_found",
+        "message": f"No research found. The name may be misspelled or this {notfound_noun} hasn't been researched yet. Pass auto_research: true to trigger on-demand research.",
     }
 
 
@@ -221,3 +282,131 @@ def apply_field_updates(
         value = getattr(data, f, None)
         if value is not None:
             setattr(row, f, value if value else None)
+
+
+async def create_tracked_record(
+    db: AsyncSession,
+    *,
+    user_id,
+    name: str,
+    category: str,
+    array_key: str,
+    model_cls,
+    find_fn: Callable[[AsyncSession, str], Awaitable[Any]],
+    item: dict[str, Any],
+    field_values: dict[str, Any],
+    recorded_at: datetime,
+    title_prefix: str,
+    raw_summary: str,
+    content_md: str,
+    raw_notes: str | None = None,
+    source: str = "manual",
+    confidence: float = 1.0,
+    identity: dict[str, Any] | None = None,
+):
+    """SSOT create for supplement/medication/diagnosis records: resolve canonical identity,
+    write the backing generated document, then the tracker row. `field_values` carries the
+    domain columns (including the name attr); identity + source_document_id are filled here.
+    Pass a pre-computed `identity` to avoid resolving twice (e.g. when the caller dup-checks on it)."""
+    if identity is None:
+        identity = await resolve_entity_identity(name, category, db, find_fn)
+    doc = await create_generated_document(
+        db,
+        user_id=user_id,
+        document_type=category,
+        title=f"{title_prefix}: {name}",
+        extracted_data=build_manual_extracted_data(
+            category=category,
+            array_key=array_key,
+            item=item,
+            recorded_at=recorded_at,
+            raw_summary=raw_summary,
+            confidence=confidence,
+            source=source,
+        ),
+        content_md=content_md,
+        raw_notes=raw_notes,
+        recorded_at=recorded_at,
+    )
+    await db.flush()
+    row = model_cls(
+        user_id=user_id,
+        source_document_id=doc.id,
+        canonical_name=identity["canonical_name"],
+        canonical_key=identity["canonical_key"],
+        **field_values,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+async def set_entity_identity(
+    db: AsyncSession,
+    row,
+    *,
+    name: str,
+    name_attr: str,
+    category: str,
+    find_fn: Callable[[AsyncSession, str], Awaitable[Any]],
+) -> None:
+    """SSOT name-change for tracker rows: resolve canonical identity and apply name + canonical_*."""
+    identity = await resolve_entity_identity(name, category, db, find_fn)
+    setattr(row, name_attr, name)
+    row.canonical_name = identity["canonical_name"]
+    row.canonical_key = identity["canonical_key"]
+
+
+async def create_metric_record(
+    db: AsyncSession,
+    *,
+    user_id,
+    metric_type: str,
+    value,
+    unit,
+    recorded_at: datetime,
+    source: str,
+    record_metadata: dict[str, Any] | None = None,
+    title_prefix: str = "Manual Metric",
+    summary_prefix: str = "Manual metric",
+):
+    """SSOT create for a manual HealthMetric + its backing generated document."""
+    doc = await create_generated_document(
+        db,
+        user_id=user_id,
+        document_type="manual_metric",
+        title=f"{title_prefix}: {metric_type}",
+        extracted_data=build_manual_extracted_data(
+            category="manual_metric",
+            array_key="metrics",
+            item={
+                "name": metric_type,
+                "value": value,
+                "unit": unit,
+                "date": recorded_at.strftime("%Y-%m-%d"),
+            },
+            recorded_at=recorded_at,
+            raw_summary=f"{summary_prefix}: {metric_type}",
+            source=source,
+        ),
+        content_md=f"# {title_prefix}: {metric_type}\n\nValue: {value} {unit or ''}".strip(),
+        recorded_at=recorded_at,
+    )
+    await db.flush()
+    metadata = dict(record_metadata or {})
+    metadata["document_id"] = str(doc.id)
+    metric = HealthMetric(
+        user_id=user_id,
+        metric_type=metric_type,
+        value=value,
+        unit=unit,
+        source=source,
+        source_document_id=doc.id,
+        recorded_at=recorded_at,
+        record_metadata=metadata or None,
+    )
+    db.add(metric)
+    await db.commit()
+    await db.refresh(metric)
+    return metric

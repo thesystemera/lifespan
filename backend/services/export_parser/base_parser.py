@@ -5,10 +5,6 @@ class BaseExportParser(ABC):
     platform: str = "unknown"
 
     @abstractmethod
-    def detect(self, path: str) -> bool:
-        pass
-
-    @abstractmethod
     def parse(self, path: str, user_id: str, emit=None) -> dict[str, Any]:
         pass
 

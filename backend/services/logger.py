@@ -1,5 +1,6 @@
 import os
 import json
+import logging
 import traceback
 from typing import Any
 
@@ -158,11 +159,9 @@ anomaly = _category_logger('ANOMALY')
 service = _category_logger('SERVICES')
 
 def configure():
-    import logging
     logging.basicConfig(level=logging.WARNING)
     os.environ.setdefault("TQDM_DISABLE", "1")
 
 def silence_external(name: str, level: str = "ERROR"):
-    import logging
     resolved = getattr(logging, level.upper(), logging.ERROR)
     logging.getLogger(name).setLevel(resolved)

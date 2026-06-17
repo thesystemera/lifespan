@@ -13,6 +13,7 @@ from routers.auth import RateLimiter, get_current_user
 from services.processing_hub import ProgressTracker, emit_data_changed, make_group_key
 from services.procurement import (
     ProductCriteria,
+    RANKING_MODE_PATTERN,
     find_best_value_product,
     get_product_detail,
     get_provider,
@@ -196,7 +197,7 @@ async def get_best_value_product(
     supplement: str = Query(..., min_length=2),
     form: str | None = None,
     target_dose_mg: float | None = Query(None, ge=0),
-    ranking_mode: str = Query("overall", pattern="^(overall|best_value|best_reviewed|lowest_price|relevance)$"),
+    ranking_mode: str = Query("overall", pattern=RANKING_MODE_PATTERN),
     locale: str | None = None,
     refresh: bool = False,
     cached_only: bool = False,
@@ -239,7 +240,7 @@ async def get_next_purchase_options(
     refresh: bool = False,
     cached_only: bool = False,
     limit: int = Query(12, ge=1, le=25),
-    ranking_mode: str = Query("overall", pattern="^(overall|best_value|best_reviewed|lowest_price|relevance)$"),
+    ranking_mode: str = Query("overall", pattern=RANKING_MODE_PATTERN),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     _rate: None = Depends(RateLimiter("searches")),

@@ -505,6 +505,88 @@ _DOCUMENT_SCOPES = {
     "scratchpad": {"documents"},
 }
 
+_DOCUMENT_PROJECTION_DELETE_MODELS = {
+    "metrics": "HealthMetric",
+    "metric_snapshots": "MetricSnapshot",
+    "supplements": "SupplementStack",
+    "medications": "MedicationStack",
+    "diagnoses": "DiagnosisList",
+}
+
+
+def _model_change_payload(
+    model_name: str,
+    actions,
+    *,
+    categories=None,
+    scopes=None,
+    title: str | None = None,
+) -> dict:
+    label = _MODEL_LABELS.get(model_name, model_name)
+    action_list = sorted(set(actions))
+    category_list = sorted({cat for cat in (categories or []) if cat})
+    scope_list = sorted(set(scopes or _MODEL_SCOPES.get(model_name, set())))
+    if title is None:
+        if category_list:
+            cat_label = ", ".join(category_list).replace("_", " ").title()
+            title = f"{cat_label} - {', '.join(action_list)}"
+        else:
+            title = f"{label} - {', '.join(action_list)}"
+    return {
+        "label": label,
+        "title": title,
+        "actions": action_list,
+        "categories": category_list,
+        "scopes": scope_list,
+    }
+
+
+def document_deleted_change_payload(
+    doc: HealthDocument,
+    deleted_projections: dict[str, int] | None = None,
+    *,
+    report_deleted: bool = False,
+) -> tuple[set[str], dict]:
+    document_type = getattr(doc, "document_type", None)
+    document_scopes = set(_MODEL_SCOPES.get("HealthDocument", set()))
+    document_scopes.update(_DOCUMENT_SCOPES.get(document_type, {"documents", "sources"}))
+    if report_deleted:
+        document_scopes.update(_MODEL_SCOPES.get("HealthReport", set()))
+
+    changed_models = {
+        "HealthDocument": _model_change_payload(
+            "HealthDocument",
+            {"removed"},
+            categories={document_type} if document_type else set(),
+            scopes=document_scopes,
+        )
+    }
+    all_scopes = set(document_scopes)
+
+    for key, model_name in _DOCUMENT_PROJECTION_DELETE_MODELS.items():
+        if not (deleted_projections or {}).get(key):
+            continue
+        scopes = set(_MODEL_SCOPES.get(model_name, set()))
+        all_scopes.update(scopes)
+        changed_models[model_name] = _model_change_payload(
+            model_name,
+            {"removed"},
+            scopes=scopes,
+            title=f"Document {_MODEL_LABELS.get(model_name, model_name).lower()} - removed",
+        )
+
+    if report_deleted:
+        report_scopes = set(_MODEL_SCOPES.get("HealthReport", set()))
+        all_scopes.update(report_scopes)
+        changed_models["HealthReport"] = _model_change_payload(
+            "HealthReport",
+            {"removed"},
+            scopes=report_scopes,
+        )
+
+    return all_scopes, changed_models
+
+
 _pending_mutations: dict[str, dict[str, dict]] = {}
 
 @_event.listens_for(_Session, "after_flush")
@@ -554,25 +636,15 @@ async def _emit_nudge(user_id: str, models: dict):
     changed_models = {}
     all_scopes = set()
     for model_name, data in sorted(models.items()):
-        label = _MODEL_LABELS.get(model_name, model_name)
-        actions = sorted(data["actions"])
         categories = data.get("categories", set())
         scopes = set(data.get("scopes") or [])
         all_scopes.update(scopes)
-
-        if categories:
-            cat_label = ", ".join(sorted(categories)).replace("_", " ").title()
-            title = f"{cat_label} - {', '.join(actions)}"
-        else:
-            title = f"{label} - {', '.join(actions)}"
-
-        changed_models[model_name] = {
-            "label": label,
-            "title": title,
-            "actions": actions,
-            "categories": sorted(categories) if categories else [],
-            "scopes": sorted(scopes),
-        }
+        changed_models[model_name] = _model_change_payload(
+            model_name,
+            data["actions"],
+            categories=categories,
+            scopes=scopes,
+        )
 
     if not all_scopes:
         return

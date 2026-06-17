@@ -1,11 +1,13 @@
+import asyncio
 import io
 import json
+import math
 import time
 from typing import Any, Callable
 
 import fitz
 from google.genai import types
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from core.config import get_settings
 from services import logger
@@ -77,7 +79,24 @@ def _schema(raw: dict) -> types.Schema:
 
 
 def _tools() -> list[types.Tool]:
-    declaration = types.FunctionDeclaration(
+    overview_declaration = types.FunctionDeclaration(
+        name="page_overview",
+        description=(
+            "Render a low-resolution labelled montage of the document's visual pages in reading order. "
+            "Use this before finalising completeness to count visible line items, spot missing rows, "
+            "and decide which page or region needs higher-resolution inspection."
+        ),
+        parameters=_schema({
+            "type": "object",
+            "properties": {
+                "max_pages": {
+                    "type": "integer",
+                    "description": "Optional maximum visual pages to include; backend cap applies.",
+                },
+            },
+        }),
+    )
+    region_declaration = types.FunctionDeclaration(
         name="inspect_document_region",
         description=(
             "Render a specific document page or normalized page region at higher resolution. "
@@ -113,7 +132,7 @@ def _tools() -> list[types.Tool]:
             "required": ["page", "reason"],
         }),
     )
-    return [types.Tool(function_declarations=[declaration])]
+    return [types.Tool(function_declarations=[overview_declaration, region_declaration])]
 
 
 def _visual_page_count(pdfs: list[tuple[bytes, str]], images: list[tuple[bytes, str]]) -> int:
@@ -146,6 +165,135 @@ def _jpeg_bytes(img: Image.Image) -> bytes:
     out = io.BytesIO()
     img.save(out, format="JPEG", quality=settings.EXTRACTION_TOOL_LOOP_JPEG_QUALITY)
     return out.getvalue()
+
+
+def _overview_max_pages(args: dict[str, Any], total_pages: int) -> int:
+    configured = max(1, int(settings.EXTRACTION_TOOL_LOOP_OVERVIEW_MAX_PAGES))
+    raw = args.get("max_pages")
+    if raw is None:
+        requested = configured
+    else:
+        try:
+            requested = int(raw)
+        except (TypeError, ValueError):
+            requested = configured
+    return max(1, min(total_pages, configured, requested))
+
+
+def _overview_thumb(img: Image.Image) -> Image.Image:
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    width = max(80, int(settings.EXTRACTION_TOOL_LOOP_OVERVIEW_THUMB_WIDTH))
+    max_height = max(120, int(settings.EXTRACTION_TOOL_LOOP_OVERVIEW_THUMB_MAX_HEIGHT))
+    img.thumbnail((width, max_height), Image.Resampling.LANCZOS)
+    return img
+
+
+def _labelled_overview_thumb(img: Image.Image, page_number: int) -> Image.Image:
+    label = f"Page {page_number}"
+    font = ImageFont.load_default()
+    draw_probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    text_box = draw_probe.textbbox((0, 0), label, font=font)
+    text_width = text_box[2] - text_box[0]
+    label_height = 28
+    padding = 8
+    border = 2
+    tile_width = max(img.width, text_width + padding * 2) + border * 2
+    tile_height = img.height + label_height + border * 2
+    tile = Image.new("RGB", (tile_width, tile_height), "#ffffff")
+    draw = ImageDraw.Draw(tile)
+    draw.rectangle((0, 0, tile_width - 1, tile_height - 1), outline="#cbd5e1", width=1)
+    draw.rectangle((border, border, tile_width - border - 1, label_height + border), fill="#f1f5f9")
+    draw.text(((tile_width - text_width) // 2, border + 8), label, fill="#0f172a", font=font)
+    tile.paste(img, ((tile_width - img.width) // 2, label_height + border))
+    return tile
+
+
+def _render_pdf_page_overview_thumb(data: bytes, page_index: int, page_number: int) -> Image.Image:
+    dpi = max(12, int(settings.EXTRACTION_TOOL_LOOP_OVERVIEW_DPI))
+    doc = fitz.open(stream=data, filetype="pdf")
+    try:
+        page = doc.load_page(page_index)
+        scale = dpi / 72
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        return _labelled_overview_thumb(_overview_thumb(img), page_number)
+    finally:
+        doc.close()
+
+
+def _render_image_overview_thumb(data: bytes, page_number: int) -> Image.Image:
+    with Image.open(io.BytesIO(data)) as img:
+        return _labelled_overview_thumb(_overview_thumb(img.copy()), page_number)
+
+
+def _compose_overview(thumbs: list[Image.Image]) -> Image.Image:
+    gap = 12
+    margin = 12
+    columns = max(1, math.ceil(math.sqrt(len(thumbs))))
+    rows = math.ceil(len(thumbs) / columns)
+    col_widths = []
+    row_heights = []
+    for col in range(columns):
+        col_widths.append(max((thumb.width for index, thumb in enumerate(thumbs) if index % columns == col), default=0))
+    for row in range(rows):
+        row_heights.append(max((thumb.height for index, thumb in enumerate(thumbs) if index // columns == row), default=0))
+    width = sum(col_widths) + gap * (columns - 1) + margin * 2
+    height = sum(row_heights) + gap * (rows - 1) + margin * 2
+    overview = Image.new("RGB", (width, height), "#e2e8f0")
+    y = margin
+    for row in range(rows):
+        x = margin
+        for col in range(columns):
+            index = row * columns + col
+            if index >= len(thumbs):
+                break
+            thumb = thumbs[index]
+            overview.paste(thumb, (x + (col_widths[col] - thumb.width) // 2, y))
+            x += col_widths[col] + gap
+        y += row_heights[row] + gap
+    return overview
+
+
+def _page_overview(args: dict[str, Any], pdfs: list[tuple[bytes, str]], images: list[tuple[bytes, str]]) -> tuple[dict, bytes | None]:
+    total_pages = _visual_page_count(pdfs, images)
+    if total_pages <= 0:
+        return {"status": "error", "error": "no visual pages available"}, None
+
+    max_pages = _overview_max_pages(args, total_pages)
+    thumbs: list[Image.Image] = []
+    page_number = 1
+    for data, _mime in pdfs:
+        doc = fitz.open(stream=data, filetype="pdf")
+        try:
+            page_total = doc.page_count
+        finally:
+            doc.close()
+        for page_index in range(page_total):
+            if len(thumbs) >= max_pages:
+                break
+            thumbs.append(_render_pdf_page_overview_thumb(data, page_index, page_number))
+            page_number += 1
+        if len(thumbs) >= max_pages:
+            break
+
+    if len(thumbs) < max_pages:
+        for data, _mime in images:
+            if len(thumbs) >= max_pages:
+                break
+            thumbs.append(_render_image_overview_thumb(data, page_number))
+            page_number += 1
+
+    overview = _compose_overview(thumbs)
+    return {
+        "status": "ok",
+        "pages": total_pages,
+        "included_pages": len(thumbs),
+        "truncated": total_pages > len(thumbs),
+        "mime": "image/jpeg",
+        "width": overview.width,
+        "height": overview.height,
+    }, _jpeg_bytes(overview)
 
 
 def _render_pdf_region(data: bytes, page_index: int, bbox: tuple[float, float, float, float], scale: float) -> tuple[bytes, dict]:
@@ -395,9 +543,9 @@ def _system_prompt() -> str:
 
 You receive the original visual document plus a first-pass structured extraction. Your job is to visually audit the document, decide whether the first-pass extraction missed or misread anything, use the available tools where higher-resolution inspection is needed, then return the complete corrected extraction JSON.
 
-COMPLETENESS: this is not only about fixing fields on existing entries. If the document clearly shows a relevant item (a line item, supplement, medication, metric, diagnosis, appointment, etc.) that is ABSENT from the first-pass extraction, ADD it as a new entry. Compare the items visible in the document against the first-pass list and recover any the first pass dropped.
+COMPLETENESS: this is not only about fixing fields on existing entries. If the document clearly shows a relevant item (a line item, supplement, medication, metric, diagnosis, appointment, etc.) that is ABSENT from the first-pass extraction, ADD it as a new entry. For the completeness check, call page_overview to see all pages at once, count visible rows/items, and compare them against the first-pass list.
 
-Do not rely only on text/OCR from the first pass. Look at the document images/pages. If a label, table cell, small image, chart, handwritten region, scan, product photo, form field, or other visual area may contain important evidence but is too small or uncertain in the full-page view, call inspect_document_region. Prefer targeted regions over full pages. Use normalized bbox coordinates from 0 to 1 when useful. Do not guess from memory. If a crop remains unreadable, leave the field null.
+Do not rely only on text/OCR from the first pass. Look at the document images/pages. Use page_overview to step back and spot missing rows, then call inspect_document_region when a label, table cell, small image, chart, handwritten region, scan, product photo, form field, or other visual area may contain important evidence but is too small or uncertain in the overview/full-page view. Prefer targeted regions over full pages. Use normalized bbox coordinates from 0 to 1 when useful. Do not guess from memory. If a crop remains unreadable, leave the field null.
 
 This process must stay generic across document types: labels, tables, screenshots, scans, forms, charts, prescriptions, orders, lab results, and handwritten/printed regions may all contain critical facts.
 
@@ -422,7 +570,7 @@ def _user_prompt(first_pass: dict[str, Any], page_count: int, gap_reasons: list[
         "First-pass extraction:\n"
         f"{json.dumps(first_pass, indent=2, default=str)}\n\n"
         "Return the same schema with corrected document facts. Preserve good first-pass values. "
-        "Check completeness against the document: if a relevant item is shown but missing from the first-pass list above, add it as a new entry (the gap list only covers items already found — it will not flag a whole item that was dropped). "
+        "Check completeness against the document with page_overview: if a relevant item is shown but missing from the first-pass list above, add it as a new entry (the gap list only covers items already found — it will not flag a whole item that was dropped). "
         "Inspect the original visual pages yourself and call tools when a relevant field may be visible but unread. "
         "Keep schema keys exact; do not invent alternate keys. For any product or supply record, distinguish order-line quantity from usable supply quantity. "
         "Do not include recommendations/ads as purchased, prescribed, or user-reported items."
@@ -498,7 +646,7 @@ async def recover_tool_extraction(
     )
     logger.extract(
         "document extraction tool validation tools_available=%s max_calls=%d max_crops=%d",
-        ["inspect_document_region"],
+        ["page_overview", "inspect_document_region"],
         settings.EXTRACTION_TOOL_LOOP_MAX_CALLS,
         settings.EXTRACTION_TOOL_LOOP_MAX_CROPS,
     )
@@ -573,15 +721,22 @@ async def recover_tool_extraction(
             tool_calls_used += 1
             args = call.get("arguments") or {}
             logger.extract(
-                "document extraction tool call name=%s page=%s region=%s bbox=%s scale=%s reason=%s",
+                "document extraction tool call name=%s page=%s region=%s bbox=%s scale=%s max_pages=%s reason=%s",
                 call.get("name"),
                 args.get("page"),
                 args.get("region"),
                 args.get("bbox"),
                 args.get("scale"),
+                args.get("max_pages"),
                 args.get("reason"),
             )
-            if call["name"] != "inspect_document_region":
+            if call["name"] == "page_overview":
+                result, image = await asyncio.to_thread(_page_overview, call.get("arguments") or {}, pdfs, images)
+            elif call["name"] == "inspect_document_region":
+                result, image = await asyncio.to_thread(_inspect_region, call.get("arguments") or {}, pdfs, images, crops_used)
+                if image:
+                    crops_used += 1
+            else:
                 result = {"status": "error", "error": "unknown tool"}
                 result_parts.append(types.Part.from_function_response(
                     name=call["name"],
@@ -589,14 +744,13 @@ async def recover_tool_extraction(
                 ))
                 tool_results.append({"tool": call["name"], "status": "error", "result": result})
                 continue
-            result, image = _inspect_region(call.get("arguments") or {}, pdfs, images, crops_used)
-            if image:
-                crops_used += 1
             logger.extract(
-                "document extraction tool result name=%s status=%s page=%s bbox=%s image=%s",
+                "document extraction tool result name=%s status=%s page=%s pages=%s included_pages=%s bbox=%s image=%s",
                 call.get("name"),
                 result.get("status"),
                 result.get("page"),
+                result.get("pages"),
+                result.get("included_pages"),
                 result.get("bbox"),
                 bool(image),
             )

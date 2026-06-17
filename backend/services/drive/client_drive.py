@@ -1,10 +1,4 @@
-import asyncio
-import httpx
-from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
-
-from core.config import get_settings
-from services import logger
+from services.http_client import GoogleApiClient
 
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
 HEALTH_MIME_TYPES = {
@@ -26,68 +20,29 @@ HEALTH_KEYWORDS = [
 def _escape_q(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
-class DriveClient:
-    def __init__(self, credentials: Credentials):
-        settings = get_settings()
-        self.creds = credentials
-        self._client = httpx.AsyncClient(
-            timeout=settings.WEARABLE_HTTP_TIMEOUT,
-        )
-        self._retries = settings.WEARABLE_HTTP_RETRIES
-        self._retry_delay = settings.WEARABLE_HTTP_RETRY_DELAY
-
-    async def close(self):
-        await self._client.aclose()
-
-    def _ensure_fresh(self):
-        if self.creds.expired and self.creds.refresh_token:
-            self.creds.refresh(Request())
-
-    async def _retry(self, fn):
-        last_err = None
-        for attempt in range(self._retries + 1):
-            try:
-                return await fn()
-            except httpx.HTTPStatusError as e:
-                if e.response.status_code >= 500 and attempt < self._retries:
-                    delay = self._retry_delay * (2 ** attempt)
-                    logger.warning("Drive 5xx — retry %d/%d in %.1fs", attempt + 1, self._retries, delay)
-                    await asyncio.sleep(delay)
-                    last_err = e
-                    continue
-                raise
-            except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as e:
-                if attempt < self._retries:
-                    delay = self._retry_delay * (2 ** attempt)
-                    logger.warning("Drive %s — retry %d/%d in %.1fs", type(e).__name__, attempt + 1, self._retries, delay)
-                    await asyncio.sleep(delay)
-                    last_err = e
-                    continue
-                raise
-        raise last_err
+class DriveClient(GoogleApiClient):
+    log_label = "Drive"
 
     async def _get(self, path: str, params: dict | None = None) -> dict:
-        self._ensure_fresh()
         return await self._retry(lambda: self._do_get(path, params))
 
     async def _do_get(self, path: str, params: dict | None = None) -> dict:
         resp = await self._client.get(
             f"{DRIVE_API_BASE}{path}",
             params=params,
-            headers={"Authorization": f"Bearer {self.creds.token}"},
+            headers=self._auth_headers(),
         )
         resp.raise_for_status()
         return resp.json()
 
     async def _download(self, file_id: str) -> bytes:
-        self._ensure_fresh()
         return await self._retry(lambda: self._do_download(file_id))
 
     async def _do_download(self, file_id: str) -> bytes:
         resp = await self._client.get(
             f"{DRIVE_API_BASE}/files/{file_id}",
             params={"alt": "media"},
-            headers={"Authorization": f"Bearer {self.creds.token}"},
+            headers=self._auth_headers(),
         )
         resp.raise_for_status()
         return resp.content
@@ -163,14 +118,13 @@ class DriveClient:
         return content, file_name, mime_type
 
     async def _export(self, file_id: str, mime: str) -> bytes:
-        self._ensure_fresh()
         return await self._retry(lambda: self._do_export(file_id, mime))
 
     async def _do_export(self, file_id: str, mime: str) -> bytes:
         resp = await self._client.get(
             f"{DRIVE_API_BASE}/files/{file_id}/export",
             params={"mimeType": mime},
-            headers={"Authorization": f"Bearer {self.creds.token}"},
+            headers=self._auth_headers(),
         )
         resp.raise_for_status()
         return resp.content

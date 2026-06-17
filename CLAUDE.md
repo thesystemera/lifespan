@@ -12,7 +12,7 @@ Lifespan.live is a personal health data platform. Users upload blood results, GP
 | Backend | FastAPI + Python 3.12 + SQLAlchemy 2.0 (async) |
 | Database | PostgreSQL 16 |
 | Rate limiting | Redis 7 — quota counters via `core/rate_limit.py`, fail-open when unavailable. Data caching is PostgreSQL + in-memory, not Redis |
-| AI | Gemini (flash/pro) + DeepSeek V4 — per-task routing via `core/llm.py` |
+| AI | Gemini (flash/pro) + DeepSeek V4 — per-task routing via `core/config.py` (`LLM_PROVIDER_*`) resolved in `services/llm_service.py` |
 | Storage | Local filesystem (dev, aiofiles) / S3-compatible (prod, boto3 via asyncio.to_thread) |
 | Auth | JWT + OAuth2 (access + refresh tokens) |
 | Containerisation | Docker + Docker Compose |
@@ -106,6 +106,20 @@ Do not run:
 - equivalent compile/import/build/test checks
 
 When finishing code edits, say verification was not run because the user handles it.
+
+**Dead-code / lint audit (run only when the user explicitly asks).** `ruff` and `vulture` are installed in the backend venv. From `backend/`:
+
+```bash
+PY=.venv/Scripts/python.exe
+# unused imports / undefined names / syntax errors — near-zero false positives
+$PY -m ruff check --select F services routers core models db main.py
+$PY -m ruff check --select F401 --fix services routers core models db main.py   # auto-remove unused imports
+# dead functions/classes — scan the WHOLE tree so call sites resolve; ignore framework decorators
+$PY -m vulture services routers core models db main.py --min-confidence 60 \
+   --ignore-decorators "@router.*,@api_router.*,@app.*,@_event.*,@event.*,@field_validator,@validator,@model_validator"
+```
+
+Vulture caveats: always scan the whole tree at once (scanning `services/` alone makes everything the routers call look "dead"); it cannot see decorator / registry-dict / `getattr` registration, so **grep-confirm every survivor across the whole backend before deleting**. Known false positives: route handlers, `@_event.listens_for` ORM watchers, `@model_validator`/validators, FPDF `header`/`footer` overrides, registry-dispatched chat-tool handlers, and functions used only by `scripts/`. `ruff --select F` is the reliable signal — `F821` (undefined name) catches broken references after a refactor.
 
 ### 14. Quick Data First, Deep Research Later
 
@@ -255,6 +269,10 @@ Supplements, medications, and diagnoses share a common shape via `services/track
 **Domain-specific facts stay domain-specific:** medications may have `dosage`, `prescriber`, and `reason`; diagnoses have condition/status/severity/date rather than supply fields. Do not add research fields such as recommended dose, dosage tiers, protocol timing, interaction flags, or effectiveness ratings to the basic document extraction/tracker schema; those belong in research/insight/report layers.
 
 **Shared helpers:**
+- `create_tracked_record()` — SSOT manual create: resolve canonical identity → write backing document → construct the tracker row → commit. **Both the router and the chat tool call this** (Rule 31); never hand-roll the create flow.
+- `set_entity_identity()` — SSOT name-change on update: resolve identity and apply name + `canonical_*`.
+- `create_metric_record()` — SSOT manual `HealthMetric` + its backing generated document.
+- `entity_research_cascade()` — SSOT chat research lookup: DB canonical → autocomplete suggestion → on-demand research, in Rule 16 order (do not use `lookup_research()` for this — its research-first order serves a different caller).
 - `resolve_entity_identity()` — research → autocomplete → raw fallback
 - `lookup_research()` — returns `(kind, result)` where `kind` is `"research" | "suggestion" | None`
 - `group_and_output()` — generic group-by-canonical-key + merge + sort
@@ -291,6 +309,15 @@ Google Calendar is a first-class integration. It uses read-only Calendar OAuth p
 
 Health-looking events create generated appointment `HealthDocument` rows through `create_generated_document()`; generic events stay in the calendar archive for context. `/integrations/sync-stale` includes calendar, and `GET /analysis/sources` exposes calendar counts, health-event counts, and recent events.
 
+### 31. Chat Tools Are Thin Wrappers Over System SSOT
+
+A chat tool must call the **same service-layer function the UI/router uses** — never reimplement the operation. Most chat tools do something the user can already do in the app (create a metric, add a supplement, delete a document): they shape args in, call the shared service, shape the result out, and nothing more. When a chat tool forks its own implementation it silently drifts *less capable* than the UI (e.g. a chat-created supplement skipping canonical identity resolution, or hand-rolling `extracted_data` that drifts from `EXTRACTED_ARRAY_KEYS`). Preventing that drift is the whole point of this rule.
+
+- Shared logic lives in the **service layer** — routers cannot be imported by services or other routers, so the service function is the only place both sides can meet.
+- Manual record create/update → `create_tracked_record()` / `set_entity_identity()` / `create_metric_record()` (`services/tracked_entity.py`). Research lookup → `entity_research_cascade()`. Integration lifecycle → `services/integration_helpers.py` + `services/google_oauth.handle_callback()`.
+- Per-caller differences (duplicate-response shape, title prefix, `source` label, output dict vs Pydantic model) are **parameters**, not forks.
+- Only genuinely chat-exclusive powers keep their own logic — raw record/table edits the UI forbids (`admin_records`), document editing, AI-managed memory. If the user can do it in the app, the chat tool wraps the app's code.
+
 ## LLM Routing
 
 Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
@@ -316,8 +343,6 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `core/config.py` | All env vars via pydantic BaseSettings |
 | `core/security.py` | bcrypt, JWT create/decode, Fernet encrypt/decrypt |
-| `core/gemini.py` | `get_gemini_client()` shared factory |
-| `core/llm.py` | `parse_llm_json()`, `deepseek_tool_chat()`, `research_json()` |
 | `core/rate_limit.py` | `RateLimiter` FastAPI dependency |
 | `core/ws_tickets.py` | WebSocket ticket auth |
 | `core/document_filesystem.py` | Document spaces/directories/permissions registry and read/write filters |
@@ -344,8 +369,8 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
 | `services/document_sync.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers, projection promotion |
 | `services/document_redaction.py` | PII redaction pipeline before AI extraction |
-| `services/integration_helpers.py` | `upsert_integration()`, `disconnect_integration()` |
-| `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `refresh_credentials()` |
+| `services/integration_helpers.py` | Integration lifecycle SSOT — `upsert_integration()`, `active_integration()`/`active_integrations()`, `integration_status()`, `deactivate_provider_integrations()`, `disconnect_integration_for_user()`. Used by Google + wearable routers alike |
+| `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `handle_callback()` (the one shared gmail/drive/calendar callback flow), `refresh_integration_credentials()` (DB-persisting token refresh; clients consume fresh tokens and never self-refresh) |
 | `services/processing_hub.py` | `ProgressTracker`, `stage_to_human()`, `ConnectionManager`, `make_group_key()` |
 | `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail_from_storage()`, `generate_filetype_svg()` |
 | `services/research_supplement.py` | `get_or_research()`, `find_canonical()`, `research_supplement()` |
@@ -357,9 +382,10 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/autocomplete_service.py` | Universal autocomplete — exact hash + semantic + trigram + LLM, JSON backups |
 | `services/chat_service.py` | `send_message_stream()`, prompt assembly, system cache |
 | `services/tool_loop.py` | `run_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
-| `services/llm_service.py` | LLM provider abstraction layer |
+| `services/llm_service.py` | LLM provider abstraction layer — `parse_llm_json()`, `llm_json()`, `llm_generate()`, `get_system_cache()`, `get_gemini_client()`, retry/circuit logic |
+| `services/http_client.py` | `RetryingHttpClient` (shared httpx retry/backoff/timeout via `INTEGRATION_HTTP_*` config) + `GoogleApiClient` base. Subclassed by Drive/Calendar/wearable clients — they never re-copy retry loops |
 | `services/llm_usage.py` | Per-task LLM usage telemetry |
-| `services/tracked_entity.py` | Shared helpers for supplement/medication/diagnosis. See Rule 27. |
+| `services/tracked_entity.py` | Shared helpers + manual record CRUD SSOT for supplement/medication/diagnosis (`create_tracked_record`, `set_entity_identity`, `create_metric_record`, `entity_research_cascade`). Called by both routers and chat tools. See Rule 27 + Rule 31. |
 | `services/analysis_insights.py` | `INSIGHT_TYPES` SSOT. `generate_insights_with_tools()`, `_create_insight()` |
 | `services/analysis_reports.py` | `REPORT_TYPES` SSOT. `generate_report()` |
 | `services/analysis_common.py` | Shared analysis utilities |
@@ -374,7 +400,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/boss_conversations.py` | Boss prompt-driven setup conversations (Gmail, Drive, Population Norms) |
 | `services/system_documents.py` | Legal document seeding |
 | `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
-| `services/document_processor.py` | `process_text()`, `process_multimodal()` with other detection |
+| `services/document_processor.py` | `process_multimodal()` extraction with other detection |
 | `services/document_schemas.py` | Document type definitions, extraction helpers |
 | `services/pdf_export.py` | PDF report generation |
 | `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
