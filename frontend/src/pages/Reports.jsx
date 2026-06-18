@@ -1,7 +1,7 @@
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback } from 'react'
 import { Check } from 'lucide-react'
 import api, { extractApiError } from '../services/api'
-import { mutationKey, useDataVersion, useProcessingActions, useProcessingJobs, useProcessingMutations } from '../context/ProcessingContext'
+import { mutationKey, useProcessingActions, useProcessingJobs, useProcessingMutations } from '../context/ProcessingContext'
 import { useConfirm } from '../context/ConfirmContext'
 import DocumentViewer from '../design-language/DocumentViewer'
 import { GeneratingIndicator } from '../design-language/BaseModal'
@@ -15,6 +15,8 @@ import { logger } from '../services/logger'
 import LoadingState from '../design-language/LoadingState'
 import EmptyState from '../design-language/EmptyState'
 import ErrorState from '../design-language/ErrorState'
+import { computeUnavailable, confirmRegenerate } from '../utils/analysis'
+import { useAnalysisTypes, useAnalysisHistory } from '../hooks/useAnalysis'
 
 const SPECIALTIES = [
   'Cardiologist', 'Endocrinologist', 'Sleep Specialist', 'Neurologist',
@@ -23,73 +25,25 @@ const SPECIALTIES = [
 ]
 
 export default function Reports({ embedded, sources }) {
-  const [reports, setReports] = useState([])
+  const { types: reportTypes, currentType: reportType, setCurrentType: setReportType } = useAnalysisTypes('/reports/types', 'report_', 'doctor_visit')
+  const { items: reports, setItems: setReports, loading: historyLoading, error, setError, deleteItem: deleteReport } = useAnalysisHistory({
+    entity: 'report',
+    scope: 'reports',
+    loadPath: '/reports/?limit=30',
+    loadExtract: (res) => res.data || [],
+    deletePath: (id) => `/reports/${id}`,
+    deleteScopes: ['reports', 'documents', 'sources'],
+    deleteLabel: 'report',
+  })
   const [generating, setGenerating] = useState(false)
-  const [error, setError] = useState('')
-  const [reportType, setReportType] = useState('doctor_visit')
-  const [reportTypes, setReportTypes] = useState({})
   const [specialty, setSpecialty] = useState('')
   const [viewing, setViewing] = useState(null)
-  const [historyLoading, setHistoryLoading] = useState(true)
-  const { markDataChanged, mutateAction } = useProcessingActions()
+  const { markDataChanged } = useProcessingActions()
   const { activeJobs } = useProcessingJobs()
-  const { getMutationState, filterDeletedEntities } = useProcessingMutations()
+  const { getMutationState } = useProcessingMutations()
   const confirm = useConfirm()
-  const reportsVersion = useDataVersion('reports')
 
-  useEffect(() => {
-    api.get('/reports/types').then((res) => {
-      const types = {}
-      ;(res.data || []).forEach((t) => {
-        const reqs = (t.requires || [])
-        const reqsAny = t.requires_any
-        const allReqs = [...reqs, ...(reqsAny ? [`any: ${reqsAny.join(', ')}`] : [])]
-        const reqHint = allReqs.length > 0 ? ` Requires: ${allReqs.join(', ')}.` : ''
-        types[t.key] = {
-          icon: getCategory('report_' + t.key).icon,
-          label: t.label,
-          hint: t.hint + reqHint,
-          requires: reqs,
-          requires_any: reqsAny,
-          cooldown: {
-            blocked: !!t.blocked,
-            days_remaining: t.days_remaining || 0,
-            cooldown_days: t.cooldown_days || 0,
-            last_generated_at: t.last_generated_at || null,
-            last_generated_id: t.last_generated_id || null,
-          },
-        }
-      })
-      setReportTypes(types)
-      if (Object.keys(types).length > 0) {
-        setReportType((prev) => types[prev] ? prev : Object.keys(types)[0])
-      }
-    }).catch(() => {})
-  }, [])
-
-  useEffect(() => {
-    setHistoryLoading(true)
-    api.get('/reports/?limit=30')
-      .then((res) => setReports(filterDeletedEntities('report', res.data || [])))
-      .catch((err) => logger.error('Reports list fetch failed', err))
-      .finally(() => setHistoryLoading(false))
-  }, [reportsVersion, filterDeletedEntities])
-
-  const REPORT_TYPE_META = reportTypes
-
-  const unavailableReportTypes = useMemo(() => {
-    if (!sources) return new Set()
-    const set = new Set()
-    const has = (d) => (sources[d]?.count > 0) || (sources.documents?.by_category?.[d] > 0)
-    Object.entries(reportTypes).forEach(([key, meta]) => {
-      const reqs = meta.requires || []
-      const reqsAny = meta.requires_any
-      const allMet = reqs.length === 0 || reqs.every((d) => has(d))
-      const anyMet = !reqsAny || reqsAny.length === 0 || reqsAny.some((d) => has(d))
-      if (!allMet || !anyMet) set.add(key)
-    })
-    return set
-  }, [reportTypes, sources])
+  const unavailableReportTypes = useMemo(() => computeUnavailable(reportTypes, sources), [reportTypes, sources])
 
   const _postReport = useCallback(async (rt, force) => {
     const payload = { report_type: rt, force: !!force }
@@ -98,7 +52,7 @@ export default function Reports({ embedded, sources }) {
     setReports((prev) => [res.data, ...prev])
     markDataChanged(['reports', 'documents', 'sources'])
     return res.data
-  }, [specialty, markDataChanged])
+  }, [specialty, markDataChanged, setReports])
 
   const generate = useCallback(async (type) => {
     const rt = type || reportType
@@ -110,17 +64,7 @@ export default function Reports({ embedded, sources }) {
     } catch (err) {
       const detail = err.response?.data?.detail
       if (err.response?.status === 409 && detail?.cooldown) {
-        const cd = detail.cooldown
-        const lastDate = cd.last_generated_at
-          ? new Date(cd.last_generated_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-          : null
-        const ok = await confirm({
-          title: `Regenerate ${label}?`,
-          message: lastDate
-            ? `You generated this on ${lastDate} (${cd.days_remaining} day${cd.days_remaining === 1 ? '' : 's'} until the next auto-refresh). Regenerating costs a real LLM run. Continue?`
-            : `Cooldown is active (${cd.days_remaining} day${cd.days_remaining === 1 ? '' : 's'} remaining). Regenerating costs a real LLM run. Continue?`,
-          confirmLabel: 'Regenerate',
-        })
+        const ok = await confirmRegenerate(confirm, label, detail.cooldown)
         if (ok) {
           try {
             await _postReport(rt, true)
@@ -130,45 +74,20 @@ export default function Reports({ embedded, sources }) {
           }
         }
       } else {
-        const detailMsg = typeof detail === 'string' ? detail : (detail?.message)
         const msg = err.code === 'ECONNABORTED'
           ? 'Report generation timed out. Try again.'
-          : detailMsg || err.message || 'Failed to generate report'
+          : extractApiError(err, 'Failed to generate report')
         logger.error('Report generation failed', err)
         setError(msg)
       }
     } finally {
       setGenerating(false)
     }
-  }, [reportType, reportTypes, confirm, _postReport])
+  }, [reportType, reportTypes, confirm, setError, _postReport])
 
   const reportJob = useMemo(() => {
     return activeJobs.find((j) => j.jobType === 'report')
   }, [activeJobs])
-
-  const deleteReport = async (r) => {
-    const ok = await confirm({ message: 'Delete this report?' })
-    if (!ok) return false
-    try {
-      await mutateAction({
-        key: mutationKey('report', r.id),
-        entity: 'report',
-        id: r.id,
-        action: 'delete',
-        label: 'report',
-        scopes: ['reports', 'documents', 'sources'],
-        request: () => api.delete(`/reports/${r.id}`),
-        onSuccess: () => {
-          setReports((prev) => prev.filter((x) => x.id !== r.id))
-          if (viewing?.id === r.id) setViewing(null)
-        },
-      })
-      return true
-    } catch (err) {
-      logger.error('Report delete failed', err)
-      return false
-    }
-  }
 
   const content = (
     <>
@@ -182,7 +101,7 @@ export default function Reports({ embedded, sources }) {
       {error && <ErrorState>{error}</ErrorState>}
 
       <TypeSelector
-        types={REPORT_TYPE_META}
+        types={reportTypes}
         value={reportType}
         onSelect={(key) => { setReportType(key); if (key !== 'specialist_referral') generate(key) }}
         generating={generating}
@@ -208,8 +127,8 @@ export default function Reports({ embedded, sources }) {
 
       {generating && (
         <GeneratingIndicator
-          icon={REPORT_TYPE_META[reportType].icon}
-          label={REPORT_TYPE_META[reportType].label}
+          icon={reportTypes[reportType].icon}
+          label={reportTypes[reportType].label}
           stage={reportJob?.stage}
           tools={reportJob?.tools || []}
         />
@@ -225,7 +144,7 @@ export default function Reports({ embedded, sources }) {
               latest={r}
               label={r.title}
               onGenerate={() => generate(r.report_type || 'doctor_visit')}
-              onRemove={() => deleteReport(r)}
+              onRemove={() => deleteReport(r.id, viewing, setViewing)}
               onView={(rpt) => setViewing(rpt)}
               pendingState={getMutationState?.(mutationKey('report', r.id))?.status === 'pending' ? 'Deleting' : ''}
               pendingLabel="Deleting"
@@ -248,14 +167,14 @@ export default function Reports({ embedded, sources }) {
       <PageShell embedded={embedded} pageClass="reports">{content}</PageShell>
       {viewing && (
         <DocumentViewer
-          title={(() => { const Icon = REPORT_TYPE_META[viewing.report_type]?.icon || getCategory('documents').icon; return <><Icon size={18} /> {viewing.title}</> })()}
+          title={(() => { const Icon = reportTypes[viewing.report_type]?.icon || getCategory('documents').icon; return <><Icon size={18} /> {viewing.title}</> })()}
           content={viewing.content_md}
           extractions={{ report_type: viewing.report_type, title: viewing.title, metadata: viewing.metadata, created_at: viewing.created_at }}
           onClose={() => setViewing(null)}
           pendingState={getMutationState?.(mutationKey('report', viewing.id))?.status === 'pending' ? 'Deleting' : ''}
           pendingLabel="Deleting"
           onDelete={async () => {
-            const deleted = await deleteReport(viewing)
+            const deleted = await deleteReport(viewing.id, viewing, setViewing)
             if (deleted) setViewing(null)
           }}
         />

@@ -1,6 +1,6 @@
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback } from 'react'
 import api, { extractApiError } from '../services/api'
-import { mutationKey, useDataVersion, useProcessingActions, useProcessingJobs, useProcessingMutations } from '../context/ProcessingContext'
+import { mutationKey, useProcessingActions, useProcessingJobs, useProcessingMutations } from '../context/ProcessingContext'
 import { useConfirm } from '../context/ConfirmContext'
 import { TileGrid } from '../design-language/Tile'
 import { GeneratingIndicator } from '../design-language/BaseModal'
@@ -13,34 +13,26 @@ import { logger } from '../services/logger'
 import LoadingState from '../design-language/LoadingState'
 import EmptyState from '../design-language/EmptyState'
 import ErrorState from '../design-language/ErrorState'
+import { computeUnavailable, confirmRegenerate } from '../utils/analysis'
+import { useAnalysisTypes, useAnalysisHistory } from '../hooks/useAnalysis'
 
 export default function Insights({ embedded, sources }) {
-  const [runs, setRuns] = useState([])
+  const { types: insightTypes, currentType: insightType, setCurrentType: setInsightType } = useAnalysisTypes('/analysis/insight-types', 'insight_', 'full')
+  const { items: runs, setItems: setRuns, loading: historyLoading, error, setError, deleteItem: deleteRun } = useAnalysisHistory({
+    entity: 'insight',
+    scope: 'insights',
+    loadPath: '/analysis/insights',
+    loadExtract: (res) => res.data.runs || [],
+    deletePath: (id) => `/documents/${id}`,
+    deleteScopes: ['insights', 'documents', 'sources'],
+    deleteLabel: 'insight',
+  })
   const [generating, setGenerating] = useState(false)
-  const [error, setError] = useState('')
-  const [insightType, setInsightType] = useState('full')
-  const [insightTypes, setInsightTypes] = useState({})
   const [viewing, setViewing] = useState(null)
-  const [historyLoading, setHistoryLoading] = useState(true)
-  const { addToast, markDataChanged, mutateAction } = useProcessingActions()
+  const { addToast, markDataChanged } = useProcessingActions()
   const { activeJobs } = useProcessingJobs()
-  const { getMutationState, filterDeletedEntities } = useProcessingMutations()
+  const { getMutationState } = useProcessingMutations()
   const confirm = useConfirm()
-  const insightsVersion = useDataVersion('insights')
-
-  const loadHistory = useCallback(async () => {
-    try {
-      setHistoryLoading(true)
-      const res = await api.get('/analysis/insights')
-      setRuns(filterDeletedEntities('insight', res.data.runs || []))
-      setError('')
-    } catch (err) {
-      logger.error('Failed to load insight history', err)
-      setError('Failed to load insight history.')
-    } finally {
-      setHistoryLoading(false)
-    }
-  }, [filterDeletedEntities])
 
   const _postInsight = useCallback(async (itype, force) => {
     const res = await api.post('/analysis/insights', { insight_type: itype, force: !!force }, { timeout: 120000 })
@@ -53,22 +45,12 @@ export default function Insights({ embedded, sources }) {
     setRuns((prev) => [newRun, ...prev])
     markDataChanged(['insights', 'documents', 'sources'])
     return res.data
-  }, [markDataChanged])
+  }, [markDataChanged, setRuns])
 
   const _maybeRetryAfterCooldown = useCallback(async (err, itype, label) => {
     const detail = err.response?.data?.detail
     if (err.response?.status !== 409 || !detail?.cooldown) return null
-    const cd = detail.cooldown
-    const lastDate = cd.last_generated_at
-      ? new Date(cd.last_generated_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-      : null
-    const ok = await confirm({
-      title: `Regenerate ${label}?`,
-      message: lastDate
-        ? `You generated this on ${lastDate} (${cd.days_remaining} day${cd.days_remaining === 1 ? '' : 's'} until the next auto-refresh). Regenerating costs a real LLM run. Continue?`
-        : `Cooldown is active (${cd.days_remaining} day${cd.days_remaining === 1 ? '' : 's'} remaining). Regenerating costs a real LLM run. Continue?`,
-      confirmLabel: 'Regenerate',
-    })
+    const ok = await confirmRegenerate(confirm, label, detail.cooldown)
     if (!ok) return 'cancelled'
     return _postInsight(itype, true)
   }, [confirm, _postInsight])
@@ -128,83 +110,13 @@ export default function Insights({ embedded, sources }) {
     } finally {
       setGenerating(false)
     }
-  }, [insightType, insightTypes, addToast, _postInsight, _maybeRetryAfterCooldown])
-
-  useEffect(() => {
-    api.get('/analysis/insight-types').then((res) => {
-      const types = {}
-      ;(res.data || []).forEach((t) => {
-        const reqs = (t.requires || [])
-        const reqsAny = t.requires_any
-        const allReqs = [...reqs, ...(reqsAny ? [`any: ${reqsAny.join(', ')}`] : [])]
-        const reqHint = allReqs.length > 0 ? ` Requires: ${allReqs.join(', ')}.` : ''
-        types[t.key] = {
-          icon: getCategory('insight_' + t.key).icon,
-          label: t.label,
-          hint: t.hint + reqHint,
-          requires: reqs,
-          requires_any: reqsAny,
-          cooldown: {
-            blocked: !!t.blocked,
-            days_remaining: t.days_remaining || 0,
-            cooldown_days: t.cooldown_days || 0,
-            last_generated_at: t.last_generated_at || null,
-            last_generated_id: t.last_generated_id || null,
-          },
-        }
-      })
-      setInsightTypes(types)
-      if (Object.keys(types).length > 0) {
-        setInsightType((prev) => types[prev] ? prev : Object.keys(types)[0])
-      }
-    }).catch(() => {})
-  }, [])
+  }, [insightType, insightTypes, addToast, setError, _postInsight, _maybeRetryAfterCooldown])
 
   const insightJob = useMemo(() => {
     return activeJobs.find((j) => j.jobType === 'insights')
   }, [activeJobs])
 
-  useEffect(() => { loadHistory() }, [insightsVersion, loadHistory])
-
-  const deleteRun = async (runId) => {
-    const ok = await confirm({ message: 'Delete this insight?' })
-    if (!ok) return false
-    try {
-      await mutateAction({
-        key: mutationKey('insight', runId),
-        entity: 'insight',
-        id: runId,
-        action: 'delete',
-        label: 'insight',
-        scopes: ['insights', 'documents', 'sources'],
-        request: () => api.delete(`/documents/${runId}`),
-        onSuccess: () => {
-          setRuns((prev) => prev.filter((r) => r.id !== runId))
-          if (viewing?.id === runId) setViewing(null)
-        },
-      })
-      return true
-    } catch (err) {
-      logger.error('Insight delete failed', err)
-      return false
-    }
-  }
-
-  const INSIGHT_TYPE_META = insightTypes
-
-  const unavailableInsightTypes = useMemo(() => {
-    if (!sources) return new Set()
-    const set = new Set()
-    const has = (d) => (sources[d]?.count > 0) || (sources.documents?.by_category?.[d] > 0)
-    Object.entries(insightTypes).forEach(([key, meta]) => {
-      const reqs = meta.requires || []
-      const reqsAny = meta.requires_any
-      const allMet = reqs.length === 0 || reqs.every((d) => has(d))
-      const anyMet = !reqsAny || reqsAny.length === 0 || reqsAny.some((d) => has(d))
-      if (!allMet || !anyMet) set.add(key)
-    })
-    return set
-  }, [insightTypes, sources])
+  const unavailableInsightTypes = useMemo(() => computeUnavailable(insightTypes, sources), [insightTypes, sources])
 
   const content = (
     <>
@@ -212,7 +124,7 @@ export default function Insights({ embedded, sources }) {
         <header className="page-header">
           <h2>Insights</h2>
           <TypeSelector
-            types={INSIGHT_TYPE_META}
+            types={insightTypes}
             value={insightType}
             onSelect={(key) => { setInsightType(key); generateNew(key) }}
             generating={generating}
@@ -222,7 +134,7 @@ export default function Insights({ embedded, sources }) {
       )}
       {embedded && (
         <TypeSelector
-          types={INSIGHT_TYPE_META}
+          types={insightTypes}
           value={insightType}
           onSelect={(key) => { setInsightType(key); generateNew(key) }}
           generating={generating}
@@ -247,7 +159,7 @@ export default function Insights({ embedded, sources }) {
               category={'insight_' + (run.insight_type || 'full')}
               latest={run}
               onGenerate={() => generateNew(run.insight_type || 'full')}
-              onRemove={() => deleteRun(run.id)}
+              onRemove={() => deleteRun(run.id, viewing, setViewing)}
               onView={(r) => setViewing(r)}
               pendingState={getMutationState?.(mutationKey('insight', run.id))?.status === 'pending' ? 'Deleting' : ''}
               pendingLabel="Deleting"
@@ -288,7 +200,7 @@ export default function Insights({ embedded, sources }) {
           pendingState={getMutationState?.(mutationKey('insight', viewing.id))?.status === 'pending' ? 'Deleting' : ''}
           pendingLabel="Deleting"
           onDelete={async () => {
-            const deleted = await deleteRun(viewing.id)
+            const deleted = await deleteRun(viewing.id, viewing, setViewing)
             if (deleted) setViewing(null)
           }}
         />
