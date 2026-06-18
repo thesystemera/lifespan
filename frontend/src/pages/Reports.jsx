@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useCallback } from 'react'
 import { Check } from 'lucide-react'
-import api from '../services/api'
+import api, { extractApiError } from '../services/api'
 import { mutationKey, useDataVersion, useProcessingActions, useProcessingJobs, useProcessingMutations } from '../context/ProcessingContext'
 import { useConfirm } from '../context/ConfirmContext'
 import DocumentViewer from '../design-language/DocumentViewer'
@@ -125,11 +125,8 @@ export default function Reports({ embedded, sources }) {
           try {
             await _postReport(rt, true)
           } catch (retryErr) {
-            const detailMsg = typeof retryErr.response?.data?.detail === 'string'
-              ? retryErr.response.data.detail
-              : (retryErr.response?.data?.detail?.message || retryErr.message)
             logger.error('Report regenerate failed', retryErr)
-            setError(detailMsg || 'Failed to regenerate report')
+            setError(extractApiError(retryErr, 'Failed to regenerate report'))
           }
         }
       } else {

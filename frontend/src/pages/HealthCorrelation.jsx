@@ -5,12 +5,11 @@ import {
 } from 'recharts'
 import { Gauge, Zap } from 'lucide-react'
 import { logger } from '../services/logger'
-import api from '../services/api'
+import api, { extractApiError } from '../services/api'
 import { useDataVersion } from '../context/ProcessingContext'
 import { getCategoryIcon, getCategoryColor, getCategory, CHART, CHART_MARGIN, CHART_TICK, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS, CORRELATION_SERIES_COLORS, VALENCE_COLORS } from '../design-language/theme'
 import ChipSelector from '../design-language/ChipSelector'
-import ChartSection from '../design-language/ChartSection'
-import { chartTooltipProps, ChartViewport } from '../design-language/ChartShell'
+import ChartSection, { chartTooltipProps, ChartViewport } from '../design-language/ChartShell'
 import ToggleLegend from '../design-language/ToggleLegend'
 import PageShell from '../components/PageShell'
 import LoadingState from '../design-language/LoadingState'
@@ -77,9 +76,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
       logger.error('Failed to load correlation data', err)
       setData(null)
       setTimeline(null)
-      const detail = err.response?.data?.detail
-      const msg = typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map((d) => d.msg).join(', ') : 'Failed to load correlation data.'
-      setError(msg)
+      setError(extractApiError(err, 'Failed to load correlation data.'))
     } finally {
       setLoading(false)
     }

@@ -15,6 +15,17 @@ const BASE_FIELDS = {
 
 export const PRODUCT_FIELD_KEYS = ['brand', 'form', 'dose_mg', 'frequency', 'quantity', 'purchase_date', 'started_at']
 
+export function normaliseKey(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim()
+}
+
+export function makeTrackedKey(nameField) {
+  return (item) => {
+    if (typeof item === 'string') return normaliseKey(item)
+    return item?.canonical_key || normaliseKey(item?.canonical_name || item?.[nameField])
+  }
+}
+
 export function buildTrackedFormDefaults(nameField, fieldKeys, overrides = {}) {
   return {
     [nameField]: '',

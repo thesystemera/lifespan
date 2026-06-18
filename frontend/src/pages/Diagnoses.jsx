@@ -3,20 +3,7 @@ import SignalBadge from '../design-language/SignalBadge'
 import MetaStrip from '../design-language/MetaStrip'
 import { getCategory } from '../design-language/theme'
 import TrackedItemPage from '../design-language/TrackedItemPage'
-
-function normaliseKey(value) {
-  return String(value || '').toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim()
-}
-
-function diagnosisKey(d) {
-  if (typeof d === 'string') return normaliseKey(d)
-  return d?.canonical_key || normaliseKey(d?.canonical_name || d?.diagnosis_name)
-}
-
-function ratingCategory(rating) {
-  if (!rating) return 'rating_diag_unresearched'
-  return 'rating_diag_' + rating.toLowerCase()
-}
+import { makeTrackedKey } from '../design-language/TrackedFields'
 
 function statusCategory(status) {
   switch (status) {
@@ -47,9 +34,8 @@ const domain = {
   pageSubtitle: 'Track your conditions and understand the clinical picture.',
   pageClass: 'stack',
   nameField: 'diagnosis_name',
-  keyFn: diagnosisKey,
+  keyFn: makeTrackedKey('diagnosis_name'),
   ratingPrefix: 'rating_diag_',
-  ratingCategory,
   autocompleteCategory: 'diagnoses',
   autocompletePlaceholder: 'Name (e.g. Type 2 Diabetes)',
   scorecardKey: 'diagnoses',

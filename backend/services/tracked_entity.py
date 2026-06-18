@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.health_record import HealthMetric
 from services.document_ingest import create_generated_document
-from services.document_schemas import EXTRACTED_ARRAY_KEYS
+from services.document_schemas import EXTRACTED_ARRAY_KEYS, PROVENANCE_USER, stamp_provenance
 from services.health_utils import (
     build_research_preview_from_record,
     build_research_preview_from_suggestion,
@@ -278,20 +278,37 @@ def build_manual_extracted_data(
         "_meta": meta,
     }
 
+def mark_user(row, *fields: str) -> None:
+    """Stamp the given fields as user-sourced (highest trust) so research/re-uploads won't overwrite them."""
+    if not hasattr(row, "field_provenance"):
+        return
+    prov = dict(row.field_provenance or {})
+    for field in fields:
+        prov[field] = PROVENANCE_USER
+    row.field_provenance = prov
+
 def apply_field_updates(
     row,
     data,
     direct_fields: tuple[str, ...] = (),
     blankable_fields: tuple[str, ...] = (),
 ) -> None:
+    prov = dict(getattr(row, "field_provenance", None) or {})
+    touched = False
     for f in direct_fields:
         value = getattr(data, f, None)
         if value is not None:
             setattr(row, f, value)
+            prov[f] = PROVENANCE_USER
+            touched = True
     for f in blankable_fields:
         value = getattr(data, f, None)
         if value is not None:
             setattr(row, f, value if value else None)
+            prov[f] = PROVENANCE_USER
+            touched = True
+    if touched and hasattr(row, "field_provenance"):
+        row.field_provenance = prov
 
 async def create_tracked_record(
     db: AsyncSession,
@@ -339,6 +356,7 @@ async def create_tracked_record(
         source_document_id=doc.id,
         canonical_name=identity["canonical_name"],
         canonical_key=identity["canonical_key"],
+        field_provenance=stamp_provenance(field_values, PROVENANCE_USER),
         **field_values,
     )
     db.add(row)

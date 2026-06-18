@@ -7,24 +7,11 @@ import TrackedItemPage from '../design-language/TrackedItemPage'
 import {
   PRODUCT_FIELD_KEYS,
   buildTrackedFormDefaults,
+  makeTrackedKey,
   renderTrackedFields,
   trackedFormToPayload,
   trackedItemToForm,
 } from '../design-language/TrackedFields'
-
-function normaliseKey(value) {
-  return String(value || '').toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim()
-}
-
-function supplementKey(s) {
-  if (typeof s === 'string') return normaliseKey(s)
-  return s?.canonical_key || normaliseKey(s?.canonical_name || s?.supplement_name)
-}
-
-function ratingCategory(rating) {
-  if (!rating) return 'rating_unresearched'
-  return 'rating_' + rating.toLowerCase()
-}
 
 function supplyLabel(supply, quantity) {
   if (supply?.status === 'out') return 'Ran out'
@@ -49,9 +36,8 @@ const domain = {
   pageSubtitle: 'Track what you take and see the scientific evidence.',
   pageClass: 'stack',
   nameField: 'supplement_name',
-  keyFn: supplementKey,
+  keyFn: makeTrackedKey('supplement_name'),
   ratingPrefix: 'rating_',
-  ratingCategory,
   autocompleteCategory: 'supplements',
   autocompletePlaceholder: 'Name (e.g. Vitamin D3)',
   scorecardKey: 'stack',

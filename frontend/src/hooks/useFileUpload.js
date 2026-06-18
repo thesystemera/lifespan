@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react'
-import api from '../services/api'
+import api, { extractApiError } from '../services/api'
 import { logger } from '../services/logger'
 
 const UPLOAD_CHANGE_SCOPES = ['documents', 'metrics', 'supplements', 'medications', 'diagnoses', 'stack', 'reports', 'insights', 'sources', 'scorecard', 'correlation', 'nuggets']
@@ -78,7 +78,6 @@ export default function useFileUpload({ addToast, onFileComplete, onAllComplete 
       return { ok: true, data: res.data, isWearable, file }
     } catch (err) {
       const status = err.response?.status
-      const safeMsg = (raw) => (typeof raw === 'object' ? (raw.message || raw.detail || JSON.stringify(raw)) : raw)
       let msg, variant = 'error'
 
       if (status === 409) {
@@ -87,11 +86,11 @@ export default function useFileUpload({ addToast, onFileComplete, onAllComplete 
       } else if (err.code === 'ECONNABORTED') {
         msg = `Upload timed out for ${file.name}`
       } else if (status === 413) {
-        msg = safeMsg(err.response?.data?.detail) || `${file.name} is too large`
+        msg = extractApiError(err, `${file.name} is too large`)
       } else if (status === 429) {
-        msg = err.friendlyMessage || safeMsg(err.response?.data?.detail) || 'Rate limit reached. Try again later.'
+        msg = err.friendlyMessage || extractApiError(err, 'Rate limit reached. Try again later.')
       } else {
-        msg = safeMsg(err.response?.data?.detail) || `Upload failed for ${file.name}`
+        msg = extractApiError(err, `Upload failed for ${file.name}`)
       }
 
       if (status !== 409) logger.error('Upload failed', file.name, err)

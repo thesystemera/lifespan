@@ -24,7 +24,16 @@ from core.document_filesystem import (
 from db.database import async_session_maker
 from models.health_record import HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList
 from models.document import HealthDocument
-from services.document_schemas import tracker_field_plan
+from services.document_schemas import (
+    PROVENANCE_DEFAULT,
+    PROVENANCE_ESTIMATED,
+    PROVENANCE_EXTRACTED,
+    PROVENANCE_RESEARCHED,
+    PROVENANCE_USER,
+    provenance_rank,
+    stamp_provenance,
+    tracker_field_plan,
+)
 from services.health_utils import (
     merge_note_strings,
     normalise_name,
@@ -176,11 +185,13 @@ async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
         return item
     if item.get("form") and item.get("dose_mg") and item.get("frequency"):
         return item
+    prov = dict(item.get("_field_provenance") or {})
     result = await initial_research_service.suggest(name, "supplements", db, limit=1)
     suggestions = result.get("suggestions") or []
     if not suggestions:
         if not item.get("frequency"):
-            return {**item, "frequency": "daily"}
+            prov["frequency"] = PROVENANCE_DEFAULT
+            return {**item, "frequency": "daily", "_field_provenance": prov}
         return item
     suggestion = suggestions[0]
     enriched = {**item}
@@ -188,10 +199,15 @@ async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
         enriched["canonical_name"] = suggestion.get("canonical")
     if not enriched.get("form") and suggestion.get("suggested_form"):
         enriched["form"] = suggestion.get("suggested_form")
+        prov["form"] = PROVENANCE_RESEARCHED
     if enriched.get("dose_mg") in (None, "") and suggestion.get("suggested_dose_mg") is not None:
         enriched["dose_mg"] = suggestion.get("suggested_dose_mg")
+        prov["dose_mg"] = PROVENANCE_RESEARCHED
     if not enriched.get("frequency"):
-        enriched["frequency"] = suggestion.get("suggested_frequency") or "daily"
+        suggested_freq = suggestion.get("suggested_frequency")
+        enriched["frequency"] = suggested_freq or "daily"
+        prov["frequency"] = PROVENANCE_RESEARCHED if suggested_freq else PROVENANCE_DEFAULT
+    enriched["_field_provenance"] = prov
     return enriched
 
 async def _existing_lab_context(user_id: str, db: AsyncSession) -> dict[str, Any]:
@@ -409,23 +425,46 @@ def _first_str(item: dict, keys: tuple[str, ...]) -> str:
             return value.strip()
     return ""
 
-def _fill_missing_attr(row, attr: str, value) -> bool:
-    if value not in (None, "") and getattr(row, attr) in (None, ""):
-        setattr(row, attr, value)
-        return True
-    return False
+def _owns_field(row, attr: str) -> bool:
+    return (row.field_provenance or {}).get(attr) == PROVENANCE_USER
 
-def _merge_supply(row, item: dict, effective_date: datetime) -> bool:
-    """Newer-supply-wins merge of purchase_date/started_at/quantity. Shared by supplements + medications."""
+def _set_attr(row, attr: str, value, source: str) -> bool:
+    """Provenance-aware write: fill if empty, else overwrite only with a strictly higher-trust source.
+    A user/extracted value therefore survives a re-upload's guesses; research improves only weaker values."""
+    if value in (None, ""):
+        return False
+    prov = dict(row.field_provenance or {})
+    existing = getattr(row, attr)
+    if existing not in (None, "") and provenance_rank(source) <= provenance_rank(prov.get(attr)):
+        return False
+    if existing == value and prov.get(attr) == source:
+        return False
+    setattr(row, attr, value)
+    prov[attr] = source
+    row.field_provenance = prov
+    return True
+
+def _stamp(row, attr: str, source: str) -> None:
+    prov = dict(row.field_provenance or {})
+    prov[attr] = source
+    row.field_provenance = prov
+
+def _merge_supply(row, item: dict, effective_date: datetime, source: str) -> bool:
+    """Newer-supply-wins merge of purchase_date/started_at/quantity, unless the user owns the timeline."""
+    if _owns_field(row, "started_at"):
+        return False
     purchase_date = _date_or_none(item.get("purchase_date")) or effective_date
     started_at = _date_or_none(item.get("started_at")) or purchase_date
     if row.started_at and started_at < row.started_at:
         return False
     row.purchase_date = purchase_date
     row.started_at = started_at
+    _stamp(row, "purchase_date", source if _date_or_none(item.get("purchase_date")) else PROVENANCE_ESTIMATED)
+    _stamp(row, "started_at", source if _date_or_none(item.get("started_at")) else PROVENANCE_ESTIMATED)
     quantity = parse_optional_int(item.get("quantity"))
-    if quantity is not None:
+    if quantity is not None and not _owns_field(row, "quantity"):
         row.quantity = quantity
+        _stamp(row, "quantity", source)
     return True
 
 def _supplement_notes(item: dict) -> str | None:
@@ -442,9 +481,12 @@ def _merge_canonical(row, item: dict, name_attr: str) -> bool:
     return False
 
 def _merge_stopped(row, item: dict) -> bool:
+    if _owns_field(row, "stopped_at"):
+        return False
     stopped_at = _date_or_none(item.get("stopped_at"))
     if stopped_at and row.stopped_at != stopped_at:
         row.stopped_at = stopped_at
+        _stamp(row, "stopped_at", PROVENANCE_EXTRACTED)
         return True
     return False
 
@@ -455,19 +497,16 @@ def _merge_notes_into(row, incoming: str | None) -> bool:
         return True
     return False
 
-def _merge_dose_mg(row, item: dict) -> bool:
-    dose = parse_optional_float(item.get("dose_mg"))
-    if row.dose_mg is None and dose is not None:
-        row.dose_mg = dose
-        return True
-    return False
+def _incoming_sources(item: dict) -> dict:
+    return item.get("_field_provenance") or {}
 
 def _merge_supplement_row(supp: SupplementStack, item: dict, effective_date: datetime) -> bool:
+    prov_in = _incoming_sources(item)
     changed = _merge_canonical(supp, item, "supplement_name")
     for attr, key in (("form", "form"), ("delivery_format", "delivery_format"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients")):
-        changed |= _fill_missing_attr(supp, attr, item.get(key))
-    changed |= _merge_dose_mg(supp, item)
-    changed |= _merge_supply(supp, item, effective_date)
+        changed |= _set_attr(supp, attr, item.get(key), prov_in.get(key) or PROVENANCE_EXTRACTED)
+    changed |= _set_attr(supp, "dose_mg", parse_optional_float(item.get("dose_mg")), prov_in.get("dose_mg") or PROVENANCE_EXTRACTED)
+    changed |= _merge_supply(supp, item, effective_date, PROVENANCE_EXTRACTED)
     changed |= _merge_stopped(supp, item)
     changed |= _merge_notes_into(supp, _supplement_notes(item))
     return changed
@@ -476,9 +515,9 @@ def _merge_medication_row(med: MedicationStack, item: dict, effective_date: date
     changed = _merge_canonical(med, item, "medication_name")
     for attr, key in (("form", "form"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients"),
                       ("prescriber", "prescriber"), ("prescribed_dose", "dosage"), ("reason", "reason")):
-        changed |= _fill_missing_attr(med, attr, item.get(key))
-    changed |= _merge_dose_mg(med, item)
-    changed |= _merge_supply(med, item, effective_date)
+        changed |= _set_attr(med, attr, item.get(key), PROVENANCE_EXTRACTED)
+    changed |= _set_attr(med, "dose_mg", parse_optional_float(item.get("dose_mg")), PROVENANCE_EXTRACTED)
+    changed |= _merge_supply(med, item, effective_date, PROVENANCE_EXTRACTED)
     changed |= _merge_stopped(med, item)
     changed |= _merge_notes_into(med, item.get("notes"))
     return changed
@@ -486,15 +525,19 @@ def _merge_medication_row(med: MedicationStack, item: dict, effective_date: date
 def _merge_diagnosis_row(diag: DiagnosisList, item: dict, _effective_date: datetime) -> bool:
     changed = _merge_canonical(diag, item, "diagnosis_name")
     for attr, key in (("status", "status"), ("severity", "severity")):
-        changed |= _fill_missing_attr(diag, attr, item.get(key))
-    diagnosed_at = _date_or_none(item.get("date"))
-    if diagnosed_at and (not diag.diagnosed_at or diagnosed_at < diag.diagnosed_at):
-        diag.diagnosed_at = diagnosed_at
-        changed = True
-    resolved_at = _date_or_none(item.get("resolved_at"))
-    if resolved_at and diag.resolved_at != resolved_at:
-        diag.resolved_at = resolved_at
-        changed = True
+        changed |= _set_attr(diag, attr, item.get(key), PROVENANCE_EXTRACTED)
+    if not _owns_field(diag, "diagnosed_at"):
+        diagnosed_at = _date_or_none(item.get("date"))
+        if diagnosed_at and (not diag.diagnosed_at or diagnosed_at < diag.diagnosed_at):
+            diag.diagnosed_at = diagnosed_at
+            _stamp(diag, "diagnosed_at", PROVENANCE_EXTRACTED)
+            changed = True
+    if not _owns_field(diag, "resolved_at"):
+        resolved_at = _date_or_none(item.get("resolved_at"))
+        if resolved_at and diag.resolved_at != resolved_at:
+            diag.resolved_at = resolved_at
+            _stamp(diag, "resolved_at", PROVENANCE_EXTRACTED)
+            changed = True
     changed |= _merge_notes_into(diag, item.get("notes"))
     return changed
 
@@ -616,33 +659,55 @@ async def _promote_tracked(
 
 def _build_supplement_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> SupplementStack:
     cols = _registry_row_values("supplements", item)
+    prov = stamp_provenance(cols, PROVENANCE_EXTRACTED)
+    prov.update({k: v for k, v in _incoming_sources(item).items() if k in cols})
     cols["supplement_name"] = name
-    purchase_date = cols.get("purchase_date") or effective_date
-    cols["purchase_date"] = purchase_date
-    cols["started_at"] = cols.get("started_at") or purchase_date
+    prov["supplement_name"] = PROVENANCE_EXTRACTED
+    if cols.get("purchase_date") is None:
+        cols["purchase_date"] = effective_date
+        prov["purchase_date"] = PROVENANCE_ESTIMATED
+    if cols.get("started_at") is None:
+        cols["started_at"] = cols["purchase_date"]
+        prov["started_at"] = PROVENANCE_ESTIMATED
     cols["notes"] = _supplement_notes(item)
     return SupplementStack(user_id=user_id, source_document_id=doc.id,
-                           canonical_name=name, canonical_key=normalise_name(name), **cols)
+                           canonical_name=name, canonical_key=normalise_name(name),
+                           field_provenance=prov, **cols)
 
 def _build_medication_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> MedicationStack:
     cols = _registry_row_values("medications", item)
+    prov = stamp_provenance(cols, PROVENANCE_EXTRACTED)
     cols["medication_name"] = name
-    purchase_date = cols.get("purchase_date") or effective_date
-    cols["purchase_date"] = purchase_date
-    cols["started_at"] = cols.get("started_at") or purchase_date
-    cols["frequency"] = cols.get("frequency") or "daily"
+    prov["medication_name"] = PROVENANCE_EXTRACTED
+    if cols.get("purchase_date") is None:
+        cols["purchase_date"] = effective_date
+        prov["purchase_date"] = PROVENANCE_ESTIMATED
+    if cols.get("started_at") is None:
+        cols["started_at"] = cols["purchase_date"]
+        prov["started_at"] = PROVENANCE_ESTIMATED
+    if cols.get("frequency") is None:
+        cols["frequency"] = "daily"
+        prov["frequency"] = PROVENANCE_DEFAULT
     cols["notes"] = item.get("notes")
     return MedicationStack(user_id=user_id, source_document_id=doc.id,
-                           canonical_name=name, canonical_key=normalise_name(name), **cols)
+                           canonical_name=name, canonical_key=normalise_name(name),
+                           field_provenance=prov, **cols)
 
 def _build_diagnosis_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> DiagnosisList:
     cols = _registry_row_values("diagnoses", item)
+    prov = stamp_provenance(cols, PROVENANCE_EXTRACTED)
     cols["diagnosis_name"] = name
-    cols["diagnosed_at"] = cols.get("diagnosed_at") or effective_date
-    cols["status"] = cols.get("status") or "active"
+    prov["diagnosis_name"] = PROVENANCE_EXTRACTED
+    if cols.get("diagnosed_at") is None:
+        cols["diagnosed_at"] = effective_date
+        prov["diagnosed_at"] = PROVENANCE_ESTIMATED
+    if cols.get("status") is None:
+        cols["status"] = "active"
+        prov["status"] = PROVENANCE_DEFAULT
     cols["notes"] = item.get("notes")
     return DiagnosisList(user_id=user_id, source_document_id=doc.id,
-                         canonical_name=name, canonical_key=normalise_name(name), **cols)
+                         canonical_name=name, canonical_key=normalise_name(name),
+                         field_provenance=prov, **cols)
 
 async def _promote_supplements(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[SupplementStack]:
     return await _promote_tracked(

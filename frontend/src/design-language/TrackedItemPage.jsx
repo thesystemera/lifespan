@@ -30,6 +30,10 @@ const CSS = `
 `
 const injectSupp = createCSSInjector(CSS)
 
+function trackedRatingCategory(prefix, rating) {
+  return prefix + (rating ? rating.toLowerCase() : 'unresearched')
+}
+
 function sourceDocumentIds(item) {
   const ids = Array.isArray(item?.source_document_ids) ? [...item.source_document_ids] : []
   if (item?.source_document_id && !ids.some((id) => String(id) === String(item.source_document_id))) {
@@ -414,7 +418,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
               <Tile
                 key={item.id}
                 width="quarter"
-                category={domain.ratingCategory(rating)}
+                category={trackedRatingCategory(domain.ratingPrefix, rating)}
                 className={`supp-card${item.stopped_at ? ' stopped' : ''}`}
                 pendingState={itemMutation?.status === 'pending' ? itemPendingLabel : ''}
                 pendingLabel={itemPendingLabel}

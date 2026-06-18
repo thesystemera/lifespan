@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, useCallback, useRef, us
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from './AuthContext'
 import { logger } from '../services/logger'
-import api from '../services/api'
+import api, { extractApiError } from '../services/api'
 import { tokenExpired, fetchWsTicket, performLogout } from '../services/authBus'
 
 const CLOSE_AUTH_FAILED = 4001
@@ -69,10 +69,7 @@ function mutationCopy(action) {
 }
 
 function mutationErrorMessage(err, fallback) {
-  const detail = err?.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (detail?.message) return detail.message
-  return err?.message || fallback
+  return extractApiError(err, fallback)
 }
 
 function isDeleteAction(action) {

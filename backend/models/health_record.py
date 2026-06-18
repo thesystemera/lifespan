@@ -45,6 +45,7 @@ class SupplementStack(Base):
     started_at = Column(DateTime(timezone=True), nullable=True)
     stopped_at = Column(DateTime(timezone=True), nullable=True)
     notes = Column(Text, nullable=True)
+    field_provenance = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
@@ -158,6 +159,7 @@ class MedicationStack(Base):
     started_at = Column(DateTime(timezone=True), nullable=True)
     stopped_at = Column(DateTime(timezone=True), nullable=True)
     notes = Column(Text, nullable=True)
+    field_provenance = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
@@ -179,6 +181,7 @@ class DiagnosisList(Base):
     status = Column(Text, nullable=True)
     severity = Column(Text, nullable=True)
     notes = Column(Text, nullable=True)
+    field_provenance = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (

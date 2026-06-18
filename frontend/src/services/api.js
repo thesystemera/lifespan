@@ -49,6 +49,14 @@ api.interceptors.response.use(
   }
 )
 
+export function extractApiError(err, fallback = 'Something went wrong') {
+  const detail = err?.response?.data?.detail
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) return detail.map((d) => d?.msg).filter(Boolean).join(', ') || fallback
+  if (detail && typeof detail === 'object') return detail.message || detail.detail || err?.message || fallback
+  return err?.message || fallback
+}
+
 export async function getStripeKey() {
   const res = await api.get('/stripe/key')
   return res.data.publishableKey

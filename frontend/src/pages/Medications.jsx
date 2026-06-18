@@ -6,24 +6,11 @@ import TrackedItemPage from '../design-language/TrackedItemPage'
 import {
   PRODUCT_FIELD_KEYS,
   buildTrackedFormDefaults,
+  makeTrackedKey,
   renderTrackedFields,
   trackedFormToPayload,
   trackedItemToForm,
 } from '../design-language/TrackedFields'
-
-function normaliseKey(value) {
-  return String(value || '').toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim()
-}
-
-function medicationKey(m) {
-  if (typeof m === 'string') return normaliseKey(m)
-  return m?.canonical_key || normaliseKey(m?.canonical_name || m?.medication_name)
-}
-
-function ratingCategory(rating) {
-  if (!rating) return 'rating_med_unresearched'
-  return 'rating_med_' + rating.toLowerCase()
-}
 
 const medicationFields = [...PRODUCT_FIELD_KEYS, 'prescriber', 'prescribed_dose', 'reason', 'notes']
 const medicationFieldOverrides = {
@@ -49,9 +36,8 @@ const domain = {
   pageSubtitle: 'Track your prescriptions and see the clinical evidence.',
   pageClass: 'stack',
   nameField: 'medication_name',
-  keyFn: medicationKey,
+  keyFn: makeTrackedKey('medication_name'),
   ratingPrefix: 'rating_med_',
-  ratingCategory,
   autocompleteCategory: 'medications',
   autocompletePlaceholder: 'Name (e.g. Metformin)',
   scorecardKey: 'medications',

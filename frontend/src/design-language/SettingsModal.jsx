@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext'
 import { useConfirm } from '../context/ConfirmContext'
 import { useDeviceSelector } from '../hooks/useDeviceSelector'
 import DeviceTester from '../components/DeviceTester'
-import api, { getStripeKey, createStripeCheckout, createStripePortal } from '../services/api'
+import api, { getStripeKey, createStripeCheckout, createStripePortal, extractApiError } from '../services/api'
 import { logger } from '../services/logger'
 import { compactProfilePayload, getDetectedUserEnvironment } from '../utils/userEnvironment'
 import { BaseModal } from './BaseModal'
@@ -239,7 +239,7 @@ export default function SettingsModal({ onClose }) {
       updateUser?.(res.data)
       setDone('Profile updated')
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to update')
+      setError(extractApiError(err, 'Failed to update'))
     } finally {
       setSaving(false)
     }
@@ -259,7 +259,7 @@ export default function SettingsModal({ onClose }) {
       updateUser?.(res.data)
       setDone('Picture updated')
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to upload picture')
+      setError(extractApiError(err, 'Failed to upload picture'))
     } finally {
       setSaving(false)
     }
@@ -277,7 +277,7 @@ export default function SettingsModal({ onClose }) {
       logout()
     } catch (err) {
       logger.error('Account deletion failed', err)
-      setError(err.response?.data?.detail || 'Failed to delete account')
+      setError(extractApiError(err, 'Failed to delete account'))
     }
   }
 

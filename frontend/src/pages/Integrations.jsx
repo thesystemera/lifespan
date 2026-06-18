@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import api from '../services/api'
+import api, { extractApiError } from '../services/api'
 import { mutationKey, useDataVersion, useProcessingActions, useProcessingMutations } from '../context/ProcessingContext'
 import { useConfirm } from '../context/ConfirmContext'
 import { Archive, CalendarDays, SearchCheck } from 'lucide-react'
@@ -120,7 +120,7 @@ export default function Integrations({ embedded }) {
       fetchShopping()
     } catch (err) {
       logger.error('Provider toggle failed', provider, err)
-      setError(err.response?.data?.detail || 'Failed to update provider')
+      setError(extractApiError(err, 'Failed to update provider'))
       fetchShopping()
     }
   }
@@ -240,7 +240,7 @@ export default function Integrations({ embedded }) {
       }
     } catch (err) {
       logger.error('OAuth connect failed', provider, err)
-      setError(err.response?.data?.detail || 'Failed to start OAuth')
+      setError(extractApiError(err, 'Failed to start OAuth'))
     } finally { setLoading(false) }
   }
 
@@ -265,7 +265,7 @@ export default function Integrations({ embedded }) {
       })
     } catch (err) {
       logger.error('Disconnect failed', provider, err)
-      setError(err.response?.data?.detail || 'Failed to disconnect')
+      setError(extractApiError(err, 'Failed to disconnect'))
     } finally { setLoading(false) }
   }
 
@@ -290,7 +290,7 @@ export default function Integrations({ embedded }) {
       }
     } catch (err) {
       logger.error('Sync failed', provider, err)
-      setError(err.response?.data?.detail || `${provider} sync failed`)
+      setError(extractApiError(err, `${provider} sync failed`))
     } finally { setSyncing((s) => ({ ...s, [provider]: false })) }
   }
 
@@ -330,7 +330,7 @@ export default function Integrations({ embedded }) {
       })
     } catch (err) {
       logger.error('Disconnect failed', provider, err)
-      setError(err.response?.data?.detail || 'Failed to disconnect')
+      setError(extractApiError(err, 'Failed to disconnect'))
     } finally { setLoading(false) }
   }
 
@@ -382,7 +382,7 @@ export default function Integrations({ embedded }) {
           setError('Gmail needs search queries, but setup chat failed to open')
         }
       } else {
-        setError(detail || `${provider} sync failed`)
+        setError(extractApiError(err, `${provider} sync failed`))
       }
     } finally { setSyncing((s) => ({ ...s, [key]: false })) }
   }
@@ -393,7 +393,7 @@ export default function Integrations({ embedded }) {
     try {
       await startSetupChat(provider)
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to start refine chat')
+      setError(extractApiError(err, 'Failed to start refine chat'))
     } finally { setLoading(false) }
   }
 
@@ -427,7 +427,7 @@ export default function Integrations({ embedded }) {
         },
       })
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to add')
+      setError(extractApiError(err, 'Failed to add'))
     } finally { setLoading(false) }
   }
 
@@ -447,7 +447,7 @@ export default function Integrations({ embedded }) {
         onSuccess: () => setProfiles((prev) => prev.filter((profile) => profile.id !== id)),
       })
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to delete')
+      setError(extractApiError(err, 'Failed to delete'))
     } finally { setLoading(false) }
   }
 
@@ -476,7 +476,7 @@ export default function Integrations({ embedded }) {
         },
       })
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to add')
+      setError(extractApiError(err, 'Failed to add'))
     } finally { setLoading(false) }
   }
 
@@ -496,7 +496,7 @@ export default function Integrations({ embedded }) {
         onSuccess: () => setDriveProfiles((prev) => prev.filter((profile) => profile.id !== id)),
       })
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to delete')
+      setError(extractApiError(err, 'Failed to delete'))
     } finally { setLoading(false) }
   }
 
@@ -514,7 +514,7 @@ export default function Integrations({ embedded }) {
       })
     } catch (err) {
       logger.error('Email process failed', err)
-      setError(err.response?.data?.detail || 'Failed to process email')
+      setError(extractApiError(err, 'Failed to process email'))
     }
   }
 

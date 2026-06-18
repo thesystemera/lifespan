@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useCallback } from 'react'
-import api from '../services/api'
+import api, { extractApiError } from '../services/api'
 import { mutationKey, useDataVersion, useProcessingActions, useProcessingJobs, useProcessingMutations } from '../context/ProcessingContext'
 import { useConfirm } from '../context/ConfirmContext'
 import { TileGrid } from '../design-language/Tile'
@@ -101,8 +101,7 @@ export default function Insights({ embedded, sources }) {
         if (setup.data) return setup.data
         throw new Error('Missing demographic setup response')
       } catch (err) {
-        const detail = err.response?.data?.detail
-        setError(typeof detail === 'string' ? detail : (detail?.message || 'Failed to start norms setup'))
+        setError(extractApiError(err, 'Failed to start norms setup'))
       } finally {
         setGenerating(false)
       }
@@ -120,11 +119,9 @@ export default function Insights({ embedded, sources }) {
         return
       }
       if (!retry) {
-        const detail = err.response?.data?.detail
-        const detailMsg = typeof detail === 'string' ? detail : (detail?.message)
         const msg = err.code === 'ECONNABORTED'
           ? 'Analysis timed out. Try again or choose a more focused insight type.'
-          : detailMsg || err.message || 'Failed to generate insights'
+          : extractApiError(err, 'Failed to generate insights')
         logger.error('Insight generation failed', err)
         setError(msg)
       }

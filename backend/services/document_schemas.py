@@ -733,3 +733,40 @@ def document_type_schema(category: str) -> dict[str, Any]:
 
 def empty_extracted() -> dict[str, Any]:
     return {key: [] for key in EXTRACTED_ARRAY_KEYS}
+
+
+# --- Field provenance -------------------------------------------------------
+# Every stored field value carries a source describing how it was determined,
+# ordered low -> high trust. The precedence IS the merge rule: a value may only
+# be overwritten by a source at least as trusted as the one already stored, so
+# research can improve a guess but never clobber a user edit or a printed fact.
+PROVENANCE_DEFAULT = "default"        # blunt fallback (e.g. frequency = "daily")
+PROVENANCE_ESTIMATED = "estimated"    # system inference (e.g. started_at = order + delivery)
+PROVENANCE_RESEARCHED = "researched"  # autocomplete / research filled it
+PROVENANCE_EXTRACTED = "extracted"    # read off the document (a real fact)
+PROVENANCE_USER = "user"              # the human confirmed / edited it
+
+PROVENANCE_ORDER: tuple[str, ...] = (
+    PROVENANCE_DEFAULT, PROVENANCE_ESTIMATED, PROVENANCE_RESEARCHED, PROVENANCE_EXTRACTED, PROVENANCE_USER,
+)
+_PROVENANCE_RANK = {name: index for index, name in enumerate(PROVENANCE_ORDER)}
+
+
+def provenance_rank(source: str | None) -> int:
+    return _PROVENANCE_RANK.get(source or PROVENANCE_DEFAULT, 0)
+
+
+def provenance_outranks(incoming: str | None, existing: str | None) -> bool:
+    """True if `incoming` is at least as trusted as `existing` (so it may overwrite)."""
+    return provenance_rank(incoming) >= provenance_rank(existing)
+
+
+def stamp_provenance(values: dict[str, Any], source: str, *, only_set: bool = True) -> dict[str, str]:
+    """Provenance map for a dict of column values, all attributed to one source.
+    With only_set, skip None/empty values (we don't claim a source for blanks)."""
+    out: dict[str, str] = {}
+    for key, value in values.items():
+        if only_set and value in (None, ""):
+            continue
+        out[key] = source
+    return out

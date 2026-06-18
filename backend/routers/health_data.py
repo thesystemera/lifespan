@@ -50,6 +50,7 @@ from services.tracked_entity import (
     fill_missing,
     group_and_output,
     lookup_research,
+    mark_user,
     merge_entity_meta,
     merge_notes,
     merge_research_preview,
@@ -392,6 +393,7 @@ class SupplementOut(BaseModel):
     supplement_name: str
     canonical_name: Optional[str] = None
     canonical_key: Optional[str] = None
+    field_provenance: Optional[dict] = None
     source_document_id: Optional[UUID] = None
     source_document_ids: list[UUID] = Field(default_factory=list)
     brand: Optional[str] = None
@@ -427,6 +429,7 @@ def _supplement_row_dict(row: SupplementStack, preview: dict[str, Any] | None) -
         "supplement_name": row.supplement_name,
         "canonical_name": row.canonical_name or row.supplement_name,
         "canonical_key": _supplement_pkey(row),
+        "field_provenance": row.field_provenance or {},
         "source_document_id": row.source_document_id,
         "source_document_ids": row_source_document_ids(row),
         "brand": row.brand,
@@ -549,8 +552,10 @@ async def update_supplement(
 
     if data.restart:
         supp.stopped_at = None
+        mark_user(supp, "stopped_at")
     elif data.stopped_at is not None:
         supp.stopped_at = data.stopped_at
+        mark_user(supp, "stopped_at")
     if data.supplement_name is not None:
         await set_entity_identity(db, supp, name=data.supplement_name, name_attr="supplement_name", category="supplements", find_fn=find_canonical)
     apply_field_updates(
@@ -639,6 +644,7 @@ class MedicationOut(BaseModel):
     medication_name: str
     canonical_name: Optional[str] = None
     canonical_key: Optional[str] = None
+    field_provenance: Optional[dict] = None
     source_document_id: Optional[UUID] = None
     source_document_ids: list[UUID] = Field(default_factory=list)
     brand: Optional[str] = None
@@ -693,6 +699,7 @@ def _medication_row_dict(row: MedicationStack, preview: dict[str, Any] | None) -
         "medication_name": row.medication_name,
         "canonical_name": row.canonical_name or row.medication_name,
         "canonical_key": _medication_pkey(row),
+        "field_provenance": row.field_provenance or {},
         "source_document_id": row.source_document_id,
         "source_document_ids": row_source_document_ids(row),
         "brand": row.brand,
@@ -865,6 +872,7 @@ class DiagnosisOut(BaseModel):
     diagnosis_name: str
     canonical_name: Optional[str] = None
     canonical_key: Optional[str] = None
+    field_provenance: Optional[dict] = None
     source_document_id: Optional[UUID] = None
     source_document_ids: list[UUID] = Field(default_factory=list)
     diagnosed_at: Optional[datetime] = None
@@ -894,6 +902,7 @@ def _diagnosis_row_dict(row: DiagnosisList, preview: dict[str, Any] | None) -> d
         "diagnosis_name": row.diagnosis_name,
         "canonical_name": row.canonical_name or row.diagnosis_name,
         "canonical_key": _diagnosis_pkey(row),
+        "field_provenance": row.field_provenance or {},
         "source_document_id": row.source_document_id,
         "source_document_ids": row_source_document_ids(row),
         "diagnosed_at": row.diagnosed_at,

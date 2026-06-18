@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import { extractApiError } from '../services/api'
 
 export default function Login() {
   const [isRegister, setIsRegister] = useState(false)
@@ -76,14 +77,7 @@ export default function Login() {
       }
       navigate('/')
     } catch (err) {
-      const msg = err.response?.data?.detail
-      if (typeof msg === 'string') {
-        setServerError(msg)
-      } else if (Array.isArray(msg)) {
-        setServerError(msg.map((m) => m.msg || m).join(', '))
-      } else {
-        setServerError(err.message || 'Something went wrong')
-      }
+      setServerError(extractApiError(err, 'Something went wrong'))
     } finally {
       setLoading(false)
     }

@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useCallback, lazy, Suspense, useRef } from 'react'
 import { useDropzone } from 'react-dropzone'
-import api from '../services/api'
+import api, { extractApiError } from '../services/api'
 import {
   mutationKey,
   useDataVersion,
@@ -32,8 +32,8 @@ import useTileHoverExpansion from '../hooks/useTileHoverExpansion'
 import { getCategory, getFileIcon, DROPZONE_ACCEPT } from '../design-language/theme'
 import {
   getComparableNorm, getDisplayValue, getDisplayName, getMetricCategory,
-  smoothSMA,
 } from '../utils/metrics'
+import { smoothSMA } from '../utils/chartMath'
 import { makeClientId } from '../utils/clientIds'
 import { spectrumPosition } from '../design-language/NormsIndicator'
 import LoadingState from '../design-language/LoadingState'
@@ -469,7 +469,7 @@ export default function Dashboard() {
     if (results.every((r) => r.status === 'rejected')) {
       const err = results.find((r) => r.status === 'rejected')?.reason
       logger.error('Dashboard loadData failed', err)
-      setError(err?.response?.data?.detail || 'Failed to load health data. Check your connection and try again.')
+      setError(extractApiError(err, 'Failed to load health data. Check your connection and try again.'))
     }
     initialLoadDone.current = true
     setLoading(false)

@@ -13,6 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from services.llm_service import llm_json
 from db.database import async_session_maker
 from models.document import HealthDocument
+from services.document_schemas import PROVENANCE_RESEARCHED
 from services.health_utils import normalise_name
 from services.processing_hub import ProgressTracker, make_group_key, emit_data_changed, make_thinking_callback
 from services.research_seed import initial_research_service, _parse_dosage_hints
@@ -124,11 +125,18 @@ async def _enrich_document_identity(db, doc_id, array_key, keys, scientific_name
     for item in items:
         if not isinstance(item, dict) or normalise_name(item.get("name", "")) not in keys:
             continue
+        prov = dict(item.get("field_provenance") or {})
+        item_changed = False
         if item.get("scientific_name") != scientific_name:
             item["scientific_name"] = scientific_name
-            changed = True
+            prov["scientific_name"] = PROVENANCE_RESEARCHED
+            item_changed = True
         if item.get("aliases") != aliases:
             item["aliases"] = aliases
+            prov["aliases"] = PROVENANCE_RESEARCHED
+            item_changed = True
+        if item_changed:
+            item["field_provenance"] = prov
             changed = True
     if changed:
         flag_modified(doc, "extracted_data")

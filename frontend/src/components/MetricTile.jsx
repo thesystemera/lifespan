@@ -15,9 +15,9 @@ import HealthGauge from '../design-language/HealthGauge'
 import NightDetailModal from '../design-language/NightDetailModal'
 import { NormLegend, expandDomainForNorm, expandDomainForSeriesNorms, renderNormBands, renderNormLines, renderSeriesNormLines } from '../design-language/NormChartOverlay'
 import {
-  getDisplayValue, getDisplayName, computeTrend, getDomain, formatDetailValue,
-  MULTI_LINE_CONFIG, fmtAxisNumber, fmtChartDate, niceXTicks, niceDomain, niceTicks,
+  getDisplayValue, getDisplayName, computeTrend, formatDetailValue, MULTI_LINE_CONFIG,
 } from '../utils/metrics'
+import { getDomain, fmtAxisNumber, fmtChartDate, niceXTicks, niceDomain, niceTicks } from '../utils/chartMath'
 
 const SECTION_ICONS = {
   sleep_daily: Moon,

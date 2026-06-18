@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.document_ingest import create_generated_document
 from services.document_schemas import (
+    PROVENANCE_USER,
     chat_tool_properties,
     collect_values,
     manual_create_item,
@@ -124,6 +125,7 @@ def _tracked_output(row, domain: dict) -> dict:
         "id": str(row.id),
         "name": getattr(row, domain["name_field"]),
         "canonical_name": row.canonical_name,
+        "field_provenance": row.field_provenance or {},
     }
     for col in domain["output_fields"]:
         out[col] = _serialize(getattr(row, col))
@@ -249,6 +251,7 @@ async def _update_tracked(args: dict, user_id: str, db: AsyncSession, kind: str,
         }
     row = matches[0]
     changes: dict = {}
+    prov = dict(row.field_provenance or {})
     for field, column, fkind in update_field_plan(kind):
         if field == name_field or field not in args:
             continue
@@ -264,10 +267,12 @@ async def _update_tracked(args: dict, user_id: str, db: AsyncSession, kind: str,
             value = value or None
         changes[field] = {"from": _serialize(getattr(row, column)), "to": _serialize(value)}
         setattr(row, column, value)
+        prov[column] = PROVENANCE_USER
         if field == "stopped_at" and value and domain["stop_creates_doc"]:
             await _stop_document(db, user_id, domain, kind, row, value)
     if not changes:
         return {"id": str(row.id), "name": getattr(row, name_field), "message": "No changes provided."}
+    row.field_provenance = prov
     await db.commit()
     await db.refresh(row)
     out = _tracked_output(row, domain)
