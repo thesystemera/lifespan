@@ -23,15 +23,12 @@ except ImportError:
     class PlaywrightError(Exception):
         pass
 
-
 BLOCKED_STATUS_CODES = {401, 403, 407, 408, 409, 425, 429, 451, 503}
-
 
 @dataclass(frozen=True)
 class ScraperProfile:
     name: str
     headers: dict[str, str]
-
 
 @dataclass(frozen=True)
 class ScraperResponse:
@@ -44,7 +41,6 @@ class ScraperResponse:
     elapsed_ms: int
     mode: str
 
-
 class ScraperBlockedError(RuntimeError):
     def __init__(self, message: str, *, url: str, status_code: int | None = None, profile: str | None = None):
         super().__init__(message)
@@ -52,10 +48,8 @@ class ScraperBlockedError(RuntimeError):
         self.status_code = status_code
         self.profile = profile
 
-
 class RenderedScraperUnavailableError(RuntimeError):
     pass
-
 
 class _RenderedLoopThread:
     def __init__(self):
@@ -115,7 +109,6 @@ class _RenderedLoopThread:
                 loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             loop.run_until_complete(loop.shutdown_asyncgens())
             loop.close()
-
 
 class ScraperTransport:
     _host_cooldowns: dict[str, datetime] = {}
@@ -505,19 +498,15 @@ class ScraperTransport:
             if cls._inflight.get(key) is task:
                 cls._inflight.pop(key, None)
 
-
 _rendered_worker = _RenderedLoopThread()
-
 
 def _host(url: str) -> str:
     parsed = urlparse(url)
     return parsed.netloc.lower()
 
-
 def _scraper_mode(mode: str | None) -> str:
     clean = (mode or "http").strip().lower()
     return clean if clean in {"http", "rendered", "auto"} else "http"
-
 
 def _request_key(
     mode: str,
@@ -534,11 +523,9 @@ def _request_key(
         tuple(sorted(marker.lower() for marker in blocked_markers)),
     )
 
-
 def _contains_marker(text: str, markers: tuple[str, ...]) -> bool:
     clean = text.lower()
     return any(marker.lower() in clean for marker in markers)
-
 
 def _rendered_launch_options(settings: Any) -> dict[str, Any]:
     launch_options = {
@@ -550,7 +537,6 @@ def _rendered_launch_options(settings: Any) -> dict[str, Any]:
         launch_options["executable_path"] = executable_path
     return launch_options
 
-
 def _rendered_browser_key(launch_options: dict[str, Any]) -> tuple[Any, ...]:
     return (
         launch_options.get("headless"),
@@ -558,11 +544,9 @@ def _rendered_browser_key(launch_options: dict[str, Any]) -> tuple[Any, ...]:
         tuple(launch_options.get("args") or []),
     )
 
-
 def _rendered_blocked_resource_types(settings: Any) -> set[str]:
     raw = getattr(settings, "SCRAPER_RENDERED_BLOCK_RESOURCE_TYPES", "") or ""
     return {part.strip().lower() for part in raw.split(",") if part.strip()}
-
 
 def _browser_executable_path(configured: str | None) -> str | None:
     candidates = [
@@ -579,7 +563,6 @@ def _browser_executable_path(configured: str | None) -> str | None:
         if candidate and Path(candidate).exists():
             return candidate
     return None
-
 
 DEFAULT_SCRAPER_PROFILES = (
     ScraperProfile(

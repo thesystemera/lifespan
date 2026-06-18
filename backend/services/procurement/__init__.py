@@ -1,4 +1,13 @@
-from services.procurement.iherb import IHERB_PROVIDER, IHerbProvider
+from services.procurement.providers import (
+    CHEMIST_WAREHOUSE_PROVIDER,
+    ChemistWarehouseProvider,
+    IHERB_PROVIDER,
+    IHerbProvider,
+    MYPROTEIN_PROVIDER,
+    MyproteinProvider,
+    VITACOST_PROVIDER,
+    VitacostProvider,
+)
 from services.procurement.ranking import ProductCriteria, RANKING_MODES, RANKING_MODE_PATTERN
 from services.procurement.registry import get_provider, known_providers
 from services.procurement.service import (
@@ -16,8 +25,14 @@ from services.procurement.service import (
 )
 
 __all__ = [
+    "CHEMIST_WAREHOUSE_PROVIDER",
+    "ChemistWarehouseProvider",
     "IHERB_PROVIDER",
     "IHerbProvider",
+    "MYPROTEIN_PROVIDER",
+    "MyproteinProvider",
+    "VITACOST_PROVIDER",
+    "VitacostProvider",
     "ProductCriteria",
     "RANKING_MODES",
     "RANKING_MODE_PATTERN",

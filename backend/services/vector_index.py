@@ -8,7 +8,6 @@ from services import logger
 
 _settings = get_settings()
 
-
 class AnnoyVectorIndex:
     def __init__(
         self,

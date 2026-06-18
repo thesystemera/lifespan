@@ -4,7 +4,6 @@ from typing import Any
 
 _tasks: set[asyncio.Task] = set()
 
-
 def spawn(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task:
     task = asyncio.create_task(coro, name=name)
     _tasks.add(task)

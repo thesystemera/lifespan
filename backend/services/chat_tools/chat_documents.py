@@ -21,6 +21,7 @@ from services.document_schemas import (
     EXTRACTED_ARRAY_KEYS,
     build_create_document_description,
     build_create_document_type_help,
+    document_type_schema,
     empty_extracted,
     normalise_categories,
 )
@@ -83,6 +84,22 @@ DOCUMENTS_SCHEMAS = [
         }
     },
     {
+        "name": "query_document_schema",
+        "cost": "low",
+        "description": "Get the exact extracted_data schema for ONE document type before calling create_document. Returns only the arrays and fields valid for that type (plus its guidance), so you fill the right fields and nothing spills into a document that shouldn't hold them. Call this first whenever you create a document — same pattern as query_metric_types before query_metrics.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "document_type": {
+                    "type": "string",
+                    "enum": list(ALL_CATEGORIES),
+                    "description": "The document category you intend to create."
+                }
+            },
+            "required": ["document_type"]
+        }
+    },
+    {
         "name": "create_document",
         "cost": "low",
         "description": build_create_document_description(),
@@ -101,7 +118,7 @@ DOCUMENTS_SCHEMAS = [
                 },
                 "extracted_data": {
                     "type": "object",
-                    "description": "Full structured extraction following the document processor schema. Include document_category, document_categories (list of every category this doc touches), document_subcategory, document_date, provider, confidence, raw_summary, extracted (with the relevant arrays filled), follow_up_required, follow_up_details. Only populate the extracted arrays that are relevant.\n\nFor document_type='integrations', ALSO include a top-level 'gmail_queries' array with Gmail search strings for each approved sender, e.g. ['from:iherb.com', 'from:donotage.org']. Include 'gmail_lookback_days' (integer) - how far back to search (default 1825 = 5 years, set to 365 for 1 year based on what the user chooses). The existing Gmail integration process will automatically create search profiles and start background email sync from this document."
+                    "description": "Structured document body matching the schema query_document_schema(document_type) returned for this type. Include the top-level keys (document_category, document_categories, document_subcategory, document_date, provider, confidence, raw_summary, follow_up_required, follow_up_details), fill `extracted` with ONLY the arrays that schema listed, and include any `top_level_fields` it listed (e.g. gmail_queries/gmail_lookback_days for integrations, title/body/severity/context for bug_report). Don't invent arrays or fields the schema didn't list."
                 },
                 "notes": {
                     "type": "string",
@@ -176,6 +193,15 @@ async def _query_documents(args: dict, user_id: str, db: AsyncSession) -> list[d
         }
         for r in rows
     ]
+
+async def _query_document_schema(args: dict, _user_id: str, _db: AsyncSession) -> dict:
+    document_type = args.get("document_type")
+    if document_type not in _VALID_DOC_TYPES:
+        return {
+            "error": f"Unknown document_type '{document_type}'.",
+            "valid_types": sorted(_VALID_DOC_TYPES),
+        }
+    return document_type_schema(document_type)
 
 async def _create_document(args: dict, user_id: str, db: AsyncSession) -> dict:
     doc_type = args["document_type"].strip().lower()
@@ -325,6 +351,7 @@ async def _refresh_document(args: dict, user_id: str, db: AsyncSession) -> dict:
 
 DOCUMENTS_HANDLERS = {
     "query_documents": _query_documents,
+    "query_document_schema": _query_document_schema,
     "create_document": _create_document,
     "refresh_document": _refresh_document,
 }

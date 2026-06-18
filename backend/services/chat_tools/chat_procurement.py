@@ -22,7 +22,6 @@ from services.procurement import (
 from services.research_supplement import find_canonical
 from services.tracked_entity import resolve_entity_identity
 
-
 PROCUREMENT_SCHEMAS = [
     {
         "name": "query_procurement",
@@ -131,7 +130,6 @@ PROCUREMENT_SCHEMAS = [
     },
 ]
 
-
 async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict:
     action = args["action"]
     user = await _get_user(user_id, db)
@@ -209,7 +207,6 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
         return result
     raise ValueError("Unknown procurement query action")
 
-
 async def _manage_procurement(args: dict, user_id: str, db: AsyncSession) -> dict:
     action = args["action"]
     user = await _get_user(user_id, db)
@@ -225,14 +222,12 @@ async def _manage_procurement(args: dict, user_id: str, db: AsyncSession) -> dic
         return result
     raise ValueError("action must be save or remove")
 
-
 async def _get_user(user_id: str, db: AsyncSession) -> User:
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
     if not user:
         raise ValueError("User not found")
     return user
-
 
 async def _find_stack_item(args: dict, user_id: str, db: AsyncSession) -> SupplementStack:
     stack_item_id = args.get("stack_item_id")
@@ -271,7 +266,6 @@ async def _find_stack_item(args: dict, user_id: str, db: AsyncSession) -> Supple
             return row
     raise ValueError(f"No active supplement stack item matched '{name}'")
 
-
 async def _save_top_candidate(result: dict, user_id: str, locale: str, db: AsyncSession) -> dict | None:
     candidate = result.get("top_candidate")
     if not candidate:
@@ -293,7 +287,6 @@ async def _save_top_candidate(result: dict, user_id: str, locale: str, db: Async
     )
     await emit_data_changed(user_id, {"shopping"})
     return saved
-
 
 async def _save_top_purchase_recommendations(result: dict, user_id: str, locale: str, db: AsyncSession) -> list[dict]:
     saved = []
@@ -320,7 +313,6 @@ async def _save_top_purchase_recommendations(result: dict, user_id: str, locale:
         await emit_data_changed(user_id, {"shopping"})
     return saved
 
-
 async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, db: AsyncSession) -> dict:
     product_id = (args.get("provider_product_id") or "").strip()
     supplement_name = (args.get("supplement_name") or "").strip()
@@ -343,7 +335,6 @@ async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, d
     await emit_data_changed(user_id, {"shopping"})
     return saved
 
-
 def _stack_item_to_dict(item: SupplementStack) -> dict:
     return {
         "id": str(item.id),
@@ -359,14 +350,12 @@ def _stack_item_to_dict(item: SupplementStack) -> dict:
         "started_at": item.started_at.isoformat() if item.started_at else None,
     }
 
-
 def _limit(value, default: int, minimum: int, maximum: int) -> int:
     try:
         parsed = int(value)
     except (TypeError, ValueError):
         parsed = default
     return max(minimum, min(maximum, parsed))
-
 
 PROCUREMENT_HANDLERS = {
     "query_procurement": _query_procurement,

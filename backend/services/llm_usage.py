@@ -1,12 +1,8 @@
 import time
 from typing import Any
-
 from services import logger
 
-# Per-1M-token pricing (USD). Tuple = (input, output, cached_input).
-# Update as providers change rates. Unknown models => zero estimate.
 PRICING: dict[str, tuple[float, float, float]] = {
-    # (input, output, cached_input) — USD per 1M tokens. May 2026 pricing.
     "gemini-2.5-flash":        (0.30, 2.50, 0.03),
     "gemini-2.5-flash-lite":   (0.10, 0.40, 0.01),
     "gemini-3.5-flash":        (1.50, 9.00, 0.15),

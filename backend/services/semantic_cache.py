@@ -8,14 +8,11 @@ import numpy as np
 
 from services.vector_index import AnnoyVectorIndex
 
-
 def normalise_ws(text: str) -> str:
     return " ".join(text.lower().split())
 
-
 def md5_hex(text: str) -> str:
     return hashlib.md5(text.encode()).hexdigest()
-
 
 def trigram_similarity(a: str, b: str) -> float:
     def _trigrams(s: str) -> set[str]:
@@ -36,7 +33,6 @@ async def embed_text(model, text: str) -> np.ndarray | None:
         model.encode, text, convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False
     )
 
-
 @dataclass
 class SemanticMatch:
     key: str
@@ -44,7 +40,6 @@ class SemanticMatch:
     tier: str
     similarity: float
     trigram: float
-
 
 async def match_semantic(
     index: AnnoyVectorIndex,
@@ -58,18 +53,6 @@ async def match_semantic(
     fallback_ratio: float = 0.85,
     top_n: int = 10,
 ) -> SemanticMatch | None:
-    """Run the shared two-tier cache cascade against a vector index.
-
-    1. Semantic tier: nearest neighbour with cosine >= semantic_threshold and
-       (when the caller demands a secondary gate) trigram >= semantic_min_trigram.
-    2. Trigram fallback: only when the nearest neighbour is within
-       fallback_ratio of the semantic threshold, the highest-trigram candidate
-       above trigram_threshold wins.
-
-    `resolve(keys)` maps candidate keys to caller-owned rows (DB rows or in-memory
-    entries) and may be sync or async. `trigram_of(row)` scores a row against the
-    query the caller is closing over.
-    """
     if embedding is None:
         return None
     candidates = await index.query_async(embedding, top_n=top_n)

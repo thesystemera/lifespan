@@ -10,7 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.process_pool import run_cpu_bound
 from core.row_fetch import fetch_all_tuples
 from db.database import get_db
-from models.health_record import HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList
+from models.health_record import (
+    HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList,
+    SupplementResearch, MedicationResearch, DiagnosisResearch,
+)
 from models.user import User
 from routers.auth import get_current_user, RateLimiter
 from services.health_utils import (
@@ -27,11 +30,19 @@ from services.dashboard_cpu import metric_rows_to_output
 from services.metric_normalizer import METRIC_ROW_COLUMNS, normalize_metrics_data
 from services.nuggets import build_nuggets
 from services.scorecard import compute_scorecard
-from services.document_schemas import EXTRACTED_ITEM_SCHEMAS
+from services.document_schemas import (
+    EXTRACTED_ITEM_SCHEMAS,
+    assert_registry_matches_model,
+    assert_request_model,
+    collect_values,
+    manual_create_item,
+    tracker_field_values,
+    tracker_merge_fill_columns,
+)
 from services.research_supplement import find_canonical, get_or_research
 from services.research_medication import find_canonical as find_canonical_medication, get_or_research as get_or_research_medication
 from services.research_diagnosis import find_canonical as find_canonical_diagnosis, get_or_research as get_or_research_diagnosis
-from services.document_sync import find_active_duplicate
+from services.document_sync import find_active_tracked
 from services.tracked_entity import (
     apply_field_updates,
     create_metric_record,
@@ -43,12 +54,12 @@ from services.tracked_entity import (
     merge_notes,
     merge_research_preview,
     merge_supply_fields,
+    research_preview_map,
     resolve_entity_identity,
     row_source_document_ids,
     set_entity_identity,
     take_earliest,
 )
-
 
 async def _research_endpoint(
     name: str,
@@ -89,6 +100,19 @@ async def _research_endpoint(
     raise HTTPException(status_code=404, detail=detail)
 
 router = APIRouter(prefix="/health", tags=["health data"])
+
+async def _reject_active_duplicate(db: AsyncSession, model_cls, user_id, identity: dict, name_attr: str) -> None:
+    """SSOT manual-create dedup for supplements/medications/diagnoses: 409 if an active row already exists."""
+    existing = await find_active_tracked(db, model_cls, user_id, identity["canonical_key"])
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": f"'{getattr(existing, name_attr)}' is already in your active record. Edit it instead.",
+                "existing_id": str(existing.id),
+                "existing_name": getattr(existing, name_attr),
+            },
+        )
 
 TRACKED_SCHEMA_KEYS = {
     "supplements": "supplements",
@@ -351,6 +375,7 @@ async def health_nuggets(
 class SupplementCreate(BaseModel):
     supplement_name: str
     brand: Optional[str] = None
+    ingredients: Optional[list[dict]] = None
     form: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
@@ -391,16 +416,15 @@ def _supplement_supply(entry: dict[str, Any]) -> dict[str, Any]:
         default_daily=True,
     )
 
-async def _supplement_identity(row: SupplementStack, db: AsyncSession) -> dict[str, Any]:
-    lookup_name = row.canonical_name or row.supplement_name
-    return await resolve_entity_identity(lookup_name, "supplements", db, find_canonical, row.canonical_key)
+def _supplement_pkey(row: SupplementStack) -> str:
+    return row.canonical_key or normalise_name(row.supplement_name)
 
-def _supplement_row_dict(row: SupplementStack, identity: dict[str, Any]) -> dict[str, Any]:
+def _supplement_row_dict(row: SupplementStack, preview: dict[str, Any] | None) -> dict[str, Any]:
     entry = {
         "id": row.id,
         "supplement_name": row.supplement_name,
-        "canonical_name": identity["canonical_name"],
-        "canonical_key": identity["canonical_key"],
+        "canonical_name": row.canonical_name or row.supplement_name,
+        "canonical_key": _supplement_pkey(row),
         "source_document_id": row.source_document_id,
         "source_document_ids": row_source_document_ids(row),
         "brand": row.brand,
@@ -409,7 +433,7 @@ def _supplement_row_dict(row: SupplementStack, identity: dict[str, Any]) -> dict
         "frequency": row.frequency,
         "quantity": row.quantity,
         "purchase_date": row.purchase_date,
-        "research_preview": identity.get("research_preview"),
+        "research_preview": preview,
         "source_count": 1,
         "original_names": [row.supplement_name],
         "started_at": row.started_at,
@@ -420,26 +444,28 @@ def _supplement_row_dict(row: SupplementStack, identity: dict[str, Any]) -> dict
     entry["supply"] = _supplement_supply(entry)
     return entry
 
-def _supplement_group_key(row: SupplementStack, identity: dict[str, Any]) -> str:
+def _supplement_group_key(row: SupplementStack) -> str:
     if row.stopped_at:
         return f"stopped:{row.id}"
-    return identity["canonical_key"] or normalise_name(row.supplement_name) or str(row.id)
+    return _supplement_pkey(row) or str(row.id)
 
 def _merge_supplement_entries(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     merge_entity_meta(existing, incoming)
-    fill_missing(existing, incoming, ("brand", "form", "dose_mg", "frequency"))
+    fill_missing(existing, incoming, tracker_merge_fill_columns("supplements"))
     merge_supply_fields(existing, incoming, supply_fn=_supplement_supply)
     merge_research_preview(existing, incoming)
     merge_notes(existing, incoming)
     return existing
 
 async def _supplement_output(rows: list[SupplementStack], db: AsyncSession) -> list[dict[str, Any]]:
-    return await group_and_output(
-        rows, db,
-        identity_fn=_supplement_identity,
+    previews = await research_preview_map(db, SupplementResearch, {_supplement_pkey(r) for r in rows})
+    return group_and_output(
+        rows,
         row_dict_fn=_supplement_row_dict,
         group_key_fn=_supplement_group_key,
         merge_fn=_merge_supplement_entries,
+        preview_map=previews,
+        preview_key_fn=_supplement_pkey,
     )
 
 @router.post("/supplements", response_model=SupplementOut, status_code=201)
@@ -449,20 +475,10 @@ async def create_supplement(
     db: AsyncSession = Depends(get_db),
 ):
     identity = await resolve_entity_identity(data.supplement_name, "supplements", db, find_canonical)
-    existing = await find_active_duplicate(db, current_user.id, data.supplement_name)
-    if not existing and identity["canonical_name"] != data.supplement_name:
-        existing = await find_active_duplicate(db, current_user.id, identity["canonical_name"])
-    if existing:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": f"'{data.supplement_name}' is already in your active stack as '{existing.supplement_name}'. Edit it instead.",
-                "existing_id": str(existing.id),
-                "existing_name": existing.supplement_name,
-            },
-        )
+    await _reject_active_duplicate(db, SupplementStack, current_user.id, identity, "supplement_name")
 
     recorded_at = data.started_at or data.purchase_date or datetime.now(timezone.utc)
+    values = collect_values("supplements", "create", data)
     supp = await create_tracked_record(
         db,
         user_id=current_user.id,
@@ -472,28 +488,8 @@ async def create_supplement(
         model_cls=SupplementStack,
         find_fn=find_canonical,
         identity=identity,
-        item={
-            "name": data.supplement_name,
-            "brand": data.brand,
-            "dose_mg": data.dose_mg,
-            "form": data.form,
-            "quantity": data.quantity,
-            "frequency": data.frequency,
-            "purchase_date": data.purchase_date.strftime("%Y-%m-%d") if data.purchase_date else None,
-            "started_at": data.started_at.strftime("%Y-%m-%d") if data.started_at else None,
-        },
-        field_values={
-            "supplement_name": data.supplement_name,
-            "brand": data.brand,
-            "form": data.form,
-            "dose_mg": data.dose_mg,
-            "frequency": data.frequency,
-            "quantity": data.quantity,
-            "purchase_date": data.purchase_date,
-            "started_at": data.started_at,
-            "stopped_at": data.stopped_at,
-            "notes": data.notes,
-        },
+        item=manual_create_item("supplements", values),
+        field_values=tracker_field_values("supplements", values),
         recorded_at=recorded_at,
         title_prefix="Manual Supplement",
         raw_summary=f"Manual supplement: {data.supplement_name}",
@@ -519,6 +515,7 @@ class SupplementUpdate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     supplement_name: Optional[str] = None
     brand: Optional[str] = None
+    ingredients: Optional[list[dict]] = None
     form: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
@@ -554,7 +551,7 @@ async def update_supplement(
         await set_entity_identity(db, supp, name=data.supplement_name, name_attr="supplement_name", category="supplements", find_fn=find_canonical)
     apply_field_updates(
         supp, data,
-        direct_fields=("dose_mg", "quantity", "purchase_date", "started_at", "notes"),
+        direct_fields=("dose_mg", "quantity", "purchase_date", "started_at", "notes", "ingredients"),
         blankable_fields=("brand", "form", "frequency"),
     )
 
@@ -619,6 +616,7 @@ async def get_supplement_research(
 class MedicationCreate(BaseModel):
     medication_name: str
     brand: Optional[str] = None
+    ingredients: Optional[list[dict]] = None
     form: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
@@ -660,11 +658,13 @@ class MedicationUpdate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     medication_name: Optional[str] = None
     brand: Optional[str] = None
+    ingredients: Optional[list[dict]] = None
     form: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
     quantity: Optional[int] = None
     purchase_date: Optional[datetime] = None
+    started_at: Optional[datetime] = None
     prescriber: Optional[str] = None
     prescribed_dose: Optional[str] = None
     reason: Optional[str] = None
@@ -680,16 +680,15 @@ def _medication_supply(entry: dict[str, Any]) -> dict[str, Any]:
         frequency=entry.get("frequency"),
     )
 
-async def _medication_identity(row: MedicationStack, db: AsyncSession) -> dict[str, Any]:
-    lookup_name = row.canonical_name or row.medication_name
-    return await resolve_entity_identity(lookup_name, "medications", db, find_canonical_medication, row.canonical_key)
+def _medication_pkey(row: MedicationStack) -> str:
+    return row.canonical_key or normalise_name(row.medication_name)
 
-def _medication_row_dict(row: MedicationStack, identity: dict[str, Any]) -> dict[str, Any]:
+def _medication_row_dict(row: MedicationStack, preview: dict[str, Any] | None) -> dict[str, Any]:
     entry = {
         "id": row.id,
         "medication_name": row.medication_name,
-        "canonical_name": identity["canonical_name"],
-        "canonical_key": identity["canonical_key"],
+        "canonical_name": row.canonical_name or row.medication_name,
+        "canonical_key": _medication_pkey(row),
         "source_document_id": row.source_document_id,
         "source_document_ids": row_source_document_ids(row),
         "brand": row.brand,
@@ -701,7 +700,7 @@ def _medication_row_dict(row: MedicationStack, identity: dict[str, Any]) -> dict
         "prescriber": row.prescriber,
         "prescribed_dose": row.prescribed_dose,
         "reason": row.reason,
-        "research_preview": identity.get("research_preview"),
+        "research_preview": preview,
         "source_count": 1,
         "original_names": [row.medication_name],
         "started_at": row.started_at,
@@ -712,26 +711,28 @@ def _medication_row_dict(row: MedicationStack, identity: dict[str, Any]) -> dict
     entry["supply"] = _medication_supply(entry)
     return entry
 
-def _medication_group_key(row: MedicationStack, identity: dict[str, Any]) -> str:
+def _medication_group_key(row: MedicationStack) -> str:
     if row.stopped_at:
         return f"stopped:{row.id}"
-    return identity["canonical_key"] or normalise_name(row.medication_name) or str(row.id)
+    return _medication_pkey(row) or str(row.id)
 
 def _merge_medication_entries(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     merge_entity_meta(existing, incoming)
-    fill_missing(existing, incoming, ("brand", "form", "dose_mg", "frequency", "prescriber", "prescribed_dose", "reason"))
+    fill_missing(existing, incoming, tracker_merge_fill_columns("medications"))
     merge_supply_fields(existing, incoming, supply_fn=_medication_supply)
     merge_research_preview(existing, incoming)
     merge_notes(existing, incoming)
     return existing
 
 async def _medication_output(rows: list[MedicationStack], db: AsyncSession) -> list[dict[str, Any]]:
-    return await group_and_output(
-        rows, db,
-        identity_fn=_medication_identity,
+    previews = await research_preview_map(db, MedicationResearch, {_medication_pkey(r) for r in rows})
+    return group_and_output(
+        rows,
         row_dict_fn=_medication_row_dict,
         group_key_fn=_medication_group_key,
         merge_fn=_merge_medication_entries,
+        preview_map=previews,
+        preview_key_fn=_medication_pkey,
     )
 
 @router.post("/medications", response_model=MedicationOut, status_code=201)
@@ -740,7 +741,11 @@ async def create_medication(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    identity = await resolve_entity_identity(data.medication_name, "medications", db, find_canonical_medication)
+    await _reject_active_duplicate(db, MedicationStack, current_user.id, identity, "medication_name")
+
     recorded_at = data.started_at or data.purchase_date or datetime.now(timezone.utc)
+    values = collect_values("medications", "create", data)
     med = await create_tracked_record(
         db,
         user_id=current_user.id,
@@ -749,34 +754,9 @@ async def create_medication(
         array_key="medications",
         model_cls=MedicationStack,
         find_fn=find_canonical_medication,
-        item={
-            "name": data.medication_name,
-            "brand": data.brand,
-            "dose_mg": data.dose_mg,
-            "form": data.form,
-            "quantity": data.quantity,
-            "purchase_date": data.purchase_date.strftime("%Y-%m-%d") if data.purchase_date else None,
-            "started_at": data.started_at.strftime("%Y-%m-%d") if data.started_at else None,
-            "prescriber": data.prescriber,
-            "dosage": data.prescribed_dose,
-            "reason": data.reason,
-            "frequency": data.frequency,
-        },
-        field_values={
-            "medication_name": data.medication_name,
-            "brand": data.brand,
-            "form": data.form,
-            "dose_mg": data.dose_mg,
-            "frequency": data.frequency,
-            "quantity": data.quantity,
-            "purchase_date": data.purchase_date,
-            "prescriber": data.prescriber,
-            "prescribed_dose": data.prescribed_dose,
-            "reason": data.reason,
-            "started_at": data.started_at,
-            "stopped_at": data.stopped_at,
-            "notes": data.notes,
-        },
+        identity=identity,
+        item=manual_create_item("medications", values),
+        field_values=tracker_field_values("medications", values),
         recorded_at=recorded_at,
         title_prefix="Manual Medication",
         raw_summary=f"Manual medication: {data.medication_name}",
@@ -823,7 +803,7 @@ async def update_medication(
         await set_entity_identity(db, med, name=data.medication_name, name_attr="medication_name", category="medications", find_fn=find_canonical_medication)
     apply_field_updates(
         med, data,
-        direct_fields=("dose_mg", "frequency", "quantity", "purchase_date", "started_at", "notes"),
+        direct_fields=("dose_mg", "frequency", "quantity", "purchase_date", "started_at", "notes", "ingredients"),
         blankable_fields=("brand", "form", "prescriber", "prescribed_dose", "reason"),
     )
 
@@ -901,49 +881,50 @@ class DiagnosisUpdate(BaseModel):
     severity: Optional[str] = None
     notes: Optional[str] = None
 
-async def _diagnosis_identity(row: DiagnosisList, db: AsyncSession) -> dict[str, Any]:
-    lookup_name = row.canonical_name or row.diagnosis_name
-    return await resolve_entity_identity(lookup_name, "diagnoses", db, find_canonical_diagnosis, row.canonical_key)
+def _diagnosis_pkey(row: DiagnosisList) -> str:
+    return row.canonical_key or normalise_name(row.diagnosis_name)
 
-def _diagnosis_row_dict(row: DiagnosisList, identity: dict[str, Any]) -> dict[str, Any]:
+def _diagnosis_row_dict(row: DiagnosisList, preview: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "id": row.id,
-        "diagnosis_name": identity["canonical_name"] or row.diagnosis_name,
-        "canonical_name": identity["canonical_name"],
-        "canonical_key": identity["canonical_key"],
+        "diagnosis_name": row.diagnosis_name,
+        "canonical_name": row.canonical_name or row.diagnosis_name,
+        "canonical_key": _diagnosis_pkey(row),
         "source_document_id": row.source_document_id,
         "source_document_ids": row_source_document_ids(row),
         "diagnosed_at": row.diagnosed_at,
         "resolved_at": row.resolved_at,
         "status": row.status,
         "severity": row.severity,
-        "research_preview": identity.get("research_preview"),
+        "research_preview": preview,
         "source_count": 1,
         "original_names": [row.diagnosis_name],
         "notes": row.notes,
         "_created_at": row.created_at,
     }
 
-def _diagnosis_group_key(row: DiagnosisList, identity: dict[str, Any]) -> str:
+def _diagnosis_group_key(row: DiagnosisList) -> str:
     if row.status == "resolved":
         return f"resolved:{row.id}"
-    return identity["canonical_key"] or normalise_name(row.diagnosis_name) or str(row.id)
+    return _diagnosis_pkey(row) or str(row.id)
 
 def _merge_diagnosis_entries(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     merge_entity_meta(existing, incoming)
-    fill_missing(existing, incoming, ("status", "severity"))
+    fill_missing(existing, incoming, tracker_merge_fill_columns("diagnoses"))
     take_earliest(existing, incoming, "diagnosed_at")
     merge_research_preview(existing, incoming)
     merge_notes(existing, incoming)
     return existing
 
 async def _diagnosis_output(rows: list[DiagnosisList], db: AsyncSession) -> list[dict[str, Any]]:
-    return await group_and_output(
-        rows, db,
-        identity_fn=_diagnosis_identity,
+    previews = await research_preview_map(db, DiagnosisResearch, {_diagnosis_pkey(r) for r in rows})
+    return group_and_output(
+        rows,
         row_dict_fn=_diagnosis_row_dict,
         group_key_fn=_diagnosis_group_key,
         merge_fn=_merge_diagnosis_entries,
+        preview_map=previews,
+        preview_key_fn=_diagnosis_pkey,
     )
 
 @router.post("/diagnoses", response_model=DiagnosisOut, status_code=201)
@@ -952,7 +933,13 @@ async def create_diagnosis(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    identity = await resolve_entity_identity(data.diagnosis_name, "diagnoses", db, find_canonical_diagnosis)
+    await _reject_active_duplicate(db, DiagnosisList, current_user.id, identity, "diagnosis_name")
+
     recorded_at = data.diagnosed_at or datetime.now(timezone.utc)
+    values = collect_values("diagnoses", "create", data)
+    values["diagnosed_at"] = recorded_at
+    values["status"] = data.status or "active"
     diag = await create_tracked_record(
         db,
         user_id=current_user.id,
@@ -961,20 +948,9 @@ async def create_diagnosis(
         array_key="diagnoses",
         model_cls=DiagnosisList,
         find_fn=find_canonical_diagnosis,
-        item={
-            "name": data.diagnosis_name,
-            "date": recorded_at.strftime("%Y-%m-%d"),
-            "status": data.status or "active",
-            "severity": data.severity,
-        },
-        field_values={
-            "diagnosis_name": data.diagnosis_name,
-            "diagnosed_at": data.diagnosed_at,
-            "resolved_at": data.resolved_at,
-            "status": data.status or "active",
-            "severity": data.severity,
-            "notes": data.notes,
-        },
+        identity=identity,
+        item=manual_create_item("diagnoses", values),
+        field_values=tracker_field_values("diagnoses", values),
         recorded_at=recorded_at,
         title_prefix="Manual Diagnosis",
         raw_summary=f"Manual diagnosis: {data.diagnosis_name}",
@@ -1060,3 +1036,15 @@ async def get_diagnosis_research(
         find_fn=find_canonical_diagnosis, research_fn=get_or_research_diagnosis,
         auto_research=auto_research, force=force, user_id=str(current_user.id), db=db,
     )
+
+
+for _item_type, _model in (("supplements", SupplementStack), ("medications", MedicationStack), ("diagnoses", DiagnosisList)):
+    assert_registry_matches_model(_item_type, _model)
+
+for _item_type, _create, _update in (
+    ("supplements", SupplementCreate, SupplementUpdate),
+    ("medications", MedicationCreate, MedicationUpdate),
+    ("diagnoses", DiagnosisCreate, DiagnosisUpdate),
+):
+    assert_request_model(_item_type, "create", _create)
+    assert_request_model(_item_type, "update", _update)

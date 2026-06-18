@@ -17,6 +17,7 @@ from models.user import User
 from routers.auth import get_current_user, RateLimiter
 from services.wearable.sync_fitbit import start_integrations_fitbit_sync
 from services.document_ingest import create_generated_document
+from services.document_schemas import empty_extracted
 from services.integration_helpers import upsert_integration, active_integration, disconnect_integration_for_user
 from services.wearable.sync_oura import start_integrations_oura_sync
 from services.gmail.sync_gmail import run_pull as gmail_run_pull
@@ -169,6 +170,7 @@ async def sync_wearable_data(
             "provider": payload.source,
             "raw_summary": f"Synced {len(payload.readings)} readings from {payload.source}.",
             "extracted": {
+                **empty_extracted(),
                 "metrics": [
                     {
                         "name": reading.type,
@@ -178,13 +180,6 @@ async def sync_wearable_data(
                     }
                     for reading in payload.readings
                 ],
-                "supplements": [],
-                "medications": [],
-                "diagnoses": [],
-                "appointments": [],
-                "recommendations": [],
-                "contacts": [],
-                "orders": [],
             },
             "_meta": {"source": payload.source, "projection_created": True},
         },

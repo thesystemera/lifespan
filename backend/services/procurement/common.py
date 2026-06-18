@@ -7,9 +7,7 @@ import httpx
 from core.config import get_settings
 from core.scraper_transport import ScraperBlockedError
 
-
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
-
 
 class ProductProvider(Protocol):
     provider_name: str
@@ -22,12 +20,8 @@ class ProductProvider(Protocol):
     async def get_product_detail(self, product_id: str, locale: str) -> dict[str, Any]:
         ...
 
-
 BAD_STOCK_WORDS = ("out of stock", "unavailable", "sold out", "discontinued")
-
-
 GOOD_STOCK_WORDS = ("in stock", "available")
-
 
 def provider_error_status(error: Exception) -> str:
     if isinstance(error, ScraperBlockedError):
@@ -39,7 +33,6 @@ def provider_error_status(error: Exception) -> str:
         return "blocked"
     return "error"
 
-
 def provider_config(provider_name: str) -> dict[str, Any]:
     settings = get_settings()
     profiles = settings.PROCUREMENT_PROVIDER_CONFIG or {}
@@ -47,13 +40,11 @@ def provider_config(provider_name: str) -> dict[str, Any]:
     override = dict(profiles.get(provider_name) or {})
     return {**base, **override}
 
-
 def provider_config_int(provider_name: str, key: str, default: int) -> int:
     try:
         return int(provider_config(provider_name).get(key, default))
     except (TypeError, ValueError):
         return default
-
 
 def provider_config_float(provider_name: str, key: str, default: float) -> float:
     try:
@@ -61,11 +52,9 @@ def provider_config_float(provider_name: str, key: str, default: float) -> float
     except (TypeError, ValueError):
         return default
 
-
 def provider_config_str(provider_name: str, key: str, default: str) -> str:
     value = provider_config(provider_name).get(key, default)
     return str(value) if value is not None else default
-
 
 def coerce_float(value: Any) -> float | None:
     if value in (None, ""):
@@ -75,7 +64,6 @@ def coerce_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
 
-
 def coerce_int(value: Any) -> int | None:
     if value in (None, ""):
         return None
@@ -83,7 +71,6 @@ def coerce_int(value: Any) -> int | None:
         return int(float(str(value).replace(",", "")))
     except (TypeError, ValueError):
         return None
-
 
 def as_decimal(value: Any) -> Decimal | None:
     if value in (None, ""):

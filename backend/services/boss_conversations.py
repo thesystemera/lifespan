@@ -205,4 +205,3 @@ async def start_boss_conversation(
     await db.commit()
 
     return str(conversation.id)
-

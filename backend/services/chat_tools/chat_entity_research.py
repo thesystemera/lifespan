@@ -1,8 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .chat_diagnoses import _query_diagnosis_research
-from .chat_medications import _query_medication_research
-from .chat_supplements import _query_supplement_research
+from .chat_tracked import tracked_research
 from .helpers import SORT_VALUES
 
 ENTITY_RESEARCH_SCHEMAS = [
@@ -39,18 +37,11 @@ ENTITY_RESEARCH_SCHEMAS = [
 ]
 
 async def _query_entity_research(args: dict, user_id: str, db: AsyncSession) -> dict:
-    kind = args["kind"]
-    shared = {
-        "auto_research": args.get("auto_research", False),
-        "sort": args.get("sort", "name"),
-    }
-    if kind == "supplement":
-        return await _query_supplement_research({**shared, "supplement_names": args.get("names") or []}, user_id, db)
-    if kind == "medication":
-        return await _query_medication_research({**shared, "medication_names": args.get("names") or []}, user_id, db)
-    if kind == "diagnosis":
-        return await _query_diagnosis_research({**shared, "diagnosis_names": args.get("names") or []}, user_id, db)
-    raise ValueError("kind must be supplement, medication, or diagnosis")
+    return await tracked_research(
+        args["kind"],
+        {"names": args.get("names") or [], "auto_research": args.get("auto_research", False), "sort": args.get("sort", "name")},
+        user_id, db,
+    )
 
 ENTITY_RESEARCH_HANDLERS = {
     "query_entity_research": _query_entity_research,

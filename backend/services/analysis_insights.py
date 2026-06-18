@@ -97,7 +97,7 @@ KEY QUESTIONS: Is sleep duration trending up or down? Are deep sleep percentages
         "focus": """You are performing a COMPREHENSIVE SUPPLEMENT STACK REVIEW. Your job is to evaluate the user's ENTIRE supplement stack holistically — individual effectiveness, cross-supplement interactions, medication conflicts, and overall stack quality.
 
 PHASE 1 — GATHER ALL DATA:
-- query_supplements to get the full stack (active AND recently stopped)
+- query_tracked (kind='supplements') to get the full stack (active AND recently stopped)
 - For EVERY supplement: call query_entity_research with kind="supplement", names=[...], auto_research=true to get or trigger research. Batch these calls.
 - query_documents to find medications, diagnoses, and lab results from health records. Look for extracted_data.extracted.medications and extracted_data.extracted.diagnoses — these contain prescribed drugs and conditions that may interact with supplements.
 - query_metric_types then query_metrics for ALL relevant biomarkers (sleep, heart, BP, labs, body, stress, oxygen — pull everything that exists)
@@ -141,9 +141,9 @@ PHASE 2 — ANALYSE:
 Your output is a daily schedule. Think "morning routine checklist" not "health assessment."
 
 PHASE 1 — GATHER ALL DATA:
-- query_supplements to get the full active stack (brand, form, dose, quantity, frequency, purchase date, start date)
+- query_tracked (kind='supplements') to get the full active stack (brand, form, dose, quantity, frequency, purchase date, start date)
 - For EVERY active supplement: call query_entity_research with kind="supplement", names=[...], auto_research=true. The research contains practical_protocol (timing, with_food, absorption_tips, stack_synergies, contraindicated_combinations, cycle_notes) and dosage_tiers. Batch these calls.
-- query_medications to check for any medication timing constraints
+- query_tracked (kind='medications') to check for any medication timing constraints
 - Check sleep metrics for typical wake time and bed time if available — use these to anchor the schedule
 
 PHASE 2 — ASSIGN EACH SUPPLEMENT TO A TIMING WINDOW:
@@ -212,10 +212,10 @@ The ideal protocol has 2 windows max. 3 is acceptable. 4+ means the stack needs 
         "focus": """You are performing a COMPREHENSIVE MEDICATION REVIEW. Your job is to evaluate the user's ENTIRE medication list — individual evidence quality, cross-medication interactions, supplement conflicts, and alignment with tracked diagnoses.
 
 PHASE 1 — GATHER ALL DATA:
-- query_medications to get the full medication list (active AND recently stopped)
+- query_tracked (kind='medications') to get the full medication list (active AND recently stopped)
 - For EVERY medication: call query_entity_research with kind="medication", names=[...], auto_research=true to get or trigger research. Batch these calls.
-- query_supplements to cross-reference against the supplement stack
-- query_diagnoses to check alignment with tracked conditions
+- query_tracked (kind='supplements') to cross-reference against the supplement stack
+- query_tracked (kind='diagnoses') to check alignment with tracked conditions
 - query_metric_types then query_metrics for relevant biomarkers
 
 PHASE 2 — ANALYSE:
@@ -262,10 +262,10 @@ PHASE 2 — ANALYSE:
         "focus": """You are performing a CONDITION/DIAGNOSIS REVIEW. Your job is to evaluate the user's tracked diagnoses — research quality, treatment alignment, comorbidity patterns, and management gaps.
 
 PHASE 1 — GATHER ALL DATA:
-- query_diagnoses to get all tracked conditions with status and severity
+- query_tracked (kind='diagnoses') to get all tracked conditions with status and severity
 - For EVERY condition: call query_entity_research with kind="diagnosis", names=[...], auto_research=true. Batch these calls.
-- query_medications to check treatment coverage
-- query_supplements to check for condition-relevant supplements
+- query_tracked (kind='medications') to check treatment coverage
+- query_tracked (kind='supplements') to check for condition-relevant supplements
 - query_metric_types then query_metrics for all relevant biomarkers
 
 PHASE 2 — ANALYSE:
@@ -420,7 +420,7 @@ You have access to the user's complete health database through tools. Use them s
 TOOL STRATEGY (batch aggressively — each tool can handle multiple items in one call):
 - query_metric_types FIRST to see what data exists
 - query_metrics accepts an array of metric_types — pull ALL relevant types in ONE call (e.g. ["heart_rate_daily", "steps_daily", "sleep_daily", "blood_pressure", "oxygen_saturation"])
-- query_supplements, query_documents, query_insights — call each ONCE for a full picture
+- query_tracked (kind='supplements'), query_documents, query_insights — call each ONCE for a full picture
 - Follow-up query_metrics calls: only if you need different date ranges or resolutions
 - Emails are already extracted into documents - skip integrations_gmail(action="archive_search") unless the user specifically asks to search synced email archive rows.
 
@@ -599,5 +599,3 @@ async def _create_insight(args: dict, user_id: str, db: AsyncSession) -> dict:
 
 from services.chat_tools import register_tool
 register_tool("generate_insight", _create_insight)
-
-

@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-
 DEFAULT_TIMEZONE = "UTC"
 SOUTHERN_HEMISPHERE_COUNTRIES = {
     "AR", "AU", "BO", "BR", "CL", "FJ", "ID", "MG", "MU", "MZ", "NA",
@@ -32,7 +31,6 @@ SEASON_PHASE = {
     2: "late", 5: "late", 8: "late", 11: "late",
 }
 
-
 def valid_timezone_name(value: str | None) -> str | None:
     value = (value or "").strip()
     if not value:
@@ -43,25 +41,20 @@ def valid_timezone_name(value: str | None) -> str | None:
     except (ZoneInfoNotFoundError, ValueError):
         return None
 
-
 def timezone_name_for_user(user: Any) -> str:
     return valid_timezone_name(getattr(user, "timezone", None)) or DEFAULT_TIMEZONE
-
 
 def timezone_for_user(user: Any) -> ZoneInfo:
     return ZoneInfo(timezone_name_for_user(user))
 
-
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
-
 
 def local_now_for_user(user: Any, now: datetime | None = None) -> datetime:
     current = now or utc_now()
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     return current.astimezone(timezone_for_user(user))
-
 
 def offset_label(dt: datetime) -> str:
     offset = dt.utcoffset()
@@ -72,7 +65,6 @@ def offset_label(dt: datetime) -> str:
     total_minutes = abs(total_minutes)
     hours, minutes = divmod(total_minutes, 60)
     return f"UTC{sign}{hours:02d}:{minutes:02d}"
-
 
 def location_parts_for_user(user: Any) -> list[str]:
     parts = []
@@ -88,11 +80,9 @@ def location_parts_for_user(user: Any) -> list[str]:
         parts.append(country)
     return parts
 
-
 def location_label_for_user(user: Any) -> str | None:
     parts = location_parts_for_user(user)
     return ", ".join(parts) if parts else None
-
 
 def season_for_user(user: Any, local_now: datetime | None = None) -> str | None:
     local = local_now or local_now_for_user(user)
@@ -107,7 +97,6 @@ def season_for_user(user: Any, local_now: datetime | None = None) -> str | None:
     season = seasons.get(local.month)
     phase = SEASON_PHASE.get(local.month)
     return f"{phase} {season}" if phase and season else season
-
 
 def user_time_context(user: Any, now: datetime | None = None) -> dict:
     utc = now or utc_now()
@@ -126,7 +115,6 @@ def user_time_context(user: Any, now: datetime | None = None) -> dict:
         "location": location_label_for_user(user),
         "season": season_for_user(user, local),
     }
-
 
 def format_user_time_context(user: Any, now: datetime | None = None) -> str:
     context = user_time_context(user, now)

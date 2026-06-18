@@ -17,7 +17,6 @@ VOICE_BRAIN_TASKS = {
     "interlude": LLMTask.VOICE_BRAIN_INTERLUDE.value,
 }
 
-
 class BrainService:
     def __init__(self):
         self._interject_system_instruction = (

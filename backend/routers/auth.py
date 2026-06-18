@@ -73,17 +73,14 @@ class ProfileUpdate(BaseModel):
     city: Optional[str] = None
     location_label: Optional[str] = None
 
-
 def _clean_text(value: Optional[str], max_len: int = 160) -> Optional[str]:
     if value is None:
         return None
     return clean_text(value, max_len) or None
 
-
 def _clean_country_code(value: Optional[str]) -> Optional[str]:
     value = _clean_text(value, 2)
     return value.upper() if value and len(value) == 2 else None
-
 
 def _clean_timezone(value: Optional[str]) -> Optional[str]:
     value = _clean_text(value, 80)
@@ -93,7 +90,6 @@ def _clean_timezone(value: Optional[str]) -> Optional[str]:
     if clean is None:
         raise HTTPException(status_code=400, detail="Invalid timezone")
     return clean
-
 
 def _apply_profile_update(user: User, data: UserCreate | ProfileUpdate) -> None:
     if data.full_name is not None:

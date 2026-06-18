@@ -40,7 +40,6 @@ from services.procurement.parsing import (
     section_after_heading,
 )
 
-
 class BaseHtmlProvider:
     provider_name: str = ""
     hosts: dict[str, str] = {}
@@ -49,7 +48,7 @@ class BaseHtmlProvider:
     default_currency: str = "USD"
     product_href_pattern: re.Pattern = re.compile(r"/(\d+)(?:[/?#]|$)")
     search_link_selector: str = "a[href]"
-    blocked_markers: tuple[str, ...] = ("__cf_chl", "cf-challenge", "challenge-platform", "_incapsula_", "incapsula incident", "px-captcha", "perimeterx", "datadome", "enable javascript and cookies")
+    blocked_markers: tuple[str, ...] = ("__cf_chl", "cf-challenge", "challenge-platform", "challenge-error-text", "_incapsula_", "incapsula incident", "px-captcha", "perimeterx", "datadome", "enable javascript and cookies")
 
     def __init__(self):
         self.transport = ScraperTransport(self.provider_name, timeout=provider_config_float(self.provider_name, "http_timeout", 15.0))
@@ -96,7 +95,7 @@ class BaseHtmlProvider:
                 if isinstance(result, Exception):
                     if page == 1 or not found:
                         raise result
-                    logger.shopping("%s search page failed query=%r locale=%s page=%d error=%s", self.provider_name, query, locale, page, result)
+                    logger.procurement("%s search page failed query=%r locale=%s page=%d error=%s", self.provider_name, query, locale, page, result)
                     should_stop = True
                     break
                 new_count = 0
@@ -109,7 +108,7 @@ class BaseHtmlProvider:
                     if len(found) >= max_results:
                         break
                 page_stats.append({"page": page, "products": len(result), "new": new_count})
-                logger.shopping("%s search page query=%r locale=%s page=%d products=%d new=%d total=%d", self.provider_name, query, locale, page, len(result), new_count, len(found))
+                logger.procurement("%s search page query=%r locale=%s page=%d products=%d new=%d total=%d", self.provider_name, query, locale, page, len(result), new_count, len(found))
                 if progress_callback:
                     await progress_callback({
                         "event": "search_page",
@@ -148,7 +147,7 @@ class BaseHtmlProvider:
             blocked_markers=self.blocked_markers,
             mode=self.scraper_mode,
         )
-        logger.shopping("%s fetch OK url=%s mode=%s status=%s profile=%s attempt=%d ms=%d", self.provider_name, url, response.mode, response.status_code, response.profile, response.attempt, response.elapsed_ms)
+        logger.procurement("%s fetch OK url=%s mode=%s status=%s profile=%s attempt=%d ms=%d", self.provider_name, url, response.mode, response.status_code, response.profile, response.attempt, response.elapsed_ms)
         return response.text
 
     def _parse_search(self, html: str, query: str, locale: str, page: int = 1) -> list[dict[str, Any]]:

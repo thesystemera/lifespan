@@ -46,13 +46,11 @@ DIRECTORY_ALIASES = {
     "bug_report": "bug_reports",
 }
 
-
 def normalize_document_directory(document_type: str | None, directory: str | None = None) -> str:
     raw = (directory or document_type or "").strip().lower()
     if not raw:
         raise ValueError("Document directory is required")
     return DIRECTORY_ALIASES.get(raw, raw)
-
 
 def document_space_for_directory(directory: str) -> str:
     try:
@@ -60,14 +58,12 @@ def document_space_for_directory(directory: str) -> str:
     except KeyError:
         raise ValueError(f"Unknown document directory: {directory}")
 
-
 def assert_document_location(directory: str, document_space: str) -> None:
     expected = document_space_for_directory(directory)
     if document_space != expected:
         raise ValueError(
             f"Document directory '{directory}' belongs to '{expected}', not '{document_space}'"
         )
-
 
 def default_permissions(space: str) -> dict:
     if space == DOCUMENT_SPACE_SYSTEM:
@@ -78,7 +74,6 @@ def default_permissions(space: str) -> dict:
         return {"read": "owner", "write": "owner"}
     raise ValueError(f"Unknown document space: {space}")
 
-
 def document_read_filter(document_model, user_id):
     return and_(
         or_(
@@ -88,7 +83,6 @@ def document_read_filter(document_model, user_id):
         document_expiry_filter(document_model),
     )
 
-
 def document_expiry_filter(document_model):
     now_iso = datetime.now(timezone.utc).isoformat()
     return or_(
@@ -96,7 +90,6 @@ def document_expiry_filter(document_model):
         document_model.extracted_data["_expires_at"].astext.is_(None),
         document_model.extracted_data["_expires_at"].astext > now_iso,
     )
-
 
 def document_write_filter(document_model, user_id):
     return or_(

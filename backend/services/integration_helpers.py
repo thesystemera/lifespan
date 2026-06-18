@@ -12,7 +12,6 @@ from services import logger
 
 TokenRevoker = Callable[[str], Awaitable[bool]]
 
-
 async def _safe_revoke(revoke_token: TokenRevoker | None, access_token_encrypted: str | None) -> None:
     if not revoke_token or not access_token_encrypted:
         return

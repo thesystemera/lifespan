@@ -3,7 +3,6 @@ from typing import Any
 
 from services.http_client import RetryingHttpClient
 
-
 class BaseWearableClient(RetryingHttpClient):
     log_label = "Wearable"
 
@@ -20,7 +19,6 @@ class BaseWearableClient(RetryingHttpClient):
         resp = await self._client.request(method, path, **kwargs)
         resp.raise_for_status()
         return resp.json()
-
 
 class FitbitClient(BaseWearableClient):
     def __init__(self, access_token: str):
@@ -49,7 +47,6 @@ class FitbitClient(BaseWearableClient):
     async def get_hrv(self, day: date | None = None) -> dict:
         d = day or date.today()
         return await self._get(f"/1/user/-/hrv/date/{d.isoformat()}.json")
-
 
 class OuraClient(BaseWearableClient):
     def __init__(self, access_token: str):
@@ -86,7 +83,6 @@ class OuraClient(BaseWearableClient):
             "end_date": end.isoformat(),
         })
         return data.get("data", [])
-
 
 class WithingsClient(BaseWearableClient):
     def __init__(self, access_token: str):

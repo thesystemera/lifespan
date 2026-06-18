@@ -8,7 +8,6 @@ from services.wearable.helpers import (
     start_wearable_sync,
 )
 
-
 async def sync_oura_data(
     user_id: str,
     access_token: str,
@@ -112,8 +111,7 @@ async def sync_oura_data(
         "metrics_skipped": skipped,
     }
 
-
-def start_integrations_oura_sync(user_id, access_token, db=None):
+def start_integrations_oura_sync(user_id, access_token):
     async def _sync(session):
         return await sync_oura_data(user_id, access_token, session)
     return start_wearable_sync(user_id, "oura", _sync,

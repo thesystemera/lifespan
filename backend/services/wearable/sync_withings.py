@@ -19,7 +19,6 @@ _MEAS_BODY_TEMP = 71
 _MEAS_RESP_RATE = 135
 _MEAS_HRV = 136
 
-
 async def sync_withings_data(
     user_id: str,
     access_token: str,
@@ -139,7 +138,6 @@ async def sync_withings_data(
     skipped = await dedup_and_insert_metrics(db, user_id, "withings", metrics)
     return {"metrics_fetched": len(metrics), "metrics_inserted": len(metrics) - skipped, "metrics_skipped": skipped}
 
-
 def _parse_epoch(ts):
     if not ts:
         return None
@@ -148,8 +146,7 @@ def _parse_epoch(ts):
     except (TypeError, ValueError, OSError):
         return None
 
-
-def start_integrations_withings_sync(user_id, access_token, db=None):
+def start_integrations_withings_sync(user_id, access_token):
     async def _sync(session):
         return await sync_withings_data(user_id, access_token, session)
     return start_wearable_sync(user_id, "withings", _sync,

@@ -1,5 +1,4 @@
 import re
-
 from services.metric_lens import parse_optimal_range
 
 SI_PREFIX = {
@@ -133,10 +132,6 @@ def convert_unit_with_conversions(value: float, from_unit: str, to_unit: str, co
 
 def scale_norm_to_metric(norm_value: float | None, norm_unit: str | None,
                          metric_unit: str | None, conversions: dict | None = None) -> float | None:
-    """Scale a value from norm_unit into metric_unit. Used to pre-convert norm
-    percentiles/optimal into the user's display unit so the frontend renders
-    raw numbers without re-doing the math.
-    """
     if norm_value is None:
         return None
     nu = normalise_unit_string(norm_unit)
@@ -158,16 +153,7 @@ def scale_norm_to_metric(norm_value: float | None, norm_unit: str | None,
             return norm_value * norm_conv[mu]
     return None
 
-
 def scale_norm_for_display(norm: dict, display_unit: str | None) -> dict:
-    """Return a copy of a norm payload with percentiles and optimal-range
-    numbers pre-converted into display_unit. Adds optimal_lo/optimal_hi as
-    numbers (kind preserved) and rewrites norm.unit to display_unit on success.
-
-    The frontend then renders raw values without any conversion math. If the
-    norm and display units are incompatible the original norm is returned
-    unchanged.
-    """
     if not isinstance(norm, dict):
         return norm
     src_unit = norm.get("unit")
@@ -195,10 +181,6 @@ def scale_norm_for_display(norm: dict, display_unit: str | None) -> dict:
 def _attach_optimal_bounds(norm: dict, value_unit: str | None,
                            conversions: dict | None = None,
                            source_unit: str | None = None) -> dict:
-    """Parse optimal_range string into optimal_lo/optimal_hi numeric fields in
-    the value's unit. If conversions provided and source_unit differs, scale
-    the parsed numbers as well.
-    """
     out = dict(norm)
     parsed = parse_optimal_range(norm.get("optimal_range"))
     if not parsed:

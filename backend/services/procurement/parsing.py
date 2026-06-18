@@ -9,7 +9,6 @@ from services.health_utils import clean_text
 from services.procurement.common import BAD_STOCK_WORDS, GOOD_STOCK_WORDS, coerce_float, coerce_int
 from services.procurement.ranking import extract_forms, extract_ingredient_hints, parse_product_form
 
-
 DEFAULT_CURRENCY_SYMBOLS = {
     "NZ$": "NZD",
     "AU$": "AUD",
@@ -19,7 +18,6 @@ DEFAULT_CURRENCY_SYMBOLS = {
     "£": "GBP",
     "€": "EUR",
 }
-
 
 def parse_price(text: str, default_currency: str, symbol_map: dict[str, str] | None = None) -> tuple[float | None, str | None]:
     symbols = symbol_map or DEFAULT_CURRENCY_SYMBOLS
@@ -36,7 +34,6 @@ def parse_price(text: str, default_currency: str, symbol_map: dict[str, str] | N
         currency = default_currency
     return coerce_float(match.group(2).replace(",", "")), currency
 
-
 def parse_rating(text: str) -> float | None:
     clean = text.lower()
     match = re.search(r"([0-5](?:\.\d+)?)\s*(?:out of 5|/5|stars?)", clean)
@@ -44,12 +41,10 @@ def parse_rating(text: str) -> float | None:
         return coerce_float(match.group(1))
     return None
 
-
 def parse_review_count(text: str) -> int | None:
     clean = text.lower()
     match = re.search(r"([\d,]+)\s*(?:reviews?|ratings?)", clean)
     return coerce_int(match.group(1).replace(",", "")) if match else None
-
 
 def parse_availability(text: str) -> str | None:
     clean = text.lower()
@@ -61,13 +56,11 @@ def parse_availability(text: str) -> str | None:
             return word
     return None
 
-
 def availability_from_offer(value: Any) -> str | None:
     if not value:
         return None
     text = str(value).split("/")[-1].replace("_", " ").lower()
     return text or None
-
 
 def parse_servings(text: str) -> tuple[int | None, str | None]:
     patterns = (
@@ -80,7 +73,6 @@ def parse_servings(text: str) -> tuple[int | None, str | None]:
             unit = match.group(2) if len(match.groups()) >= 2 and match.group(2) else match.group(1)
             return coerce_int(match.group(1)), unit
     return None, None
-
 
 def parse_dose(text: str) -> tuple[float | None, str | None]:
     match = re.search("\\b(\\d[\\d,]*(?:\\.\\d+)?)\\s*(mcg|\\u00b5g|ug|mg|g|iu)\\b", text.lower())
@@ -97,7 +89,6 @@ def parse_dose(text: str) -> tuple[float | None, str | None]:
     if unit == "iu":
         return None, "IU"
     return amount, "mg"
-
 
 def product_from_text(
     *,
@@ -141,7 +132,6 @@ def product_from_text(
         "raw_data": raw_data,
     }
 
-
 def first_text(node: Any, selectors: tuple[str, ...]) -> str | None:
     if node is None:
         return None
@@ -152,7 +142,6 @@ def first_text(node: Any, selectors: tuple[str, ...]) -> str | None:
             if text:
                 return text
     return None
-
 
 def rating_text(node: Any) -> str | None:
     if node is None:
@@ -166,7 +155,6 @@ def rating_text(node: Any) -> str | None:
             return text
     return None
 
-
 def nearest_product_card(anchor: Any) -> Any:
     node = anchor
     for _ in range(7):
@@ -177,7 +165,6 @@ def nearest_product_card(anchor: Any) -> Any:
         if "product" in classes or "cell" in classes or "list" in classes or "tile" in classes:
             return node
     return anchor.parent
-
 
 def image_url(node: Any, base_url: str) -> str | None:
     if node is None:
@@ -195,7 +182,6 @@ def image_url(node: Any, base_url: str) -> str | None:
             return value
     return None
 
-
 def meta_image(soup: BeautifulSoup, base_url: str) -> str | None:
     for selector in ("meta[property='og:image']", "meta[name='twitter:image']", "link[rel='image_src']"):
         node = soup.select_one(selector)
@@ -205,7 +191,6 @@ def meta_image(soup: BeautifulSoup, base_url: str) -> str | None:
         if value:
             return value
     return None
-
 
 def best_srcset_url(srcset: str | None, base_url: str) -> str | None:
     if not srcset:
@@ -221,7 +206,6 @@ def best_srcset_url(srcset: str | None, base_url: str) -> str | None:
             return value
     return None
 
-
 def normalise_asset_url(value: Any, base_url: str) -> str | None:
     text = str(value or "").strip()
     if not text or text.startswith("data:"):
@@ -229,7 +213,6 @@ def normalise_asset_url(value: Any, base_url: str) -> str | None:
     if text.startswith("//"):
         return f"https:{text}"
     return urljoin(base_url, text)
-
 
 def json_ld_product(soup: BeautifulSoup) -> dict[str, Any] | None:
     for script in soup.select("script[type='application/ld+json']"):
@@ -245,7 +228,6 @@ def json_ld_product(soup: BeautifulSoup) -> dict[str, Any] | None:
                 return obj
     return None
 
-
 def flatten_json_ld(data: Any) -> list[Any]:
     if isinstance(data, list):
         out = []
@@ -257,17 +239,14 @@ def flatten_json_ld(data: Any) -> list[Any]:
         return [data, *flatten_json_ld(graph)] if graph else [data]
     return []
 
-
 def json_type_is(data: dict[str, Any], name: str) -> bool:
     raw = data.get("@type")
     if isinstance(raw, list):
         return name in raw
     return raw == name
 
-
 def json_value(data: dict[str, Any] | None, key: str) -> Any:
     return data.get(key) if isinstance(data, dict) else None
-
 
 def json_ld_offer(product: dict[str, Any] | None) -> dict[str, Any]:
     offers = json_value(product, "offers") or {}
@@ -275,18 +254,15 @@ def json_ld_offer(product: dict[str, Any] | None) -> dict[str, Any]:
         offers = offers[0] if offers else {}
     return offers if isinstance(offers, dict) else {}
 
-
 def json_ld_aggregate(product: dict[str, Any] | None) -> dict[str, Any]:
     aggregate = json_value(product, "aggregateRating") or {}
     return aggregate if isinstance(aggregate, dict) else {}
-
 
 def json_ld_brand(product: dict[str, Any] | None) -> str | None:
     brand = json_value(product, "brand")
     if isinstance(brand, dict):
         brand = brand.get("name")
     return clean_text(brand) if brand else None
-
 
 def json_ld_image(product: dict[str, Any] | None) -> str | None:
     image = json_value(product, "image")
@@ -296,7 +272,6 @@ def json_ld_image(product: dict[str, Any] | None) -> str | None:
         image = image.get("url")
     return image or None
 
-
 def json_ld_barcode(product: dict[str, Any] | None) -> str | None:
     for key in ("gtin14", "gtin13", "gtin12", "gtin8", "gtin", "ean", "upc", "isbn"):
         value = json_value(product, key)
@@ -305,18 +280,15 @@ def json_ld_barcode(product: dict[str, Any] | None) -> str | None:
             return code
     return None
 
-
 def canonical_url(soup: BeautifulSoup) -> str | None:
     link = soup.select_one("link[rel='canonical']")
     return link.get("href") if link else None
-
 
 def section_after_heading(text: str, heading: str, limit: int) -> str | None:
     idx = text.lower().find(heading.lower())
     if idx < 0:
         return None
     return text[idx:idx + limit]
-
 
 def normalise_gtin(value: Any) -> str | None:
     digits = re.sub(r"\D", "", str(value or ""))
@@ -326,7 +298,6 @@ def normalise_gtin(value: Any) -> str | None:
     if not _gtin_check_digit_ok(code):
         return None
     return code
-
 
 def _gtin_check_digit_ok(code: str) -> bool:
     if len(code) < 2 or not code.isdigit():

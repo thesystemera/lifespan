@@ -6,7 +6,6 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from db.database import Base
 
-
 class ProcurementMasterProduct(Base):
     __tablename__ = "procurement_master_products"
 
@@ -27,7 +26,6 @@ class ProcurementMasterProduct(Base):
         Index("idx_procurement_master_signature", "match_signature"),
         Index("idx_procurement_master_canonical", "canonical_key"),
     )
-
 
 class ProcurementProduct(Base):
     __tablename__ = "procurement_products"
@@ -69,7 +67,6 @@ class ProcurementProduct(Base):
         Index("idx_procurement_product_barcode", "barcode"),
     )
 
-
 class ProcurementSearchCache(Base):
     __tablename__ = "procurement_search_cache"
 
@@ -91,7 +88,6 @@ class ProcurementSearchCache(Base):
         UniqueConstraint("provider", "locale", "query_key", name="uq_procurement_search_provider_locale_query"),
         Index("idx_procurement_search_expiry", "provider", "locale", "expires_at"),
     )
-
 
 class ProcurementRecommendation(Base):
     __tablename__ = "procurement_recommendations"
@@ -115,7 +111,6 @@ class ProcurementRecommendation(Base):
         Index("idx_procurement_recommendation_user_status", "user_id", "status", "created_at"),
         Index("idx_procurement_recommendation_user_canonical", "user_id", "canonical_key", "status"),
     )
-
 
 class ProcurementProviderPreference(Base):
     __tablename__ = "procurement_provider_preferences"

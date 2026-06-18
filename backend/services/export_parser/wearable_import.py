@@ -19,7 +19,6 @@ from services.health_utils import extract_scalar_value
 
 settings = get_settings()
 
-
 def _extract_zip_worker(
     zip_path: str,
     dest: str,
@@ -53,7 +52,6 @@ def _extract_zip_worker(
                 })
         progress("unzipped", {"path": dest, "current": total, "total": total, "archive_total": len(zf.filelist)})
 
-
 def _extract_zip_member_worker(
     zip_path: str,
     dest: str,
@@ -80,7 +78,6 @@ def _extract_zip_member_worker(
         })
         progress("unzipped", {"path": dest, "current": 1, "total": 1, "archive_total": len(zf.filelist)})
         return extracted_path
-
 
 async def extract_zip_with_progress(
     zip_path: str,
@@ -110,7 +107,6 @@ async def extract_zip_with_progress(
         await emit_import_stage(emit, stages, stage, detail)
     await task
 
-
 async def extract_zip_member_with_progress(
     zip_path: str,
     dest: str,
@@ -139,7 +135,6 @@ async def extract_zip_member_with_progress(
         stage, detail = item
         await emit_import_stage(emit, stages, stage, detail)
     return await task
-
 
 def build_metric_insert_rows(
     records: list[dict[str, Any]],

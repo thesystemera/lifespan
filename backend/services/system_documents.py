@@ -22,7 +22,6 @@ _DOC_TITLES = {
     "acceptable-use": "Acceptable Use Policy",
 }
 
-
 async def _ensure_system_user():
     async with async_session_maker() as db:
         existing = await db.get(User, SYSTEM_USER_ID)

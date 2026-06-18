@@ -191,7 +191,7 @@ You have access to the user's complete health database through tools. Use them s
 - query_metrics with ALL relevant types in ONE call
 - query_chat_history to see recent chat topics and concerns
 - query_chat_history to read full conversation content if relevant
-- query_supplements, query_documents — call each ONCE
+- query_tracked (kind='supplements'), query_documents — call each ONCE
 - admin_records(action="describe") if you need to understand any schema
 
 {type_config['focus']}{specialty_hint}
@@ -464,4 +464,3 @@ async def _create_report(args: dict, user_id: str, db: AsyncSession) -> dict:
 
 from services.chat_tools import register_tool
 register_tool("generate_report", _create_report)
-

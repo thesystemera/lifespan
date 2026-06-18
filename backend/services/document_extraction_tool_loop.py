@@ -52,7 +52,6 @@ REGIONS: dict[str, tuple[float, float, float, float]] = {
     "bottom_right": (0.62, 0.62, 1.0, 1.0),
 }
 
-
 def _schema(raw: dict) -> types.Schema:
     type_map = {
         "string": "STRING",
@@ -76,7 +75,6 @@ def _schema(raw: dict) -> types.Schema:
     if "items" in raw:
         kwargs["items"] = _schema(raw["items"])
     return types.Schema(**kwargs)
-
 
 def _tools() -> list[types.Tool]:
     overview_declaration = types.FunctionDeclaration(
@@ -134,7 +132,6 @@ def _tools() -> list[types.Tool]:
     )
     return [types.Tool(function_declarations=[overview_declaration, region_declaration])]
 
-
 def _visual_page_count(pdfs: list[tuple[bytes, str]], images: list[tuple[bytes, str]]) -> int:
     count = 0
     for data, _mime in pdfs:
@@ -144,7 +141,6 @@ def _visual_page_count(pdfs: list[tuple[bytes, str]], images: list[tuple[bytes, 
         finally:
             doc.close()
     return count + len(images)
-
 
 def _clamp_bbox(values: list[Any] | None, region: str | None) -> tuple[float, float, float, float]:
     if isinstance(values, list) and len(values) == 4:
@@ -158,14 +154,12 @@ def _clamp_bbox(values: list[Any] | None, region: str | None) -> tuple[float, fl
         y1, y2 = 0.0, 1.0
     return x1, y1, x2, y2
 
-
 def _jpeg_bytes(img: Image.Image) -> bytes:
     if img.mode != "RGB":
         img = img.convert("RGB")
     out = io.BytesIO()
     img.save(out, format="JPEG", quality=settings.EXTRACTION_TOOL_LOOP_JPEG_QUALITY)
     return out.getvalue()
-
 
 def _overview_max_pages(args: dict[str, Any], total_pages: int) -> int:
     configured = max(1, int(settings.EXTRACTION_TOOL_LOOP_OVERVIEW_MAX_PAGES))
@@ -179,7 +173,6 @@ def _overview_max_pages(args: dict[str, Any], total_pages: int) -> int:
             requested = configured
     return max(1, min(total_pages, configured, requested))
 
-
 def _overview_thumb(img: Image.Image) -> Image.Image:
     if img.mode != "RGB":
         img = img.convert("RGB")
@@ -187,7 +180,6 @@ def _overview_thumb(img: Image.Image) -> Image.Image:
     max_height = max(120, int(settings.EXTRACTION_TOOL_LOOP_OVERVIEW_THUMB_MAX_HEIGHT))
     img.thumbnail((width, max_height), Image.Resampling.LANCZOS)
     return img
-
 
 def _labelled_overview_thumb(img: Image.Image, page_number: int) -> Image.Image:
     label = f"Page {page_number}"
@@ -208,7 +200,6 @@ def _labelled_overview_thumb(img: Image.Image, page_number: int) -> Image.Image:
     tile.paste(img, ((tile_width - img.width) // 2, label_height + border))
     return tile
 
-
 def _render_pdf_page_overview_thumb(data: bytes, page_index: int, page_number: int) -> Image.Image:
     dpi = max(12, int(settings.EXTRACTION_TOOL_LOOP_OVERVIEW_DPI))
     doc = fitz.open(stream=data, filetype="pdf")
@@ -221,11 +212,9 @@ def _render_pdf_page_overview_thumb(data: bytes, page_index: int, page_number: i
     finally:
         doc.close()
 
-
 def _render_image_overview_thumb(data: bytes, page_number: int) -> Image.Image:
     with Image.open(io.BytesIO(data)) as img:
         return _labelled_overview_thumb(_overview_thumb(img.copy()), page_number)
-
 
 def _compose_overview(thumbs: list[Image.Image]) -> Image.Image:
     gap = 12
@@ -253,7 +242,6 @@ def _compose_overview(thumbs: list[Image.Image]) -> Image.Image:
             x += col_widths[col] + gap
         y += row_heights[row] + gap
     return overview
-
 
 def _page_overview(args: dict[str, Any], pdfs: list[tuple[bytes, str]], images: list[tuple[bytes, str]]) -> tuple[dict, bytes | None]:
     total_pages = _visual_page_count(pdfs, images)
@@ -295,7 +283,6 @@ def _page_overview(args: dict[str, Any], pdfs: list[tuple[bytes, str]], images: 
         "height": overview.height,
     }, _jpeg_bytes(overview)
 
-
 def _render_pdf_region(data: bytes, page_index: int, bbox: tuple[float, float, float, float], scale: float) -> tuple[bytes, dict]:
     doc = fitz.open(stream=data, filetype="pdf")
     try:
@@ -314,7 +301,6 @@ def _render_pdf_region(data: bytes, page_index: int, bbox: tuple[float, float, f
     finally:
         doc.close()
 
-
 def _render_image_region(data: bytes, bbox: tuple[float, float, float, float], scale: float) -> tuple[bytes, dict]:
     img = Image.open(io.BytesIO(data))
     if img.mode != "RGB":
@@ -329,7 +315,6 @@ def _render_image_region(data: bytes, bbox: tuple[float, float, float, float], s
     if scale > 1:
         crop = crop.resize((int(crop.width * scale), int(crop.height * scale)), Image.Resampling.LANCZOS)
     return _jpeg_bytes(crop), {"width": crop.width, "height": crop.height}
-
 
 def _inspect_region(args: dict[str, Any], pdfs: list[tuple[bytes, str]], images: list[tuple[bytes, str]], crop_count: int) -> tuple[dict, bytes | None]:
     if crop_count >= settings.EXTRACTION_TOOL_LOOP_MAX_CROPS:
@@ -374,14 +359,12 @@ def _inspect_region(args: dict[str, Any], pdfs: list[tuple[bytes, str]], images:
         **meta,
     }, image
 
-
 def _entity_key(row: dict[str, Any]) -> str:
     for field in ("name", "type", "order_id", "provider"):
         value = row.get(field)
         if value:
             return str(value)
     return "row"
-
 
 def extraction_gap_reasons(extracted: dict[str, Any]) -> list[str]:
     if not isinstance(extracted, dict):
@@ -430,7 +413,6 @@ def extraction_gap_reasons(extracted: dict[str, Any]) -> list[str]:
         reasons.append("no_structured_rows_or_summary")
     return reasons[:20]
 
-
 def needs_tool_recovery(extracted: dict[str, Any], images: list[tuple[bytes, str]], pdfs: list[tuple[bytes, str]]) -> bool:
     if not settings.EXTRACTION_TOOL_LOOP_ENABLED:
         return False
@@ -445,18 +427,14 @@ def needs_tool_recovery(extracted: dict[str, Any], images: list[tuple[bytes, str
         return False
     return True
 
-
-
 def _as_float(value: Any) -> float | None:
     try:
         return float(value)
     except (TypeError, ValueError):
         return None
 
-
 def _has_value(value: Any) -> bool:
     return value not in (None, "", [])
-
 
 def _should_take_recovered(field: str, existing: Any, incoming: Any) -> bool:
     if not _has_value(incoming):
@@ -483,7 +461,6 @@ def _should_take_recovered(field: str, existing: Any, incoming: Any) -> bool:
         return True
     return False
 
-
 def _merge_items(existing: list, incoming: list, name_key: str = "name") -> list:
     rows = [row for row in existing if isinstance(row, dict)]
     by_key = {normalise_name(row.get(name_key) or ""): row for row in rows if row.get(name_key)}
@@ -504,7 +481,6 @@ def _merge_items(existing: list, incoming: list, name_key: str = "name") -> list
             if _should_take_recovered(field, target.get(field), value):
                 target[field] = value
     return rows
-
 
 def merge_tool_extraction(base: dict[str, Any], recovered: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(recovered, dict):
@@ -537,7 +513,6 @@ def merge_tool_extraction(base: dict[str, Any], recovered: dict[str, Any]) -> di
         merged.pop("_parse_error_context", None)
     return merged
 
-
 def _system_prompt() -> str:
     return f"""You are a document extraction tool-loop worker.
 
@@ -553,7 +528,6 @@ Use this canonical document extraction contract exactly:
 {build_extraction_contract()}
 
 Return strictly valid JSON only. Do not include markdown."""
-
 
 def _user_prompt(first_pass: dict[str, Any], page_count: int, gap_reasons: list[str]) -> str:
     mode = (
@@ -576,15 +550,12 @@ def _user_prompt(first_pass: dict[str, Any], page_count: int, gap_reasons: list[
         "Do not include recommendations/ads as purchased, prescribed, or user-reported items."
     )
 
-
 def _is_extraction(data: Any) -> bool:
     return isinstance(data, dict) and isinstance(data.get("extracted"), dict)
-
 
 async def _maybe_await(value):
     if hasattr(value, "__await__"):
         await value
-
 
 async def recover_tool_extraction(
     *,

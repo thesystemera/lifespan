@@ -447,4 +447,3 @@ INTEGRATIONS_HANDLERS = {
     "integrations_calendar": _integrations_calendar,
     "integrations_wearable": _integrations_wearable,
 }
-

@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.health_record import HealthMetric
@@ -14,7 +15,6 @@ from services.health_utils import (
 )
 from services.research_seed import initial_research_service
 
-
 async def lookup_research(
     name: str,
     *,
@@ -26,7 +26,6 @@ async def lookup_research(
     user_id: str,
     db: AsyncSession,
 ) -> Any:
-    """Cascade: auto_research → DB → autocomplete suggestion → None. Returns the research record, suggestion dict, or None."""
     if auto_research and research_fn is not None:
         result = await research_fn(name, db, user_id, force=force)
         return ("research", result) if result else (None, None)
@@ -41,7 +40,6 @@ async def lookup_research(
         return ("suggestion", suggestions[0])
 
     return (None, None)
-
 
 async def resolve_entity_identity(
     name: str,
@@ -78,7 +76,6 @@ async def resolve_entity_identity(
         "identity_source": "raw_name",
     }
 
-
 async def entity_research_cascade(
     name: str,
     *,
@@ -93,7 +90,6 @@ async def entity_research_cascade(
     user_id: str,
     db: AsyncSession,
 ) -> dict:
-    """Shared chat-tool research lookup: DB canonical → autocomplete suggestion → on-demand research (Rule 16 order)."""
     result = await find_fn(db, name)
     if result:
         return record_formatter(result, source="local_db")
@@ -137,11 +133,9 @@ async def entity_research_cascade(
         "message": f"No research found. The name may be misspelled or this {notfound_noun} hasn't been researched yet. Pass auto_research: true to trigger on-demand research.",
     }
 
-
 def row_source_document_ids(row) -> list:
     sid = getattr(row, "source_document_id", None)
     return [sid] if sid else []
-
 
 def merge_source_document_ids(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
     seen: set[str] = set()
@@ -158,7 +152,6 @@ def merge_source_document_ids(existing: dict[str, Any], incoming: dict[str, Any]
     if not existing.get("source_document_id") and incoming.get("source_document_id"):
         existing["source_document_id"] = incoming["source_document_id"]
 
-
 def merge_entity_meta(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
     existing["source_count"] += incoming["source_count"]
     existing["original_names"] = sorted(set(existing["original_names"]) | set(incoming["original_names"]))
@@ -166,18 +159,15 @@ def merge_entity_meta(existing: dict[str, Any], incoming: dict[str, Any]) -> Non
     if incoming.get("_created_at") and incoming["_created_at"] > existing.get("_created_at"):
         existing["_created_at"] = incoming["_created_at"]
 
-
 def fill_missing(existing: dict[str, Any], incoming: dict[str, Any], fields: tuple[str, ...]) -> None:
     for f in fields:
         if existing.get(f) in (None, "") and incoming.get(f) not in (None, ""):
             existing[f] = incoming[f]
 
-
 def take_earliest(existing: dict[str, Any], incoming: dict[str, Any], field: str) -> None:
     incoming_value = incoming.get(field)
     if incoming_value and (not existing.get(field) or incoming_value < existing[field]):
         existing[field] = incoming_value
-
 
 def merge_supply_fields(
     existing: dict[str, Any],
@@ -203,31 +193,53 @@ def merge_supply_fields(
     if supply_fn:
         existing["supply"] = supply_fn(existing)
 
-
 def merge_research_preview(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
     if incoming.get("research_preview") and not existing.get("research_preview"):
         existing["research_preview"] = incoming["research_preview"]
-
 
 def merge_notes(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
     merged = merge_note_strings(existing.get("notes"), incoming.get("notes"))
     if merged != existing.get("notes"):
         existing["notes"] = merged
 
+async def research_preview_map(db: AsyncSession, research_model, canonical_keys) -> dict[str, dict[str, Any]]:
+    """Batch quick-data lookup: stored canonical_key -> cached research preview. DB-only (no fuzzy
+    resolution, no autocomplete LLM) so read paths trust the identity already on each row."""
+    keys = {k for k in canonical_keys if k}
+    if not keys:
+        return {}
+    normalised_col = func.regexp_replace(
+        func.regexp_replace(func.lower(research_model.canonical_name), '[^a-z0-9\\s]', '', 'g'),
+        '\\s+', ' ', 'g',
+    )
+    result = await db.execute(select(research_model).where(normalised_col.in_(list(keys))))
+    out: dict[str, dict[str, Any]] = {}
+    for record in result.scalars().all():
+        preview = build_research_preview_from_record(record, "research")
+        ckey = normalise_name(record.canonical_name)
+        if ckey:
+            out.setdefault(ckey, preview)
+        for alias in (record.aliases or []):
+            akey = normalise_name(alias)
+            if akey:
+                out.setdefault(akey, preview)
+    return out
 
-async def group_and_output(
+def group_and_output(
     rows: list,
-    db: AsyncSession,
-    identity_fn: Callable[[Any, AsyncSession], Awaitable[dict[str, Any]]],
-    row_dict_fn: Callable[[Any, dict[str, Any]], dict[str, Any]],
-    group_key_fn: Callable[[Any, dict[str, Any]], str],
+    *,
+    row_dict_fn: Callable[[Any, dict[str, Any] | None], dict[str, Any]],
+    group_key_fn: Callable[[Any], str],
     merge_fn: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+    preview_map: dict[str, dict[str, Any]] | None = None,
+    preview_key_fn: Callable[[Any], str] | None = None,
 ) -> list[dict[str, Any]]:
+    preview_map = preview_map or {}
     groups: dict[str, dict[str, Any]] = {}
     for row in rows:
-        identity = await identity_fn(row, db)
-        key = group_key_fn(row, identity)
-        entry = row_dict_fn(row, identity)
+        key = group_key_fn(row)
+        preview = preview_map.get(preview_key_fn(row)) if preview_key_fn else None
+        entry = row_dict_fn(row, preview)
         if key in groups:
             groups[key] = merge_fn(groups[key], entry)
         else:
@@ -240,7 +252,6 @@ async def group_and_output(
     for item in output:
         item.pop("_created_at", None)
     return output
-
 
 def build_manual_extracted_data(
     *,
@@ -267,7 +278,6 @@ def build_manual_extracted_data(
         "_meta": meta,
     }
 
-
 def apply_field_updates(
     row,
     data,
@@ -282,7 +292,6 @@ def apply_field_updates(
         value = getattr(data, f, None)
         if value is not None:
             setattr(row, f, value if value else None)
-
 
 async def create_tracked_record(
     db: AsyncSession,
@@ -304,10 +313,6 @@ async def create_tracked_record(
     confidence: float = 1.0,
     identity: dict[str, Any] | None = None,
 ):
-    """SSOT create for supplement/medication/diagnosis records: resolve canonical identity,
-    write the backing generated document, then the tracker row. `field_values` carries the
-    domain columns (including the name attr); identity + source_document_id are filled here.
-    Pass a pre-computed `identity` to avoid resolving twice (e.g. when the caller dup-checks on it)."""
     if identity is None:
         identity = await resolve_entity_identity(name, category, db, find_fn)
     doc = await create_generated_document(
@@ -341,7 +346,6 @@ async def create_tracked_record(
     await db.refresh(row)
     return row
 
-
 async def set_entity_identity(
     db: AsyncSession,
     row,
@@ -351,12 +355,10 @@ async def set_entity_identity(
     category: str,
     find_fn: Callable[[AsyncSession, str], Awaitable[Any]],
 ) -> None:
-    """SSOT name-change for tracker rows: resolve canonical identity and apply name + canonical_*."""
     identity = await resolve_entity_identity(name, category, db, find_fn)
     setattr(row, name_attr, name)
     row.canonical_name = identity["canonical_name"]
     row.canonical_key = identity["canonical_key"]
-
 
 async def create_metric_record(
     db: AsyncSession,
@@ -371,7 +373,6 @@ async def create_metric_record(
     title_prefix: str = "Manual Metric",
     summary_prefix: str = "Manual metric",
 ):
-    """SSOT create for a manual HealthMetric + its backing generated document."""
     doc = await create_generated_document(
         db,
         user_id=user_id,

@@ -11,7 +11,6 @@ _redis_failed = False
 _redis_fail_time = 0.0
 _REDIS_RETRY_INTERVAL = get_settings().REDIS_RETRY_INTERVAL
 
-
 async def _get_redis():
     global _redis, _redis_failed, _redis_fail_time
     if _redis_failed:

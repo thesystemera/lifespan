@@ -6,12 +6,12 @@ from typing import Any
 from uuid import UUID as UUIDValue
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
 from core.locale import normalise_country, recommended_providers
-from models.health_record import SupplementStack
+from models.health_record import SupplementResearch, SupplementStack
 from models.procurement import (
     ProcurementMasterProduct,
     ProcurementProduct,
@@ -23,7 +23,7 @@ from models.user import User
 from services import logger
 from services.health_utils import clean_text, compute_supply_status, normalise_name
 from services.procurement.common import ProductProvider, ProgressCallback, as_decimal, coerce_float, coerce_int, provider_config_int, provider_error_status
-from services.procurement.iherb import IHERB_PROVIDER
+from services.procurement.providers import IHERB_PROVIDER
 from services.procurement.registry import (
     get_provider,
     known_providers,
@@ -40,7 +40,6 @@ from services.procurement.ranking import (
     ranking_snapshot_to_public,
 )
 
-
 def locale_from_user(user: User | None, explicit_locale: str | None = None) -> str:
     if explicit_locale:
         return normalise_country(explicit_locale)
@@ -50,20 +49,17 @@ def locale_from_user(user: User | None, explicit_locale: str | None = None) -> s
         return normalise_country(user.locale)
     return "US"
 
-
 def _default_provider() -> ProductProvider:
     names = _resolve_provider_names(None)
     if not names:
         raise ValueError("No procurement providers available")
     return get_provider(names[0])
 
-
 async def _load_provider_prefs(db: AsyncSession, user_id: Any) -> dict[str, bool]:
     result = await db.execute(
         select(ProcurementProviderPreference).where(ProcurementProviderPreference.user_id == user_id)
     )
     return {row.provider: row.enabled for row in result.scalars().all()}
-
 
 async def resolve_enabled_providers(db: AsyncSession, user: User, locale: str | None = None) -> dict[str, Any]:
     locale_key = locale_from_user(user, locale)
@@ -84,7 +80,6 @@ async def resolve_enabled_providers(db: AsyncSession, user: User, locale: str | 
         "available": available,
         "prefs": relevant,
     }
-
 
 async def set_provider_preference(db: AsyncSession, user_id: Any, provider: str, enabled: bool) -> dict[str, Any]:
     available = known_providers()
@@ -114,7 +109,6 @@ async def set_provider_preference(db: AsyncSession, user_id: Any, provider: str,
     await db.commit()
     return {"provider": provider, "enabled": enabled}
 
-
 async def search_products(
     db: AsyncSession,
     query: str,
@@ -138,7 +132,7 @@ async def search_products(
         products = await _products_by_ids(db, cache.product_ids or [])
         cache_state = "hit" if cache.expires_at > now else "stale"
         if (products and cache.expires_at > now) or not allow_fetch:
-            logger.shopping(
+            logger.procurement(
                 "%s search cache %s query=%r locale=%s status=%s products=%d",
                 provider.provider_name,
                 cache_state,
@@ -159,7 +153,7 @@ async def search_products(
                 "products": [_product_to_dict(p, include_raw=include_raw) for p in products],
             }
         if products:
-            logger.shopping(
+            logger.procurement(
                 "%s search cache stale query=%r locale=%s products=%d; fetching provider",
                 provider.provider_name,
                 clean_query,
@@ -168,7 +162,7 @@ async def search_products(
             )
         blocked_until = (cache.fetched_at or now) + timedelta(hours=get_settings().SCRAPER_BLOCKED_CACHE_TTL_HOURS)
         if cache.status == "blocked" and blocked_until > now:
-            logger.shopping(
+            logger.procurement(
                 "%s search blocked cache query=%r locale=%s expires=%s",
                 provider.provider_name,
                 clean_query,
@@ -186,7 +180,7 @@ async def search_products(
                 "error": cache.error,
                 "products": [],
             }
-        logger.shopping(
+        logger.procurement(
             "%s search cache empty query=%r locale=%s status=%s; fetching provider",
             provider.provider_name,
             clean_query,
@@ -195,7 +189,7 @@ async def search_products(
         )
 
     if not allow_fetch:
-        logger.shopping("%s search cache miss skipped query=%r locale=%s", provider.provider_name, clean_query, locale_key)
+        logger.procurement("%s search cache miss skipped query=%r locale=%s", provider.provider_name, clean_query, locale_key)
         return {
             "provider": provider.provider_name,
             "locale": locale_key,
@@ -206,7 +200,7 @@ async def search_products(
             "products": [],
         }
 
-    logger.shopping("%s search cache miss query=%r locale=%s refresh=%s", provider.provider_name, clean_query, locale_key, refresh)
+    logger.procurement("%s search cache miss query=%r locale=%s refresh=%s", provider.provider_name, clean_query, locale_key, refresh)
     try:
         scraped = await provider.search_products(clean_query, locale_key, progress_callback=progress_callback)
         result = await _cache_provider_products(
@@ -221,7 +215,7 @@ async def search_products(
         return result
     except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
         status = provider_error_status(e)
-        logger.shopping("%s search cache miss failed query=%r locale=%s status=%s error=%s", provider.provider_name, clean_query, locale_key, status, e)
+        logger.procurement("%s search cache miss failed query=%r locale=%s status=%s error=%s", provider.provider_name, clean_query, locale_key, status, e)
         return await _cache_provider_error(
             db,
             provider.provider_name,
@@ -230,7 +224,6 @@ async def search_products(
             status,
             str(e),
         )
-
 
 async def _cache_provider_products(
     db: AsyncSession,
@@ -275,7 +268,7 @@ async def _cache_provider_products(
         error=None,
     )
     await db.commit()
-    logger.shopping("%s search cached query=%r locale=%s products=%d", provider_name, clean_query, locale_key, len(rows))
+    logger.procurement("%s search cached query=%r locale=%s products=%d", provider_name, clean_query, locale_key, len(rows))
     return {
         "provider": provider_name,
         "locale": locale_key,
@@ -284,7 +277,6 @@ async def _cache_provider_products(
         "cache": cache_state,
         "products": [_product_to_dict(p, include_raw=include_raw) for p in rows],
     }
-
 
 async def _cache_provider_error(
     db: AsyncSession,
@@ -316,7 +308,6 @@ async def _cache_provider_error(
         "products": [],
     }
 
-
 async def get_product_detail(
     db: AsyncSession,
     provider_product_id: str,
@@ -342,14 +333,12 @@ async def get_product_detail(
     await db.refresh(row)
     return {"provider": provider.provider_name, "locale": locale_key, "cache": "refresh" if refresh else "miss", "product": _product_to_dict(row, include_raw=True)}
 
-
 def _resolve_provider_names(providers: list[str] | None) -> list[str]:
     available = known_providers()
     names = [name for name in (providers or [IHERB_PROVIDER]) if name in available]
     if not names:
         names = [IHERB_PROVIDER] if IHERB_PROVIDER in available else available[:1]
     return names
-
 
 def _aggregate_search_meta(metas: list[dict[str, Any]], query: str, locale_key: str, provider_names: list[str]) -> dict[str, Any]:
     statuses = [meta.get("status") for meta in metas]
@@ -380,7 +369,6 @@ def _aggregate_search_meta(metas: list[dict[str, Any]], query: str, locale_key: 
             for meta in metas
         },
     }
-
 
 async def find_best_value_product(
     db: AsyncSession,
@@ -426,7 +414,6 @@ async def find_best_value_product(
     ranked_all = await asyncio.to_thread(rank_products, all_products, criteria)
     return _build_recommendation(locale_key, criteria, search_meta, ranked_all, limit)
 
-
 def _build_recommendation(
     locale_key: str,
     criteria: ProductCriteria,
@@ -436,6 +423,13 @@ def _build_recommendation(
 ) -> dict[str, Any]:
     matched_candidates = [c for c in ranked_candidates if (c.get("match") or {}).get("name_matched")]
     discarded_count = len(ranked_candidates) - len(matched_candidates)
+    if not matched_candidates and ranked_candidates:
+        logger.procurement(
+            "no name match key=%r form=%r dose=%s from %d candidates; sample titles=%s",
+            criteria.canonical_key, criteria.requested_form, criteria.target_dose_mg,
+            len(ranked_candidates),
+            [(c.get("product") or {}).get("title") for c in ranked_candidates[:3]],
+        )
     candidates = [candidate_to_public(candidate) for candidate in matched_candidates]
     top = candidates[0] if candidates else None
     return {
@@ -456,7 +450,6 @@ def _build_recommendation(
         "discarded_count": discarded_count,
         "message": _recommendation_message(top, search, discarded_count),
     }
-
 
 async def search_products_multi(
     db: AsyncSession,
@@ -498,6 +491,28 @@ async def search_products_multi(
         "products": merged,
     }
 
+async def _supplement_alias_map(db: AsyncSession, canonical_keys: set[str]) -> dict[str, tuple[str, ...]]:
+    """canonical_key -> research alias names, so the matcher recognises a stack item under any
+    name iHerb sells it as (e.g. 'TMG' for Trimethylglycine). Research is the SSOT for aliases."""
+    keys = {k for k in canonical_keys if k}
+    if not keys:
+        return {}
+    normalised_col = func.regexp_replace(
+        func.regexp_replace(func.lower(SupplementResearch.canonical_name), '[^a-z0-9\\s]', '', 'g'),
+        '\\s+', ' ', 'g',
+    )
+    result = await db.execute(select(SupplementResearch).where(normalised_col.in_(list(keys))))
+    out: dict[str, tuple[str, ...]] = {}
+    for record in result.scalars().all():
+        names = tuple(record.aliases or ())
+        ckey = normalise_name(record.canonical_name)
+        if ckey:
+            out.setdefault(ckey, names)
+        for alias in (record.aliases or ()):
+            akey = normalise_name(alias)
+            if akey:
+                out.setdefault(akey, names)
+    return out
 
 async def next_best_purchase_options(
     db: AsyncSession,
@@ -539,7 +554,7 @@ async def next_best_purchase_options(
             supply_rows.append((row, supply))
     supply_rows.sort(key=lambda pair: (_supply_priority(pair[1]), pair[1].get("remaining_days") if pair[1].get("remaining_days") is not None else 9999))
     stack_rows.sort(key=lambda pair: (_supply_priority(pair[1]), pair[1].get("remaining_days") if pair[1].get("remaining_days") is not None else 9999))
-    logger.shopping("next purchases scan locale=%s low_supply=%d limit=%d", locale_key, len(supply_rows), limit)
+    logger.procurement("next purchases scan locale=%s low_supply=%d limit=%d", locale_key, len(supply_rows), limit)
 
     fetch_provider = allow_fetch or refresh
     fetch_budget = max(0, min(
@@ -549,12 +564,18 @@ async def next_best_purchase_options(
     target_rows = stack_rows
     target_limit = max(1, min(limit, 25))
     target_slice = target_rows[:target_limit]
+    alias_lookup = await _supplement_alias_map(db, {
+        row.canonical_key or normalise_name(row.canonical_name or row.supplement_name)
+        for row, _ in target_slice
+    })
     states: list[dict[str, Any]] = []
     for index, (row, supply) in enumerate(target_slice, start=1):
+        ckey = row.canonical_key or normalise_name(row.canonical_name or row.supplement_name)
         criteria = ProductCriteria(
             supplement_name=row.supplement_name,
             canonical_name=row.canonical_name or row.supplement_name,
-            canonical_key=row.canonical_key or normalise_name(row.canonical_name or row.supplement_name),
+            canonical_key=ckey,
+            aliases=alias_lookup.get(ckey, ()),
             requested_form=row.form,
             target_dose_mg=float(row.dose_mg) if row.dose_mg is not None else None,
             ranking_mode=normalise_ranking_mode(ranking_mode),
@@ -621,6 +642,14 @@ async def next_best_purchase_options(
     for state in states:
         best = state["best"]
         best["stack_item"] = _stack_item_purchase_dict(state["row"], state["supply"])
+        crit = state["criteria"]
+        top_title = ((best.get("top_candidate") or {}).get("product") or {}).get("title")
+        logger.procurement(
+            "next purchase item=%r key=%r form=%r query=%r fetched=%d matched=%d discarded=%d cache=%s status=%s top=%r",
+            state["row"].supplement_name, crit.canonical_key, crit.requested_form, state["query"],
+            len(state_products[state["index"]]), best.get("candidate_count", 0), best.get("discarded_count", 0),
+            best.get("cache"), best.get("search_status"), top_title or "(none)",
+        )
         recommendations.append(best)
 
     saved = await list_saved_recommendations(db, str(user.id), locale=locale_key)
@@ -638,7 +667,6 @@ async def next_best_purchase_options(
         "saved_recommendations": saved["recommendations"],
         "message": "No active supplements in the stack." if not stack_rows else "No low or soon-running supplements with enough supply data." if not supply_rows else None,
     }
-
 
 async def _fetch_stack_catalogs(
     states: list[dict[str, Any]],
@@ -672,7 +700,7 @@ async def _fetch_stack_catalogs(
                 products = await provider.search_products(query, locale_key, progress_callback=progress_callback)
             except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
                 status = provider_error_status(e)
-                logger.shopping(
+                logger.procurement(
                     "%s stack catalog failed query=%r locale=%s status=%s error=%s",
                     provider_name,
                     query,
@@ -696,7 +724,6 @@ async def _fetch_stack_catalogs(
             }
 
     return await asyncio.gather(*(fetch_one(state) for state in states))
-
 
 async def save_recommendation(
     db: AsyncSession,
@@ -744,7 +771,7 @@ async def save_recommendation(
     row.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(row)
-    logger.shopping(
+    logger.procurement(
         "saved recommendation supplement=%r product=%s locale=%s source=%s",
         supplement_name,
         provider_product_id,
@@ -752,7 +779,6 @@ async def save_recommendation(
         source,
     )
     return _recommendation_to_dict(row, product)
-
 
 async def list_saved_recommendations(
     db: AsyncSession,
@@ -776,7 +802,6 @@ async def list_saved_recommendations(
         "recommendations": [_recommendation_to_dict(rec, product) for rec, product in rows],
     }
 
-
 async def remove_saved_recommendation(
     db: AsyncSession,
     user_id: str,
@@ -795,9 +820,8 @@ async def remove_saved_recommendation(
     row.status = "removed"
     row.updated_at = datetime.now(timezone.utc)
     await db.commit()
-    logger.shopping("removed recommendation id=%s user=%s", recommendation_id, user_id)
+    logger.procurement("removed recommendation id=%s user=%s", recommendation_id, user_id)
     return {"id": recommendation_id, "status": row.status}
-
 
 async def _cached_product_search(
     db: AsyncSession,
@@ -809,7 +833,6 @@ async def _cached_product_search(
 ) -> dict[str, Any]:
     searches = await _cached_product_searches(db, provider, locale, [query], include_raw=include_raw)
     return searches[query]
-
 
 async def _cached_product_searches(
     db: AsyncSession,
@@ -842,7 +865,7 @@ async def _cached_product_searches(
         products = [products_by_id[str(pid)] for pid in product_ids if str(pid) in products_by_id]
         cache_state = "hit" if cache and cache.expires_at > now else "stale" if cache else "miss"
         status = "ok" if products else "not_cached"
-        logger.shopping(
+        logger.procurement(
             "cached product ranking query=%r locale=%s status=%s cache=%s products=%d",
             query,
             locale,
@@ -864,7 +887,6 @@ async def _cached_product_searches(
             "products": [_product_to_dict(product, include_raw=include_raw) for product in products],
         }
     return searches
-
 
 async def _hydrate_ranked_product_details(
     db: AsyncSession,
@@ -898,18 +920,17 @@ async def _hydrate_ranked_product_details(
             detail = await get_product_detail(db, product_id, locale, refresh=refresh, provider=provider)
         except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
             status = provider_error_status(e)
-            logger.shopping("%s detail hydrate failed product=%s locale=%s status=%s error=%s", provider.provider_name, product_id, locale, status, e)
+            logger.procurement("%s detail hydrate failed product=%s locale=%s status=%s error=%s", provider.provider_name, product_id, locale, status, e)
             if status == "blocked":
                 break
         else:
             hydrated_product = detail.get("product")
             if hydrated_product:
                 hydrated[product_id] = hydrated_product
-                logger.shopping("%s detail hydrated product=%s locale=%s", provider.provider_name, product_id, locale)
+                logger.procurement("%s detail hydrated product=%s locale=%s", provider.provider_name, product_id, locale)
     if not hydrated:
         return None
     return [hydrated.get(str(product.get("provider_product_id")), by_id.get(str(product.get("provider_product_id")), product)) for product in products]
-
 
 async def _get_search_cache(db: AsyncSession, provider: str, locale: str, query_key: str) -> ProcurementSearchCache | None:
     result = await db.execute(
@@ -920,7 +941,6 @@ async def _get_search_cache(db: AsyncSession, provider: str, locale: str, query_
         )
     )
     return result.scalar_one_or_none()
-
 
 async def _upsert_search_cache(
     db: AsyncSession,
@@ -959,7 +979,6 @@ async def _upsert_search_cache(
     await db.flush()
     return row
 
-
 def _search_raw_data(products: list[dict[str, Any]], count: int) -> dict[str, Any]:
     pages = []
     seen = set()
@@ -977,7 +996,6 @@ def _search_raw_data(products: list[dict[str, Any]], count: int) -> dict[str, An
         "count": count,
         "pages": sorted(pages, key=lambda item: item.get("page", 0)),
     }
-
 
 async def _upsert_product(
     db: AsyncSession,
@@ -1025,13 +1043,12 @@ async def _upsert_product(
         row.detail_data = data.get("detail_data")
     if query:
         existing_queries = row.search_queries or []
-        row.search_queries = sorted(set([*existing_queries, query]))
+        row.search_queries = sorted({*existing_queries, query})
     row.scraped_at = now
     row.updated_at = now
     if flush:
         await db.flush()
     return row
-
 
 def _row_match_signature(row: ProcurementProduct) -> str | None:
     brand = normalise_name(row.brand or "")
@@ -1043,18 +1060,15 @@ def _row_match_signature(row: ProcurementProduct) -> str | None:
     serving = str(row.serving_count) if row.serving_count else ""
     return "|".join([brand, key, forms, dose, serving])
 
-
 async def _master_by_barcode(db: AsyncSession, barcode: str) -> ProcurementMasterProduct | None:
     result = await db.execute(select(ProcurementMasterProduct).where(ProcurementMasterProduct.barcode == barcode))
     return result.scalar_one_or_none()
-
 
 async def _master_by_signature(db: AsyncSession, signature: str) -> ProcurementMasterProduct | None:
     result = await db.execute(
         select(ProcurementMasterProduct).where(ProcurementMasterProduct.match_signature == signature)
     )
     return result.scalars().first()
-
 
 async def _link_master_product(db: AsyncSession, row: ProcurementProduct) -> None:
     if row.barcode:
@@ -1083,7 +1097,6 @@ async def _link_master_product(db: AsyncSession, row: ProcurementProduct) -> Non
     await db.flush()
     row.master_product_id = master.id
 
-
 async def _product_by_provider_id(db: AsyncSession, provider: str, product_id: str, locale: str) -> ProcurementProduct | None:
     result = await db.execute(
         select(ProcurementProduct).where(
@@ -1093,7 +1106,6 @@ async def _product_by_provider_id(db: AsyncSession, provider: str, product_id: s
         )
     )
     return result.scalar_one_or_none()
-
 
 async def _products_by_provider_ids(
     db: AsyncSession,
@@ -1114,7 +1126,6 @@ async def _products_by_provider_ids(
     rows = result.scalars().all()
     return {row.provider_product_id: row for row in rows}
 
-
 async def _products_by_ids(db: AsyncSession, ids: list[str]) -> list[ProcurementProduct]:
     parsed = []
     for value in ids:
@@ -1128,7 +1139,6 @@ async def _products_by_ids(db: AsyncSession, ids: list[str]) -> list[Procurement
     rows = result.scalars().all()
     by_id = {str(row.id): row for row in rows}
     return [by_id[str(pid)] for pid in parsed if str(pid) in by_id]
-
 
 def _product_to_dict(row: ProcurementProduct, *, include_raw: bool = False) -> dict[str, Any]:
     data = {
@@ -1164,7 +1174,6 @@ def _product_to_dict(row: ProcurementProduct, *, include_raw: bool = False) -> d
         data["detail_data"] = row.detail_data
     return data
 
-
 def _recommendation_to_dict(row: ProcurementRecommendation, product: ProcurementProduct) -> dict[str, Any]:
     return {
         "id": str(row.id),
@@ -1182,7 +1191,6 @@ def _recommendation_to_dict(row: ProcurementRecommendation, product: Procurement
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
 
-
 def _stack_item_purchase_dict(row: SupplementStack, supply: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(row.id),
@@ -1196,14 +1204,11 @@ def _stack_item_purchase_dict(row: SupplementStack, supply: dict[str, Any]) -> d
         "supply": supply,
     }
 
-
 def _query_key(query: str) -> str:
     return hashlib.md5(normalise_name(query).encode()).hexdigest()
 
-
 def _supply_priority(supply: dict[str, Any]) -> int:
     return {"out": 0, "low": 1, "soon": 2}.get(supply.get("status"), 9)
-
 
 def _recommendation_message(top: dict[str, Any] | None, search: dict[str, Any], discarded_count: int = 0) -> str:
     if top:

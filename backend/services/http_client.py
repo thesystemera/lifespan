@@ -10,7 +10,6 @@ from services import logger
 
 _RETRYABLE = (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError)
 
-
 class RetryingHttpClient:
     log_label = "HTTP"
 
@@ -46,7 +45,6 @@ class RetryingHttpClient:
                     continue
                 raise
         raise last_err
-
 
 class GoogleApiClient(RetryingHttpClient):
     def __init__(self, credentials: Credentials):

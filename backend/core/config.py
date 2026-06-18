@@ -24,8 +24,6 @@ class Settings(BaseSettings):
         or _load_key("keys/gemini_key.txt")
     )
 
-    # -- LLM Domains: each owns its spec, temperature, and max_tokens.
-    # Change provider/model/tuning per domain via .env — zero scaffolding changes.
     LLM_EXTRACTION:              str   = "gemini:gemini-2.5-flash-lite"
     LLM_EXTRACTION_TEMPERATURE:  float = 0.0
     LLM_EXTRACTION_MAX_TOKENS:   int   = 32768
@@ -102,13 +100,10 @@ class Settings(BaseSettings):
 
     GEMINI_THINKING_BUDGET: int = -1
 
-    # Script / creative constants (not tied to a domain)
     LLM_TEMPERATURE_CREATIVE: float = 0.9
     LLM_TEMPERATURE_META:     float = 0.4
-
     LLM_TOOL_LOOP_MAX_ROUNDS: int = 20
 
-    # -- Chat history & embedding --
     CHAT_HISTORY_LOAD_LIMIT: int = 20
     CHAT_HISTORY_SEARCH_LIMIT: int = 2000
     CHAT_CONVERSATION_TITLE_CHARS: int = 60
@@ -116,22 +111,17 @@ class Settings(BaseSettings):
     CHAT_EMBED_CURRENT_CONTEXT_CHARS: int = 500
     CHAT_EMBED_PRIOR_MESSAGES: int = 3
 
-    # -- Gemini system-instruction cache --
     GEMINI_CACHE_ENABLED: bool = True
     GEMINI_CACHE_UNSUPPORTED_MODELS: list[str] = ["gemini-2.5-flash-lite"]
 
-    # -- Scratchpad / visuals --
     VISUAL_DEDUPE_SECONDS: int = 30
     SCRATCHPAD_DOCUMENT_TTL_DAYS: int = 7
 
-    # -- Integration sync concurrency --
     INTEGRATION_PARALLEL_FETCH: int = 4
 
-    # -- Vector index (Annoy) --
     VECTOR_REBUILD_THRESHOLD: int = 25
     VECTOR_TREE_COUNT: int = 10
 
-    # -- LLM Timeouts & Retries: Realtime / Chat (fail fast, immediate fallback) --
     GEMINI_CHAT_HTTP_TIMEOUT: float = 60.0
     LLM_CHAT_MAX_RETRIES: int = 0
     LLM_STREAM_TTFB_DEADLINE: float = 6.0
@@ -139,11 +129,9 @@ class Settings(BaseSettings):
     LLM_STREAM_HTTP_TIMEOUT: float = 120.0
     CONTEXT_BRAIN_TIMEOUT: float = 60.0
 
-    # -- LLM Timeouts & Retries: Research / Insights --
     GEMINI_HTTP_TIMEOUT: float = 45.0
     LLM_MAX_RETRIES: int = 0
 
-    # -- LLM General --
     LLM_MAX_CONCURRENT: int = 10
     LLM_RETRY_BACKOFF_BASE: float = 1.5
     LLM_FALLBACK_ENABLED: bool = False
@@ -248,12 +236,10 @@ class Settings(BaseSettings):
     MYPROTEIN_ENABLED: bool = True
     CHEMISTWAREHOUSE_ENABLED: bool = True
 
-    # Rate limiting
     REDIS_RETRY_INTERVAL: int = 30
     AUTH_ATTEMPTS_MAX: int = 10
     AUTH_ATTEMPTS_WINDOW: int = 900
 
-    # WebSocket ticket auth
     WS_TICKET_TTL_SECONDS: int = 30
 
     FITBIT_CLIENT_ID: str = ""
@@ -277,8 +263,6 @@ class Settings(BaseSettings):
     STRIPE_WEBHOOK_SECRET: str = ""
     STRIPE_PRICE_ID: str = ""
 
-
-    # Voice / TTS
     VOICE_DATA_DIR: str = "data/voice"
     GEMINI_CACHE_TTL: str = "86400s"
     GEMINI_CACHE_MIN_TOKENS: int = 1024
@@ -374,13 +358,11 @@ class Settings(BaseSettings):
     VOICE_EMOTIONAL_STATES: list[str] = ["angry", "disgusted", "fearful", "happy", "neutral", "sad", "surprised", "contemptuous"]
     VOICE_EMOTIONAL_COLORS: dict = {"angry": [255, 0, 0], "disgusted": [102, 51, 0], "fearful": [0, 128, 255], "happy": [255, 255, 128], "neutral": [255, 255, 255], "sad": [0, 0, 255], "surprised": [255, 165, 0], "contemptuous": [153, 0, 76]}
 
-    # Integration API clients (Drive, Calendar, wearables)
     INTEGRATION_HTTP_TIMEOUT: float = 30.0
     INTEGRATION_HTTP_RETRIES: int = 2
     INTEGRATION_HTTP_RETRY_DELAY: float = 1.0
     OAUTH_HTTP_TIMEOUT: float = 15.0
 
-    # Autocomplete / universal search cache
     AUTOCOMPLETE_DATA_DIR: str = "data/autocomplete"
     AUTOCOMPLETE_EMBED_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     AUTOCOMPLETE_EMBED_DIM: int = 384
@@ -393,7 +375,6 @@ class Settings(BaseSettings):
     AUTOCOMPLETE_JSON_BACKUPS_ENABLED: bool = True
     AUTOCOMPLETE_STATS_LOG_INTERVAL: int = 10
 
-    # Context intelligence / conversation routing brain
     CONTEXT_CACHE_ENABLED: bool = True
     CONTEXT_CACHE_SIMILARITY_THRESHOLD: float = 0.85
     CONTEXT_INITIAL_MESSAGE_COUNT: int = 4

@@ -133,10 +133,12 @@ Every LLM result gets cached — including empty ones (`suggestions: []`). The `
 
 The current tool set is registered in `services/chat_tools/__init__.py::_TOOL_ORDER`. Single source of truth — if you're guessing tool names, read that list.
 
-Per-domain entity tools follow the same shape:
-- `query_<domain>` — list/query the user's records (supplements, medications, diagnoses)
-- `manage_<domain>` — create/update/delete a record in one tool (`action` param)
-- `query_entity_research` — shared research lookup across all entity kinds (`kind="supplement" | "medication" | "diagnosis"`)
+Supplements, medications, and diagnoses are three names for ONE tracked-entity process — they share a single config-driven module (`chat_tools/chat_tracked.py`, `TRACKED_DOMAINS`) and a **two-tool** surface keyed by `kind`:
+- `query_tracked` — list the user's records for one `kind` (`"supplements" | "medications" | "diagnoses"`)
+- `manage_tracked` — create/update a record in one tool (`kind` + `action` params; `name` is fuzzy-matched on update). The param set is the union of all kinds' fields **generated from the registry**; `collect_values(kind, …)` drops any field not valid for the chosen kind, so the union is safe.
+- `query_entity_research` — shared research lookup across all entity kinds (`kind="supplement" | "medication" | "diagnosis"`), backed by the same `chat_tracked.tracked_research()`.
+
+Never re-split these into per-domain tools/files — per-kind differences live in `TRACKED_DOMAINS` as data, never as forks (Rule 27).
 
 `query_entity_research` handles all three tiers internally:
 1. `find_canonical()` — local DB exact match (fast)
@@ -262,7 +264,7 @@ Supplements, medications, and diagnoses share a common shape via `services/track
 
 **Document extraction schema is the rule:** extraction captures document-visible facts, not tracker conclusions. If a human can read or reasonably infer it from a bottle, prescription label, receipt, shipping email, discharge note, or GP note, it belongs in the extraction schema. Tracker state is mathematical or user-managed state derived from those facts.
 
-`services/document_schemas.py` is the SSOT for extracted document fields. Update `EXTRACTED_ITEM_SCHEMAS` first; extraction prompts and chat document creation descriptions must derive from it instead of hand-copying field lists. If another layer needs the same field list, expose it from this module or a small shared helper rather than duplicating it.
+`services/document_schemas.py` (`ITEM_REGISTRY`) is the SSOT for extracted fields — define a field once (`FieldSpec`: desc/type/enum/nested/`surfaces`/aliases) and every surface DERIVES it: extraction prompt (`build_extraction_contract`), chat tool params (`chat_tool_properties`), manual-create item + tracker columns (`manual_create_item`/`tracker_field_values`/`collect_values`), upload promotion (`tracker_field_plan`), update handler (`update_field_plan`), review fields. **Never hand-write a field list anywhere downstream.** ORM columns + Pydantic request models stay declared (framework needs them) but are checked by `assert_registry_matches_model`/`assert_request_model` at startup — drift fails the boot. Adding/renaming/removing a field is a one-line registry change.
 
 **Health-product supply facts are shared:** supplements and medications use the same concepts wherever applicable: `name`, `brand`, `form`, `dose_mg`, `quantity`, `frequency`, `purchase_date`, `started_at`, and `stopped_at`. `purchase_date` is the order/receipt/dispense date. `started_at` is the likely use date and should be inferred like a human would from explicit start instructions, pickup/delivery/shipping estimates, or normal delivery timing. `stopped_at` is only for explicit stop/discontinue/pause/end instructions or user lifecycle actions, never computed run-out. Remaining supply, run-out dates, active supply status, and freshness are computed from those facts, not extracted as separate LLM fields.
 
@@ -279,8 +281,9 @@ Supplements, medications, and diagnoses share a common shape via `services/track
 - `build_manual_extracted_data()` — SSOT for the manual-create document shape
 - `apply_field_updates()` — replaces long `if data.X is not None:` ladders
 - `merge_entity_meta`, `fill_missing`, `take_earliest`, `merge_supply_fields`, `merge_research_preview`, `merge_notes` — composable merge primitives
+- `find_active_tracked()` (`document_sync`) — SSOT active-duplicate lookup (canonical_key + `tracked_active_clause`). Used by every manual create (chat + router) **and** upload promotion. Never re-inline a `canonical_key` dedup query.
 
-**Per-entity (independence preserved):** schemas, DB models, endpoint paths, group key logic (`stopped:{id}` vs `resolved:{id}`), and the merge composition itself. Never copy a sibling's merge/output/extracted-data code or supply-date logic — grow the helper instead.
+**One process, three names.** Supplements/medications/diagnoses share ONE chat module (`chat_tracked.py`, `query_tracked`/`manage_tracked` keyed by `kind`), ONE upload-promotion path (`document_sync._promote_tracked`), ONE dedup, and the registry. Per-kind differences (model, name field, output fields, active semantics, stopped-doc, research model, group key `stopped:{id}` vs `resolved:{id}`) live as **data in `TRACKED_DOMAINS`/the registry — never as forks**. If you catch one of the three doing something the other two don't, that's a bug to unify, not a quirk to copy.
 
 ### 28. Tool Output Integrity — Never Trim Tool Results Going to the Model
 
@@ -314,7 +317,7 @@ Health-looking events create generated appointment `HealthDocument` rows through
 A chat tool must call the **same service-layer function the UI/router uses** — never reimplement the operation. Most chat tools do something the user can already do in the app (create a metric, add a supplement, delete a document): they shape args in, call the shared service, shape the result out, and nothing more. When a chat tool forks its own implementation it silently drifts *less capable* than the UI (e.g. a chat-created supplement skipping canonical identity resolution, or hand-rolling `extracted_data` that drifts from `EXTRACTED_ARRAY_KEYS`). Preventing that drift is the whole point of this rule.
 
 - Shared logic lives in the **service layer** — routers cannot be imported by services or other routers, so the service function is the only place both sides can meet.
-- Manual record create/update → `create_tracked_record()` / `set_entity_identity()` / `create_metric_record()` (`services/tracked_entity.py`). Research lookup → `entity_research_cascade()`. Integration lifecycle → `services/integration_helpers.py` + `services/google_oauth.handle_callback()`.
+- Manual record create/update → `create_tracked_record()` / `set_entity_identity()` / `create_metric_record()` (`services/tracked_entity.py`); dedup → `find_active_tracked()`; field collection → `collect_values()`. The chat side is `chat_tracked.py` (`manage_tracked`); the router side is `routers/health_data.py` — both call the same service functions. Research lookup → `entity_research_cascade()`. Integration lifecycle → `services/integration_helpers.py` + `services/google_oauth.handle_callback()`.
 - Per-caller differences (duplicate-response shape, title prefix, `source` label, output dict vs Pydantic model) are **parameters**, not forks.
 - Only genuinely chat-exclusive powers keep their own logic — raw record/table edits the UI forbids (`admin_records`), document editing, AI-managed memory. If the user can do it in the app, the chat tool wraps the app's code.
 
@@ -367,7 +370,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `services/health_utils.py` | `normalise_name()`, `clean_text()`, `classify_file_ext()`, `extract_scalar_value()`, `parse_iso_date()`, `validate_upload()` |
 | `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
-| `services/document_sync.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers, projection promotion |
+| `services/document_sync.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers. Unified upload promotion: `_promote_tracked()` (one path for supplements/medications/diagnoses — dedup-or-merge then insert, columns derived from the registry) + `find_active_tracked()` / `tracked_active_clause()` (SSOT active-duplicate lookup, also used by manual create). |
 | `services/document_redaction.py` | PII redaction pipeline before AI extraction |
 | `services/integration_helpers.py` | Integration lifecycle SSOT — `upsert_integration()`, `active_integration()`/`active_integrations()`, `integration_status()`, `deactivate_provider_integrations()`, `disconnect_integration_for_user()`. Used by Google + wearable routers alike |
 | `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `handle_callback()` (the one shared gmail/drive/calendar callback flow), `refresh_integration_credentials()` (DB-persisting token refresh; clients consume fresh tokens and never self-refresh) |
@@ -401,7 +404,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/system_documents.py` | Legal document seeding |
 | `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
 | `services/document_processor.py` | `process_multimodal()` extraction with other detection |
-| `services/document_schemas.py` | Document type definitions, extraction helpers |
+| `services/document_schemas.py` | **Master registry (config file) for every document type AND extracted field.** `CATEGORY_REGISTRY` (one entry per document type → label/icon/color/tier/arrays/guidance; derives `BASE_CATEGORIES`/`DOCUMENT_TYPE_META`/`CATEGORY_GUIDANCE`/`CATEGORY_EXTRACTED_ARRAYS`). `ITEM_REGISTRY` (`FieldSpec` per field per item type → desc/type/enum/nested/`surfaces`/aliases). `DOCUMENT_TYPE_FIELDS` (special types: bug_report, integrations). Consumers DERIVE — never hand-write field lists: `build_extraction_contract()`, `chat_tool_properties()`, `collect_values()`, `manual_create_item()`, `tracker_field_values()`, `tracker_field_plan()`, `update_field_plan()`, `document_type_schema()` (scoped per-type create schema), `assert_*` startup drift guards. |
 | `services/pdf_export.py` | PDF report generation |
 | `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
 | `services/semantic_cache.py` | Shared embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `normalise_ws()`, `match_semantic()` two-tier cascade. Used by `context.py` (Brain) and `research_seed.py` (autocomplete) so both caches behave identically. Storage/persistence stays per-domain. |
@@ -412,13 +415,11 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `chat_tools/__init__.py` | Tool registry. `_TOOL_ORDER` is the SSOT for tool names. `execute_tool()`, `build_gemini_tools()`, `build_openai_tools()`. |
 | `chat_tools/helpers.py` | `TABLE_MODELS`, `_model_to_dict()`, `_sanitize()`, `SORT_VALUES`, `apply_sort` |
-| `chat_tools/chat_documents.py` | `query_documents`, `create_document`, `refresh_document` |
+| `chat_tools/chat_documents.py` | `query_documents`, `query_document_schema` (scoped per-type create schema), `create_document`, `refresh_document` |
 | `chat_tools/chat_integrations.py` | `integrations_gmail`, `integrations_drive`, `integrations_calendar`, `integrations_wearable` |
 | `chat_tools/chat_metrics.py` | `query_metrics`, `query_metric_types`, `create_metric` |
-| `chat_tools/chat_supplements.py` | `query_supplements`, `manage_supplement` |
-| `chat_tools/chat_medications.py` | `query_medications`, `manage_medication` |
-| `chat_tools/chat_diagnoses.py` | `query_diagnoses`, `manage_diagnosis` |
-| `chat_tools/chat_entity_research.py` | `query_entity_research` — unified research lookup across supplement/medication/diagnosis |
+| `chat_tools/chat_tracked.py` | `query_tracked` + `manage_tracked` — ONE config-driven module (`TRACKED_DOMAINS`) for supplements/medications/diagnoses, keyed by `kind`. Also `tracked_research()` backing `query_entity_research`. Replaced `chat_supplements`/`chat_medications`/`chat_diagnoses`. |
+| `chat_tools/chat_entity_research.py` | `query_entity_research` — unified research lookup across supplement/medication/diagnosis (delegates to `chat_tracked.tracked_research`) |
 | `chat_tools/chat_procurement.py` | `query_procurement` — product search, product detail, best product, next purchases, saved recommendations; `manage_procurement` — save/remove a saved purchase pick |
 | `chat_tools/chat_norms.py` | `query_metric_norms` — percentile distributions for age/sex |
 | `chat_tools/chat_anomalies.py` | `query_metric_anomalies` — metric anomaly detection |

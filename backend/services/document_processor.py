@@ -47,7 +47,6 @@ def _empty_extraction(reason: str, raw: str | None = None) -> dict[str, Any]:
         data["_raw_preview"] = logger.preview(raw, limit=500)
     return data
 
-
 def _parse_extraction_response(text: str | None) -> dict[str, Any]:
     fallback = _empty_extraction("Empty response" if not text else "Failed to parse JSON", text)
     data = parse_llm_json(text, default=fallback)
@@ -61,13 +60,11 @@ def _parse_extraction_response(text: str | None) -> dict[str, Any]:
         logger.extractraw("extraction raw=%s", data.get("_raw_preview", ""))
     return data
 
-
 def _entity_counts(extracted: dict[str, Any]) -> dict[str, int]:
     inner = extracted.get("extracted") if isinstance(extracted, dict) else None
     if not isinstance(inner, dict):
         return {}
     return {key: len(value) for key, value in inner.items() if isinstance(value, list) and value}
-
 
 def _log_extraction_result(label: str, data: dict[str, Any]) -> None:
     logger.extract(
@@ -81,7 +78,6 @@ def _log_extraction_result(label: str, data: dict[str, Any]) -> None:
         data.get("_error"),
         _entity_counts(data),
     )
-
 
 def _build_few_shot_examples(examples: list[dict]) -> str:
     if not examples:
@@ -120,7 +116,6 @@ async def _fetch_prior_examples(db: AsyncSession, user_id: str, category: str | 
 
     return examples[:limit]
 
-
 def _dose_to_mg(*values: Any) -> float | None:
     for value in values:
         if value in (None, ""):
@@ -144,13 +139,11 @@ def _dose_to_mg(*values: Any) -> float | None:
             return parsed
     return None
 
-
 def _normalise_order_item_shape(order: dict[str, Any]) -> None:
     if order.get("total") in (None, "") and order.get("total_amount") not in (None, ""):
         order["total"] = order.get("total_amount")
     if "items" not in order or not isinstance(order.get("items"), list):
         order["items"] = []
-
 
 def _normalise_product_item_shape(item: dict[str, Any], *, order_like: bool) -> None:
     original_dose = item.get("dosage") or item.get("dose")
@@ -166,12 +159,10 @@ def _normalise_product_item_shape(item: dict[str, Any], *, order_like: bool) -> 
     item_order_like = order_like or quantity_ordered is not None or item.get("unit_price") is not None
     if supply_quantity is not None and (quantity is None or quantity <= 10):
         item["quantity"] = supply_quantity
-        quantity = supply_quantity
     elif item_order_like and quantity is not None and quantity <= 10:
         item["quantity"] = None
     for key in ("dose", "unit", "supply_quantity", "usable_supply_quantity", "quantity_ordered", "order_quantity", "unit_price", "total_amount"):
         item.pop(key, None)
-
 
 def _normalise_extraction(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict):

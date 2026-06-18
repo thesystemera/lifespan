@@ -3,9 +3,7 @@ from urllib.parse import quote_plus
 
 from services.procurement.base import BaseHtmlProvider
 
-
 CHEMIST_WAREHOUSE_PROVIDER = "chemistwarehouse"
-
 
 class ChemistWarehouseProvider(BaseHtmlProvider):
     provider_name = CHEMIST_WAREHOUSE_PROVIDER

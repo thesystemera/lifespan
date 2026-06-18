@@ -14,6 +14,7 @@ from models.integration import CalendarEventArchive, UserIntegration
 from services import logger
 from services.calendar.client_calendar import CalendarClient
 from services.document_ingest import create_generated_document
+from services.document_schemas import empty_extracted
 from services.health_utils import clean_text
 from services.processing_hub import ProgressTracker, make_group_key
 
@@ -69,7 +70,6 @@ SKIPPED_CALENDAR_SUMMARY_KEYWORDS = (
     "contacts",
 )
 
-
 def _parse_google_dt(value: dict[str, Any]) -> tuple[datetime | None, bool]:
     raw = value.get("dateTime") or value.get("date")
     if not raw:
@@ -82,12 +82,10 @@ def _parse_google_dt(value: dict[str, Any]) -> tuple[datetime | None, bool]:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt, False
 
-
 def _clean_text(value: str | None, limit: int = 4000) -> str | None:
     if not value:
         return None
     return clean_text(value, limit) or None
-
 
 def _calendar_is_syncable(calendar: dict) -> bool:
     summary = (calendar.get("summary") or "").lower()
@@ -95,7 +93,6 @@ def _calendar_is_syncable(calendar: dict) -> bool:
     if any(token in summary or token in calendar_id for token in SKIPPED_CALENDAR_SUMMARY_KEYWORDS):
         return False
     return bool(calendar.get("primary") or calendar.get("selected"))
-
 
 def _event_text(event: dict) -> str:
     return " ".join(
@@ -108,11 +105,9 @@ def _event_text(event: dict) -> str:
         )
     ).lower()
 
-
 def _is_health_event(event: dict) -> bool:
     text = _event_text(event)
     return any(keyword in text for keyword in HEALTH_EVENT_KEYWORDS)
-
 
 def _event_type(event: dict, is_health_related: bool) -> str:
     if is_health_related:
@@ -120,7 +115,6 @@ def _event_type(event: dict, is_health_related: bool) -> str:
     if event.get("attendees") or event.get("hangoutLink") or event.get("conferenceData"):
         return "meeting"
     return "calendar_event"
-
 
 def _raw_event(event: dict) -> dict:
     keys = (
@@ -139,7 +133,6 @@ def _raw_event(event: dict) -> dict:
         "recurringEventId",
     )
     return {key: event.get(key) for key in keys if key in event}
-
 
 async def _ensure_appointment_document(
     db: AsyncSession,
@@ -178,10 +171,7 @@ async def _ensure_appointment_document(
         "provider": provider,
         "confidence": 0.75,
         "extracted": {
-            "metrics": [],
-            "medications": [],
-            "supplements": [],
-            "diagnoses": [],
+            **empty_extracted(),
             "appointments": [{
                 "type": title,
                 "date": date_text,
@@ -189,9 +179,6 @@ async def _ensure_appointment_document(
                 "provider": provider,
                 "notes": notes,
             }],
-            "recommendations": [],
-            "contacts": [],
-            "orders": [],
         },
         "follow_up_required": False,
         "follow_up_details": None,
@@ -212,7 +199,6 @@ async def _ensure_appointment_document(
         recorded_at=start_at,
     )
     return True
-
 
 async def sync_calendar_events(
     user_id: str,
@@ -335,7 +321,6 @@ async def sync_calendar_events(
         return counters
     finally:
         await client.close()
-
 
 async def start_integrations_calendar_sync(
     user_id: str,

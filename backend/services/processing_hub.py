@@ -73,11 +73,9 @@ def tool_stage(prefix: str, names: list[str]) -> str:
         return prefix
     return f"{prefix}: {compact_names(names)}"
 
-
 _THOUGHT_BOUNDARY_RE = _re.compile(r"(?<=[.!?])(?:\s+|$)|[\r\n]+")
 _THOUGHT_PREFIX_RE = _re.compile(r"^[-*\u2022\d.)\s]+")
 _THOUGHT_EMIT_INTERVAL_SECONDS = 1.5
-
 
 class _ThoughtStageBuffer:
     def __init__(self, min_chars: int = 24, max_chars: int = 120):
@@ -118,7 +116,6 @@ class _ThoughtStageBuffer:
                 updates.append(clean)
         return updates
 
-
 def make_thinking_callback(tracker):
     buffer = _ThoughtStageBuffer()
     last_emit = 0.0
@@ -139,13 +136,11 @@ def make_thinking_callback(tracker):
 
     return _on_thinking
 
-
 def make_tool_start_callback(tracker):
     async def _on_tool_start(calls):
         names = [c["name"] for c in calls]
         await tracker.stage(tool_stage("Using tools", names), percent=35, detail={"tools": names})
     return _on_tool_start
-
 
 def make_llm_activity_callback(tracker, *, complete_on_end: bool = False):
     thinking = make_thinking_callback(tracker)
@@ -187,7 +182,6 @@ def make_llm_activity_callback(tracker, *, complete_on_end: bool = False):
             await tracker.completed(stage=f"{last_label} done")
 
     return _on_activity
-
 
 class ProgressTracker:
     def __init__(self, user_id: str, job_id: str, job_type: str, title: str, *,
@@ -513,7 +507,6 @@ _DOCUMENT_PROJECTION_DELETE_MODELS = {
     "diagnoses": "DiagnosisList",
 }
 
-
 def _model_change_payload(
     model_name: str,
     actions,
@@ -539,7 +532,6 @@ def _model_change_payload(
         "categories": category_list,
         "scopes": scope_list,
     }
-
 
 def document_deleted_change_payload(
     doc: HealthDocument,
@@ -585,7 +577,6 @@ def document_deleted_change_payload(
         )
 
     return all_scopes, changed_models
-
 
 _pending_mutations: dict[str, dict[str, dict]] = {}
 

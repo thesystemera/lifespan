@@ -34,11 +34,10 @@ _WEARABLE_IMPORTERS = {
     "health_connect": import_health_connect_zip,
 }
 
-
 async def _store_unique_document_file(
     db: AsyncSession,
     *,
-    user_id: str,
+    user_id: str | _uuid.UUID,
     content: bytes,
     filename: str,
 ) -> tuple[str, str] | None:
@@ -49,7 +48,6 @@ async def _store_unique_document_file(
     file_key = await storage_service.upload_bytes(content, filename, user_id)
     return file_sha256, file_key
 
-
 async def detect_wearable_export_platform(content: bytes, filename: str) -> str | None:
     ext = os.path.splitext(filename or "")[1].lower()
     if ext == ".db":
@@ -59,7 +57,6 @@ async def detect_wearable_export_platform(content: bytes, filename: str) -> str 
 
     platform = await asyncio.to_thread(detect_export_format_from_bytes, content)
     return platform if platform in _WEARABLE_IMPORTERS else None
-
 
 def _wearable_extracted_data(
     *,
@@ -98,11 +95,10 @@ def _wearable_extracted_data(
         extracted["parse_error"] = True
     return extracted
 
-
 async def ingest_document_bytes(
     db: AsyncSession,
     *,
-    user_id: str,
+    user_id: str | _uuid.UUID,
     content: bytes,
     filename: str,
     notes: str | None = None,
@@ -115,10 +111,6 @@ async def ingest_document_bytes(
     on_tool_start: Callable[[list[dict]], Awaitable[None]] | None = None,
     on_tool_end: Callable[[list[dict]], Awaitable[None]] | None = None,
 ) -> HealthDocument | None:
-    """
-    Unified document ingestion. Every file — manual upload, Gmail attachment,
-    Drive download — goes through this function.
-    """
 
     doc_id = doc_id or _uuid.uuid4()
 
@@ -243,7 +235,6 @@ async def ingest_document_bytes(
 
     return doc
 
-
 async def ingest_preparsed_document_bytes(
     db: AsyncSession,
     *,
@@ -282,7 +273,6 @@ async def ingest_preparsed_document_bytes(
         title=title,
     )
 
-
 async def create_generated_document(
     db: AsyncSession,
     *,
@@ -317,7 +307,6 @@ async def create_generated_document(
         title=title,
         storage_prefix=storage_prefix or f"{user_id}/generated",
     )
-
 
 async def ingest_wearable_export_bytes(
     db: AsyncSession,

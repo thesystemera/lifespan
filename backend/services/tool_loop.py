@@ -25,11 +25,9 @@ from services.chat_tools import TOOL_SCHEMAS, execute_tool
 from services import logger
 settings = get_settings()
 
-
 async def _maybe_await_activity(value):
     if asyncio.iscoroutine(value):
         await value
-
 
 def _build_gemini_schema(raw: dict) -> Any:
     type_map = {
@@ -60,7 +58,6 @@ def _build_gemini_schema(raw: dict) -> Any:
 
     return types.Schema(**schema_kwargs)
 
-
 def _schema_description(schema: dict) -> str:
     description = schema["description"]
     metadata = []
@@ -71,7 +68,6 @@ def _schema_description(schema: dict) -> str:
     if metadata:
         return f"{description}\n\n" + "\n".join(metadata)
     return description
-
 
 def build_gemini_tools() -> list:
     declarations = [
@@ -84,10 +80,8 @@ def build_gemini_tools() -> list:
     ]
     return [types.Tool(function_declarations=declarations)]
 
-
 def build_openai_tools() -> list[dict]:
     return [{"type": "function", "function": schema} for schema in TOOL_SCHEMAS]
-
 
 _RECOVERY_NUDGES: dict[str, str] = {
     "MALFORMED_FUNCTION_CALL": (
@@ -121,7 +115,6 @@ _NON_RETRYABLE_FINISH_REASONS = {
     "PROHIBITED_CONTENT", "SPII", "content_filter",
 }
 
-
 def _normalise_finish_reason(finish_reason: Any) -> str:
     if finish_reason is None:
         return ""
@@ -129,7 +122,6 @@ def _normalise_finish_reason(finish_reason: Any) -> str:
     if "." in s:
         s = s.rsplit(".", 1)[-1]
     return s.strip().upper() if s.isascii() and s.replace("_", "").isalnum() else s.strip()
-
 
 def _recovery_nudge_for(finish_reason: str) -> str:
     if not finish_reason:
@@ -173,15 +165,11 @@ def _build_tools_for_provider(provider: str):
     raise ValueError(f"Unknown provider: {provider}")
 
 def _ensure_provider_format(provider: str, messages: list) -> list:
-    """Convert neutral OpenAI-style dicts to provider format if needed."""
     if provider == "gemini" and messages and isinstance(messages[0], dict):
         return to_gemini_contents(messages)
     return messages
 
 def _compress_prior_gemini(messages: list, done_with_map: dict[str, str]) -> int:
-    """Replace prior function_response payloads with a compressed stub when the
-    model has signalled (via `_done_with`) that it no longer needs the raw
-    output. Returns the number of parts compressed."""
     compressed = 0
     for idx, content in enumerate(messages):
         parts = getattr(content, "parts", None)
@@ -209,7 +197,6 @@ def _compress_prior_gemini(messages: list, done_with_map: dict[str, str]) -> int
         if changed:
             messages[idx] = types.Content(role=content.role, parts=rebuilt)
     return compressed
-
 
 async def _append_tool_results(provider: str, messages: Any, tool_calls: list[dict], results: list[dict], response_text: str | None = None, model_parts: list | None = None, reasoning: str | None = None) -> Any:
     done_with_map: dict[str, str] = {}
@@ -310,13 +297,11 @@ def _args_summary(args: dict) -> str:
             parts.append(f"{k}={s}")
     return ", ".join(parts)
 
-
 def _make_history_summary(result: dict) -> dict:
     base = {"tool": result.get("tool", "unknown"), "status": result.get("status", "ok")}
     if result.get("error"):
         base["error"] = str(result["error"])[:500]
     return base
-
 
 async def run_tool_loop(
     *,

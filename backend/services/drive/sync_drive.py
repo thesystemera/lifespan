@@ -45,7 +45,6 @@ async def _gather_files_for_profiles(client: DriveClient, profiles: list[DriveSe
 async def sync_drive_files(
     user_id: str,
     credentials: Credentials,
-    db: AsyncSession,
     max_files: int = 100,
     *,
     profiles: list[DriveSearchProfile] | None = None,

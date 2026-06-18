@@ -9,7 +9,6 @@ METRIC_ROW_SOURCE_DOCUMENT_ID = 5
 METRIC_ROW_RECORDED_AT = 6
 METRIC_ROW_METADATA = 7
 
-
 def metric_row_attr(row: Any, field: str) -> Any:
     if isinstance(row, tuple):
         idx = {
@@ -24,7 +23,6 @@ def metric_row_attr(row: Any, field: str) -> Any:
         }[field]
         return row[idx]
     return getattr(row, field, None)
-
 
 def metric_row_to_dict(row: Any) -> dict[str, Any]:
     return {

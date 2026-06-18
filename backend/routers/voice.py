@@ -158,10 +158,6 @@ class _StreamEncoder:
                 pass
 
 def _make_handlers(ws):
-    """One ffmpeg per turn. Encoder spawns on first audio of the turn, dies on
-    tts_session_end. One stream_id labels every byte of the turn — orchestrator's
-    per-source start/end events become no-ops on the wire (the orchestrator owns
-    its own gate-chain ordering; the backend just collects PCM and streams opus)."""
     spatial_proc = get_instance("spatial")
     out_channels = 2 if spatial_proc else 1
     encoder: _StreamEncoder | None = None

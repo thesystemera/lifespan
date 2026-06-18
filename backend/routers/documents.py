@@ -33,7 +33,12 @@ from services.metric_anomaly_service import schedule_metric_import_backfill
 from services import logger, pdf_export, storage_service, thumbnail_service
 from services.document_processor import process_multimodal
 from services.document_redaction import redact_document
-from services.document_schemas import DOCUMENT_TYPE_META
+from services.document_schemas import (
+    DOCUMENT_TYPE_META,
+    assert_special_request_model,
+    document_type_values,
+    empty_extracted,
+)
 from services.document_ingest import (
     detect_wearable_export_platform,
     ingest_document_bytes,
@@ -97,6 +102,8 @@ class BugReportCreate(BaseModel):
     body: str
     severity: Optional[str] = None
     context: Optional[dict] = None
+
+assert_special_request_model("bug_report", BugReportCreate)
 
 def _upload_size_limit(filename: str, document_type: str | None) -> int:
     ext = os.path.splitext(filename or "")[1].lower()
@@ -246,7 +253,7 @@ async def upload_health_document(
 
 @router.get("/types")
 async def list_document_types(
-    current_user: User = Depends(get_current_user),
+    _current_user: User = Depends(get_current_user),
 ):
     out = []
     for key, meta in DOCUMENT_TYPE_META.items():
@@ -306,21 +313,14 @@ async def create_bug_report(
         "document_date": now.strftime("%Y-%m-%d"),
         "provider": "lifespan",
         "confidence": 1.0,
-        "title": data.title,
         "raw_summary": data.body[:500],
-        "body": data.body,
-        "severity": data.severity,
-        "context": data.context or {},
-        "extracted": {
-            "metrics": [],
-            "medications": [],
-            "supplements": [],
-            "diagnoses": [],
-            "appointments": [],
-            "recommendations": [],
-            "contacts": [],
-            "orders": [],
-        },
+        **document_type_values("bug_report", {
+            "title": data.title,
+            "body": data.body,
+            "severity": data.severity,
+            "context": data.context or {},
+        }),
+        "extracted": empty_extracted(),
         "_meta": {"source": "bug_report", "created_via": "api"},
     }
     content = _bug_report_markdown(data.title, data.body, data.severity, data.context, current_user.id)

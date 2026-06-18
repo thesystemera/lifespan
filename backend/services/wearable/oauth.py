@@ -18,7 +18,6 @@ WITHINGS_AUTH_URL = "https://account.withings.com/oauth2_user/authorize2"
 WITHINGS_TOKEN_URL = "https://wbsapi.withings.net/v2/oauth2"
 WITHINGS_SCOPES = "user.metrics,user.activity,user.sleepevents"
 
-
 def fitbit_authorization_url() -> tuple[str, str, str]:
     settings = get_settings()
     state = secrets.token_urlsafe(32)
@@ -33,7 +32,6 @@ def fitbit_authorization_url() -> tuple[str, str, str]:
         "code_challenge_method": "S256",
     }
     return f"{FITBIT_AUTH_URL}?{urlencode(params)}", state, code_verifier
-
 
 async def fitbit_exchange_code(code: str, code_verifier: str) -> dict:
     settings = get_settings()
@@ -52,7 +50,6 @@ async def fitbit_exchange_code(code: str, code_verifier: str) -> dict:
         resp.raise_for_status()
         return resp.json()
 
-
 async def fitbit_refresh_token(refresh_token: str) -> dict:
     settings = get_settings()
     async with httpx.AsyncClient(timeout=settings.OAUTH_HTTP_TIMEOUT) as client:
@@ -68,7 +65,6 @@ async def fitbit_refresh_token(refresh_token: str) -> dict:
         resp.raise_for_status()
         return resp.json()
 
-
 async def fitbit_revoke_token(access_token: str) -> None:
     settings = get_settings()
     async with httpx.AsyncClient(timeout=settings.OAUTH_HTTP_TIMEOUT) as client:
@@ -81,7 +77,6 @@ async def fitbit_revoke_token(access_token: str) -> None:
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         resp.raise_for_status()
-
 
 def oura_authorization_url() -> tuple[str, str, str]:
     settings = get_settings()
@@ -97,7 +92,6 @@ def oura_authorization_url() -> tuple[str, str, str]:
         "code_challenge_method": "S256",
     }
     return f"{OURA_AUTH_URL}?{urlencode(params)}", state, code_verifier
-
 
 async def oura_exchange_code(code: str, code_verifier: str) -> dict:
     settings = get_settings()
@@ -116,7 +110,6 @@ async def oura_exchange_code(code: str, code_verifier: str) -> dict:
         resp.raise_for_status()
         return resp.json()
 
-
 def withings_authorization_url() -> tuple[str, str, str]:
     settings = get_settings()
     state = secrets.token_urlsafe(32)
@@ -131,7 +124,6 @@ def withings_authorization_url() -> tuple[str, str, str]:
         "code_challenge_method": "S256",
     }
     return f"{WITHINGS_AUTH_URL}?{urlencode(params)}", state, code_verifier
-
 
 async def withings_exchange_code(code: str, code_verifier: str) -> dict:
     settings = get_settings()

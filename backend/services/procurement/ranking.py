@@ -6,7 +6,6 @@ from typing import Any
 from services.health_utils import normalise_name
 from services.procurement.common import BAD_STOCK_WORDS, GOOD_STOCK_WORDS, coerce_float, coerce_int
 
-
 @dataclass
 class ProductCriteria:
     supplement_name: str
@@ -17,7 +16,6 @@ class ProductCriteria:
     target_dose_mg: float | None = None
     ranking_mode: str = "overall"
     locale: str = "US"
-
 
 _FORM_PATTERNS = {
     "MK-7": ("mk-7", "mk7", "mk 7", "menaquinone-7", "menaquinone 7"),
@@ -36,7 +34,6 @@ _FORM_PATTERNS = {
     "Palmitoylethanolamide": ("palmitoylethanolamide", "pea"),
 }
 
-
 _PRODUCT_FORMS = {
     "powder": ("powder",),
     "capsule": ("capsule", "capsules", "cap", "caps", "vcap", "vcaps"),
@@ -46,16 +43,11 @@ _PRODUCT_FORMS = {
     "gummy": ("gummy", "gummies"),
 }
 
-
 _REVIEW_PRIOR_RATING = 4.2
-
-
 _REVIEW_PRIOR_COUNT = 80
-
 
 RANKING_MODES = ("overall", "best_value", "best_reviewed", "lowest_price", "relevance")
 RANKING_MODE_PATTERN = "^(" + "|".join(RANKING_MODES) + ")$"
-
 
 def rank_products(products: list[dict[str, Any]], criteria: ProductCriteria) -> list[dict[str, Any]]:
     mode = normalise_ranking_mode(criteria.ranking_mode)
@@ -96,7 +88,6 @@ def rank_products(products: list[dict[str, Any]], criteria: ProductCriteria) -> 
     for index, candidate in enumerate(candidates, start=1):
         candidate["rank"] = index
     return candidates
-
 
 def _base_candidate(product: dict[str, Any], criteria: ProductCriteria) -> dict[str, Any]:
     text = _product_text(product)
@@ -217,7 +208,6 @@ def _base_candidate(product: dict[str, Any], criteria: ProductCriteria) -> dict[
         "warnings": warnings,
     }
 
-
 def criteria_to_dict(criteria: ProductCriteria) -> dict[str, Any]:
     return {
         "supplement_name": criteria.supplement_name,
@@ -230,7 +220,6 @@ def criteria_to_dict(criteria: ProductCriteria) -> dict[str, Any]:
         "locale": criteria.locale,
     }
 
-
 def _identity_keys(criteria: ProductCriteria, canonical_key: str) -> list[str]:
     keys = [canonical_key]
     for name in (criteria.supplement_name, *(criteria.aliases or ())):
@@ -239,14 +228,12 @@ def _identity_keys(criteria: ProductCriteria, canonical_key: str) -> list[str]:
             keys.append(key)
     return [key for key in keys if key]
 
-
 def _token_coverage(key: str, text: str) -> float:
     tokens = [t for t in key.split() if len(t) > 1]
     if not tokens:
         return 0.0
     hits = [t for t in tokens if t in text]
     return len(hits) / len(tokens)
-
 
 def _product_text(product: dict[str, Any]) -> str:
     bits = [
@@ -262,7 +249,6 @@ def _product_text(product: dict[str, Any]) -> str:
         bits.append(raw.get("text"))
     return normalise_name(" ".join(str(bit or "") for bit in bits))
 
-
 def build_search_query(criteria: ProductCriteria) -> str:
     name = criteria.canonical_name or criteria.supplement_name
     parts = [name]
@@ -271,15 +257,12 @@ def build_search_query(criteria: ProductCriteria) -> str:
         parts.append(criteria.requested_form)
     return " ".join(part for part in parts if part)
 
-
 def _normalise_form(value: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
-
 
 def _product_form_keys(product: dict[str, Any]) -> set[str]:
     values = [*(product.get("forms") or []), product.get("product_form")]
     return {_normalise_form(value) for value in values if value}
-
 
 def _is_delivery_form(value: str | None) -> bool:
     key = _normalise_form(value)
@@ -290,14 +273,12 @@ def _is_delivery_form(value: str | None) -> bool:
         delivery_keys.update(_normalise_form(pattern) for pattern in patterns)
     return key in delivery_keys
 
-
 def _compound_trap_penalty(text: str, canonical_key: str) -> tuple[int, str]:
     if canonical_key == "glycine" and "glycinate" in text:
         return 34, "Looks like a glycinate compound rather than standalone glycine."
     if canonical_key in {"vitamin c", "ascorbic acid"} and "complex" in text and "ascorbic" not in text and "vitamin c" not in text:
         return 18, "Looks like a broad complex rather than a clear vitamin C listing."
     return 0, ""
-
 
 def _bayesian_review_score(rating: Any, review_count: Any) -> float | None:
     rating_value = coerce_float(rating)
@@ -307,18 +288,15 @@ def _bayesian_review_score(rating: Any, review_count: Any) -> float | None:
     score = ((rating_value * count) + (_REVIEW_PRIOR_RATING * _REVIEW_PRIOR_COUNT)) / (count + _REVIEW_PRIOR_COUNT)
     return round(score, 3)
 
-
 def _review_confidence(review_count: Any) -> float:
     count = max(0, coerce_int(review_count) or 0)
     if count <= 0:
         return 0.0
     return round(min(1.0, math.log10(count + 1) / 4.0), 3)
 
-
 def normalise_ranking_mode(value: str | None) -> str:
     mode = normalise_name(value or "overall").replace(" ", "_")
     return mode if mode in RANKING_MODES else "overall"
-
 
 def _ranking_value_weight(mode: str) -> float:
     return {
@@ -328,7 +306,6 @@ def _ranking_value_weight(mode: str) -> float:
         "lowest_price": 54.0,
         "relevance": 16.0,
     }.get(mode, 42.0)
-
 
 def _apply_ranking_mode_bonus(candidate: dict[str, Any], mode: str):
     value = candidate.get("value") or {}
@@ -350,7 +327,6 @@ def _apply_ranking_mode_bonus(candidate: dict[str, Any], mode: str):
             candidate["score"] += 18
             candidate["reasons"].insert(0, "Prioritised by supplement label relevance.")
 
-
 def _estimated_total_mg(product: dict[str, Any]) -> float | None:
     serving_count = coerce_int(product.get("serving_count"))
     dose_amount = coerce_float(product.get("dose_amount_mg"))
@@ -359,7 +335,6 @@ def _estimated_total_mg(product: dict[str, Any]) -> float | None:
     if product.get("product_form") == "powder" and dose_amount:
         return round(dose_amount, 4)
     return None
-
 
 def _wrong_form_conflict(requested_form_key: str, product_form_keys: set[str]) -> bool:
     conflicts = {
@@ -372,12 +347,10 @@ def _wrong_form_conflict(requested_form_key: str, product_form_keys: set[str]) -
     }
     return bool(conflicts.get(requested_form_key, set()) & product_form_keys)
 
-
 def _looks_like_bundle_or_complex(text: str, requested_form_key: str) -> bool:
     if not requested_form_key:
         return False
     return any(word in text for word in (" complex", " blend", " bundle", " multi ", " with "))
-
 
 def _candidate_reason(candidate: dict[str, Any]) -> str:
     reasons = candidate.get("reasons") or []
@@ -387,7 +360,6 @@ def _candidate_reason(candidate: dict[str, Any]) -> str:
     if warnings:
         return warnings[0]
     return "Ranked from parsed price, serving, stock, rating, and label match data."
-
 
 def candidate_to_public(candidate: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -401,14 +373,12 @@ def candidate_to_public(candidate: dict[str, Any]) -> dict[str, Any]:
         "reason": candidate.get("reason"),
     }
 
-
 def _product_dict_to_public(product: dict[str, Any]) -> dict[str, Any]:
     return {
         key: value
         for key, value in product.items()
         if key not in {"raw_data", "detail_data"}
     }
-
 
 def ranking_snapshot_to_public(snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(snapshot, dict):
@@ -417,14 +387,12 @@ def ranking_snapshot_to_public(snapshot: dict[str, Any] | None) -> dict[str, Any
         return snapshot
     return candidate_to_public(snapshot)
 
-
 def parse_product_form(text: str) -> str | None:
     clean = text.lower()
     for label, patterns in _PRODUCT_FORMS.items():
         if any(re.search(rf"\b{re.escape(pattern)}\b", clean) for pattern in patterns):
             return label
     return None
-
 
 def extract_forms(text: str) -> list[str]:
     clean = text.lower()
@@ -437,7 +405,6 @@ def extract_forms(text: str) -> list[str]:
                 forms.append(label)
                 break
     return sorted(set(forms))
-
 
 def extract_ingredient_hints(text: str) -> list[str]:
     forms = extract_forms(text)

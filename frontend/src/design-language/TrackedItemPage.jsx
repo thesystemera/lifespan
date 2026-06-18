@@ -22,6 +22,7 @@ const CSS = `
 .supp-card-main{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem}
 .supp-card-info{display:flex;flex-direction:column;gap:.15rem;flex:1;min-width:0}
 .supp-name{font-size:.95rem;color:var(--text)}
+.supp-sci{font-size:.72rem;color:var(--text-muted);font-style:italic}
 .supp-dose{font-size:.78rem;color:var(--text-muted)}
 .supp-notes{font-size:.75rem;color:var(--text-muted);margin-top:.35rem}
 .supp-summary{font-size:.78rem;color:var(--text-secondary);margin-top:.4rem;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -441,7 +442,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
                 <div className="supp-card-main">
                   <div className="supp-card-info">
                     <strong className="supp-name">{item[domain.nameField]}</strong>
-                    {secondaryName(item) && <span className="supp-dose">{secondaryName(item)}</span>}
+                    {secondaryName(item) && <span className="supp-sci">{secondaryName(item)}</span>}
                     {domain.renderItemMeta(item)}
                     {item.source_count > 1 && <span className="supp-source-count">{item.source_count} sources</span>}
                   </div>

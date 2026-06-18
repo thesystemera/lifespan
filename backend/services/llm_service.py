@@ -40,7 +40,6 @@ _LLM_DOMAIN_FIELDS = (
     "LLM_CHAT_HIGH",
 )
 
-
 class LLMTask(str, Enum):
     CHAT_TOOL_LOOP = "chat.tool_loop"
     CHAT_CACHE_CREATE = "chat.cache_create"
@@ -75,17 +74,10 @@ class LLMTask(str, Enum):
 
     UNKNOWN = "unknown"
 
-
 class LLMCircuitOpen(RuntimeError):
     pass
 
-
-# ═══════════════════════════════════════════════════════════════════
-# Domain resolver
-# ═══════════════════════════════════════════════════════════════════
-
 def resolve_llm(spec: str) -> list[tuple[str, str]]:
-    """Resolve a domain field name ("LLM_EXTRACTION") into ordered (provider, model) candidates."""
     value = getattr(get_settings(), spec)
     return [
         (entry.split(":")[0].strip(), entry.split(":")[1].strip())
@@ -93,51 +85,41 @@ def resolve_llm(spec: str) -> list[tuple[str, str]]:
         if ":" in entry
     ]
 
-
 def llm_domain_name(spec: str) -> str:
     return spec if spec in _LLM_DOMAIN_FIELDS else "LLM_UNKNOWN"
-
 
 def llm_domain_label(spec: str) -> str:
     domain = llm_domain_name(spec)
     labels = get_settings().LLM_DOMAIN_LABELS
     return labels.get(domain, domain.removeprefix("LLM_").replace("_", " ").title() + " model")
 
-
 def set_llm_activity_callback(callback: Callable[[dict], Any] | None):
     return _llm_activity_callback.set(callback)
 
-
 def reset_llm_activity_callback(token) -> None:
     _llm_activity_callback.reset(token)
-
 
 def _activity_enabled_for(spec: str) -> bool:
     domain = llm_domain_name(spec)
     return domain in set(get_settings().LLM_ACTIVITY_DOMAINS)
 
-
 def _thinking_enabled_for(spec: str) -> bool:
     domain = llm_domain_name(spec)
     return domain in set(get_settings().LLM_THINKING_DOMAINS)
-
 
 def _thinking_budget_for(spec: str) -> int:
     settings_obj = get_settings()
     domain = llm_domain_name(spec)
     return int(getattr(settings_obj, f"{domain}_THINKING_BUDGET", settings_obj.GEMINI_THINKING_BUDGET))
 
-
 async def _maybe_await(value):
     if asyncio.iscoroutine(value):
         await value
-
 
 async def _emit_llm_activity(callback: Callable[[dict], Any] | None, event: dict) -> None:
     if not callback:
         return
     await _maybe_await(callback(event))
-
 
 def _activity_payload(event_type: str, *, spec: str, task: str, **extra) -> dict:
     domain = llm_domain_name(spec)
@@ -149,9 +131,7 @@ def _activity_payload(event_type: str, *, spec: str, task: str, **extra) -> dict
         **extra,
     }
 
-
 def pick_llm(spec: str, task: str = "") -> tuple[str, str]:
-    """Return first non-circuit-open (provider, model) from spec, else primary."""
     candidates = resolve_llm(spec)
     for provider, model in candidates:
         key = _circuit_key(task, model=model, provider=provider)
@@ -162,19 +142,12 @@ def pick_llm(spec: str, task: str = "") -> tuple[str, str]:
         return provider, model
     return candidates[0] if candidates else ("gemini", "")
 
-
 def _domain_config(spec: str) -> tuple[float, int]:
-    """Return (temperature, max_tokens) owned by this domain field name."""
     s = get_settings()
     return (
         getattr(s, f"{spec}_TEMPERATURE", s.LLM_RESEARCH_TEMPERATURE),
         getattr(s, f"{spec}_MAX_TOKENS", s.LLM_RESEARCH_MAX_TOKENS),
     )
-
-
-# ═══════════════════════════════════════════════════════════════════
-# Infrastructure: Gemini client, semaphore, circuit breaker
-# ═══════════════════════════════════════════════════════════════════
 
 def _get_gemini_client(timeout: float | None = None) -> genai.Client:
     if not settings.GEMINI_API_KEY:
@@ -185,24 +158,20 @@ def _get_gemini_client(timeout: float | None = None) -> genai.Client:
         http_options=HttpOptions(timeout=timeout_ms),
     )
 
-
 def _get_semaphore():
     global _semaphore
     if _semaphore is None:
         _semaphore = asyncio.Semaphore(settings.LLM_MAX_CONCURRENT)
     return _semaphore
 
-
 def _circuit_key(task: str, model: str | None = None, provider: str | None = None) -> str:
     parts = [provider or "llm", model or "unknown", task]
     return ":".join(str(p).replace(" ", "_") for p in parts if p)
-
 
 def _status_code(err: Exception) -> int:
     if isinstance(err, httpx.HTTPStatusError):
         return err.response.status_code
     return getattr(err, "code", 0) or getattr(err, "status_code", 0) or 0
-
 
 def _check_circuit(key: str, task: str):
     state = _circuit_state.get(key)
@@ -216,12 +185,10 @@ def _check_circuit(key: str, task: str):
     remaining = int(opened_until - time.time())
     raise LLMCircuitOpen(f"{task} circuit open for {remaining}s after repeated failures: {state.get('last_error', 'unknown')}")
 
-
 def _record_success(key: str, task: str):
     if key in _circuit_state:
         _circuit_state.pop(key, None)
         logger.llm("%s circuit reset after success", task)
-
 
 def _record_failure(key: str, task: str, err: Exception):
     now = time.time()
@@ -239,10 +206,8 @@ def _record_failure(key: str, task: str, err: Exception):
             settings.LLM_CIRCUIT_COOLDOWN_SECONDS, state["last_error"],
         )
 
-
 def _log_llm_failure(task: str, attempts: int, err: Exception):
     logger.llm("%s failed after %d attempt(s): %s: %s", task, attempts, type(err).__name__, err)
-
 
 async def retry_with_backoff(
     fn,
@@ -331,11 +296,7 @@ async def retry_with_backoff(
         if isinstance(last_err, APIError):
             raise RuntimeError(f"LLM API error: {last_err}") from last_err
         raise last_err
-
-
-# ═══════════════════════════════════════════════════════════════════
-# Gemini helpers
-# ═══════════════════════════════════════════════════════════════════
+    raise RuntimeError(f"LLM call failed after {attempts} attempts")
 
 def gemini_thinking_config(model: str, extended_thinking: bool, thinking_budget: int | None = None) -> types.ThinkingConfig | None:
     if extended_thinking:
@@ -347,18 +308,11 @@ def gemini_thinking_config(model: str, extended_thinking: bool, thinking_budget:
         return None
     return types.ThinkingConfig(thinking_budget=0)
 
-
 def _is_cache_missing_error(err: Exception) -> bool:
     msg = str(err).lower()
     return "cachedcontent not found" in msg or ("cached" in msg and "permission_denied" in msg)
 
-
-# ═══════════════════════════════════════════════════════════════════
-# Internal: provider-specific stream parsers
-# ═══════════════════════════════════════════════════════════════════
-
 async def _parse_deepseek_sse_chunk(chunk_data: dict, buffers: dict, on_text, on_thinking) -> str | None:
-    """Parse one DeepSeek SSE chunk into buffers. Returns finish_reason if any."""
     choices = chunk_data.get("choices", [])
     if not choices:
         return None
@@ -403,7 +357,6 @@ async def _parse_deepseek_sse_chunk(chunk_data: dict, buffers: dict, on_text, on
 
     return choice.get("finish_reason")
 
-
 async def _stream_deepseek(
     body: dict,
     model: str,
@@ -411,7 +364,6 @@ async def _stream_deepseek(
     on_text: Callable[[str], Any] | None,
     on_thinking: Callable[[str], Any] | None,
 ) -> dict:
-    """DeepSeek SSE stream → {text, thinking, tool_calls, finish_reason}."""
     t0 = time.time()
     buffers: dict[str, Any] = {
         "text_parts": [],
@@ -490,7 +442,6 @@ async def _stream_deepseek(
 
     return result
 
-
 async def _stream_gemini(
     model: str,
     contents,
@@ -500,7 +451,6 @@ async def _stream_gemini(
     on_thinking: Callable[[str], Any] | None,
     timeout: float | None,
 ) -> dict:
-    """Gemini stream → {text, thinking, tool_calls, finish_reason}."""
     client = _get_gemini_client(timeout=timeout)
     t0 = time.time()
 
@@ -586,14 +536,8 @@ async def _stream_gemini(
                model, chunk_count, len(result["text"] or ""), len(result["thinking"] or ""), len(tool_calls), finish_reason, ttfb or 0, dt)
     return result
 
-
-# ═══════════════════════════════════════════════════════════════════
-# Message format helpers
-# ═══════════════════════════════════════════════════════════════════
-
 def _needs_gemini_conversion(messages: list) -> bool:
     return any(isinstance(m, dict) and "role" in m for m in messages[:1])
-
 
 def to_gemini_contents(messages: list) -> list:
     contents = []
@@ -635,11 +579,6 @@ def to_gemini_contents(messages: list) -> list:
             contents.append(types.Content(role="user", parts=[types.Part.from_text(text=str(content))]))
     return contents
 
-
-# ═══════════════════════════════════════════════════════════════════
-# Public API
-# ═══════════════════════════════════════════════════════════════════
-
 async def llm_chat(
     *,
     provider: str,
@@ -658,12 +597,6 @@ async def llm_chat(
     cached_content: str | None = None,
     timeout: float | None = None,
 ) -> dict:
-    """Streaming chat/tool call. Returns {text, thinking, tool_calls, finish_reason}.
-
-    Messages format depends on provider:
-    - gemini: list of types.Content (or string)
-    - deepseek: list of {"role": ..., "content": ...} dicts
-    """
     if provider == "deepseek":
         if system_prompt and messages and messages[0].get("role") != "system":
             messages = [{"role": "system", "content": system_prompt}] + messages
@@ -736,7 +669,6 @@ async def llm_chat(
 
     raise ValueError(f"Unknown provider: {provider}")
 
-
 async def _llm_generate_once(
     *,
     spec: str,
@@ -752,15 +684,11 @@ async def _llm_generate_once(
     ground_with_search: bool = False,
     on_thinking: Callable[[str], Any] | None = None,
     on_retry: Callable[[dict], Any] | None = None,
-    contents=None,           # Gemini escape hatch — brain_service.py only
-    config=None,             # Gemini escape hatch — brain_service.py only
+    contents=None,
+    config=None,
     provider_override: str | None = None,
     model_override: str | None = None,
 ) -> str | None:
-    """Single-prompt text generation. Domain spec owns provider, model, temperature, max_tokens.
-
-    contents/config are Gemini-specific escape hatches (voice brain only).
-    """
     provider, model = (provider_override, model_override) if provider_override and model_override else pick_llm(spec, task)
     temperature, max_tokens = _domain_config(spec)
     activity_callback = _llm_activity_callback.get()
@@ -918,7 +846,6 @@ async def _llm_generate_once(
 
     raise ValueError(f"Unknown provider: {provider}")
 
-
 async def llm_generate(
     *,
     spec: str,
@@ -977,7 +904,6 @@ async def llm_generate(
         raise last_err
     return None
 
-
 async def llm_json(
     prompt: str,
     *,
@@ -990,10 +916,6 @@ async def llm_json(
     on_thinking: Callable[[str], Any] | None = None,
     on_retry: Callable[[dict], Any] | None = None,
 ) -> dict | None:
-    """Single prompt → parsed JSON dict. Domain spec owns all LLM config.
-
-    `system` + `cached_content` enable the SSOT system-prompt cache: put the static
-    instructions (and any schema) in `system` and the dynamic input in `prompt`."""
     effective_spec = spec or "LLM_RESEARCH"
     text = await llm_generate(
         spec=effective_spec,
@@ -1018,11 +940,6 @@ async def llm_json(
         return parsed
     return None
 
-
-# ═══════════════════════════════════════════════════════════════════
-# Gemini: cache (provider-specific)
-# ═══════════════════════════════════════════════════════════════════
-
 async def gemini_create_cache(model: str, config, task: str = LLMTask.UNKNOWN.value):
     async def _call():
         client = _get_gemini_client()
@@ -1039,9 +956,7 @@ async def gemini_create_cache(model: str, config, task: str = LLMTask.UNKNOWN.va
         return cache
     return await retry_with_backoff(_call, task=task, max_retries=0, model=model, provider="gemini")
 
-
 _SYSTEM_CACHE_MEMO: dict[str, tuple[str | None, float]] = {}
-
 
 def _system_cache_ttl_seconds() -> float:
     raw = (settings.GEMINI_CACHE_TTL or "").strip().lower().rstrip("s")
@@ -1050,11 +965,9 @@ def _system_cache_ttl_seconds() -> float:
     except ValueError:
         return 86400.0
 
-
 def system_cache_key(system_instruction: str, *, extra: Any = None) -> str:
     payload = json.dumps({"system": system_instruction, "extra": extra}, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
-
 
 async def get_system_cache(
     spec: str,
@@ -1065,10 +978,6 @@ async def get_system_cache(
     display_prefix: str = "llm",
     task: str = LLMTask.UNKNOWN.value,
 ) -> str | None:
-    """SSOT provider system-prompt cache. Hash-keyed (changing the prompt, schema,
-    or `extra` invalidates), memoized with TTL, gemini-only. Returns the cache name,
-    or None when caching is unavailable (disabled, non-gemini, unsupported model, or
-    the static prefix is below the provider minimum) so the caller proceeds uncached."""
     if not settings.GEMINI_CACHE_ENABLED or not system_instruction:
         return None
     provider, model = pick_llm(spec, task)
@@ -1099,7 +1008,6 @@ async def get_system_cache(
         logger.llm("System cache ready key=%s name=%s", key, name)
     return name
 
-
 def gemini_generate_response_sync(model: str, contents, config, task: str = LLMTask.UNKNOWN.value):
     key = _circuit_key(task, model=model, provider="gemini")
     _check_circuit(key, task)
@@ -1119,11 +1027,6 @@ def gemini_generate_response_sync(model: str, contents, config, task: str = LLMT
         _log_llm_failure(task, 1, e)
         record_error(task, "gemini", model, dt)
         raise
-
-
-# ═══════════════════════════════════════════════════════════════════
-# Utilities: JSON parsing
-# ═══════════════════════════════════════════════════════════════════
 
 def _extract_json_substring(text: str) -> str | None:
     openers = "{["
@@ -1156,10 +1059,8 @@ def _extract_json_substring(text: str) -> str | None:
                 return text[start:i + 1]
     return None
 
-
 def _load_json_candidate(text: str) -> Any:
     return json.loads(text, strict=False)
-
 
 def _strip_trailing_json_commas(text: str) -> str:
     chars = []
@@ -1194,12 +1095,10 @@ def _strip_trailing_json_commas(text: str) -> str:
         i += 1
     return "".join(chars).strip()
 
-
 def _json_error_context(text: str, pos: int, window: int = 160) -> str:
     start = max(0, pos - window)
     end = min(len(text), pos + window)
     return text[start:end].replace("\n", " ")
-
 
 def _normalise_llm_json(data: Any, fallback: dict[str, Any]) -> dict[str, Any]:
     if isinstance(data, dict):
@@ -1224,7 +1123,6 @@ def _normalise_llm_json(data: Any, fallback: dict[str, Any]) -> dict[str, Any]:
                             except json.JSONDecodeError:
                                 pass
     return fallback
-
 
 def parse_llm_json(text: str | None, default: dict[str, Any] | None = None) -> dict[str, Any]:
     if not text:

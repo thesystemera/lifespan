@@ -20,7 +20,6 @@ from services.integration_helpers import (
 
 router = APIRouter(prefix="/integrations/calendar", tags=["calendar"])
 
-
 @router.get("/connect")
 async def calendar_connect(current_user: User = Depends(get_current_user)):
     settings = get_settings()
@@ -30,7 +29,6 @@ async def calendar_connect(current_user: User = Depends(get_current_user)):
         redirect_uri=settings.CALENDAR_REDIRECT_URI,
     )
     return {"authorization_url": auth_url}
-
 
 @router.get("/callback")
 async def calendar_callback(code: str, state: str, db: AsyncSession = Depends(get_db)):
@@ -44,11 +42,9 @@ async def calendar_callback(code: str, state: str, db: AsyncSession = Depends(ge
         error_prefix="Calendar OAuth failed",
     )
 
-
 @router.get("/status")
 async def calendar_status(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     return await integration_status(db, current_user.id, "calendar")
-
 
 @router.delete("/disconnect/{integration_id}")
 async def calendar_disconnect(
@@ -68,7 +64,6 @@ async def calendar_disconnect(
     logger.integration("calendar_disconnect id=%s email=%s", str(integration_id), integration.account_email)
     return {"status": "disconnected"}
 
-
 @router.post("/sync/{integration_id}")
 async def calendar_sync(
     integration_id: uuid.UUID,
@@ -83,7 +78,6 @@ async def calendar_sync(
 
     sync_result = await start_integrations_calendar_sync(str(current_user.id), access_token, refresh_token, db, str(integration.id))
     return {"status": "ok", **sync_result}
-
 
 @router.get("/events")
 async def list_calendar_events(

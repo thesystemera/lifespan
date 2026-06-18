@@ -1,5 +1,3 @@
-# Lifespan voice: VoicePipeline orchestrator. Sentence splitter, paralanguage extraction, proximity parsing,
-# vector cache lookup, TTS dispatch, gate chain for serial sentence ordering. Streams via _on_stream_event → WebSocket.
 import re
 import os
 import uuid
@@ -35,6 +33,7 @@ class VoicePipeline:
         self._interlude_task = asyncio.create_task(self._interlude_monitor())
         self._active = False
         self._active_user_id = None
+        self._current_domain = None
         self._prelude_played = False
         self._streaming_sem = asyncio.Semaphore(settings.VOICE_STREAMING_CONCURRENCY)
         self._streaming_count = 0
@@ -116,12 +115,8 @@ class VoicePipeline:
                 labels.append("checking your health metrics")
             elif name in {"query_documents", "show_app_view", "refresh_document"}:
                 labels.append("looking through your health documents")
-            elif name in {"query_supplements", "manage_supplement"}:
-                labels.append("checking your supplement stack")
-            elif name == "manage_medication":
-                labels.append("checking your medication list")
-            elif name == "manage_diagnosis":
-                labels.append("checking your diagnoses")
+            elif name in {"query_tracked", "manage_tracked"}:
+                labels.append("checking your supplements, medications and conditions")
             elif name == "query_entity_research":
                 labels.append("checking the health research")
             elif name in {"integrations_gmail", "integrations_drive", "integrations_calendar", "integrations_wearable"}:
@@ -876,4 +871,3 @@ class VoicePipeline:
                 sequence_group=sequence_group,
                 sequence_index=idx,
             )
-

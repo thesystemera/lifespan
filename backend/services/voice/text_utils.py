@@ -19,7 +19,6 @@ _IMG_REF_RE = re.compile(r'!\[[^\]]*\]\([^)]*\)')
 _TRAILING_PARTIAL_PROXIMITY_RE = re.compile(r'¦\s*\d*\s*(?:\.\s*\d*)?\s*$')
 _LEADING_PROXIMITY_TAIL_RE = re.compile(r'^\s*(?:\d+\s*)?(?:\.\s*\d+)?\s*¦')
 
-
 def strip_visual_markdown(text: str) -> str:
     text = text or ""
     text = _CODE_BLOCK_RE.sub('', text)
@@ -35,7 +34,6 @@ def _drop_trailing_partial_para(text: str) -> str:
         return text
     idx = text.rfind("~")
     return text[:idx] if idx >= 0 else text
-
 
 def _extract_visuals(text: str) -> list[str]:
     visuals = []

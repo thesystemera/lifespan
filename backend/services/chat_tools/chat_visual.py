@@ -114,7 +114,6 @@ def _is_duplicate_visual(user_id: str, visual_type: str, title: str) -> bool:
 def _escape_table_cell(value: Any) -> str:
     return str(value if value is not None else "").replace("|", "\\|").replace("\n", " ")
 
-
 def _markdown_table(columns: list[dict], rows: list[dict]) -> list[str]:
     if not columns:
         return []
@@ -127,7 +126,6 @@ def _markdown_table(columns: list[dict], rows: list[dict]) -> list[str]:
     for row in rows:
         lines.append("| " + " | ".join(_escape_table_cell(row.get(key)) for key in keys) + " |")
     return lines
-
 
 def _scratchpad_markdown(visual: dict, expires_at: datetime) -> str:
     title = visual.get("title") or "Scratch Pad"
@@ -160,7 +158,6 @@ def _scratchpad_markdown(visual: dict, expires_at: datetime) -> str:
 
     return "\n".join(lines)
 
-
 def _scratchpad_extracted_data(visual: dict, now: datetime, expires_at: datetime, content_md: str) -> dict:
     visual_type = visual.get("type") or "note"
     extracted = {
@@ -190,7 +187,6 @@ def _scratchpad_extracted_data(visual: dict, now: datetime, expires_at: datetime
             "rows": visual.get("rows") or [],
         }]
     return extracted
-
 
 async def _create_scratchpad_document(visual: dict, user_id: str, db: AsyncSession) -> dict:
     now = datetime.now(timezone.utc)
@@ -222,7 +218,6 @@ async def _create_scratchpad_document(visual: dict, user_id: str, db: AsyncSessi
         "recorded_at": doc.recorded_at.isoformat() if doc.recorded_at else None,
         "thumbnail_url": f"/documents/{doc.id}/thumbnail",
     }
-
 
 async def _display_visual(args: dict, user_id: str, db: AsyncSession) -> dict:
     visual_type = args.get("type")
@@ -290,7 +285,6 @@ async def _delete_scratchpad_documents(user_id: str, db: AsyncSession) -> int:
     if deleted:
         await db.commit()
     return deleted
-
 
 async def _clear_scratchpad(_args: dict, user_id: str, db: AsyncSession) -> dict:
     deleted = await _delete_scratchpad_documents(user_id, db)

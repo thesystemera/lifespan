@@ -58,4 +58,3 @@ class ContextCache(Base):
     __table_args__ = (
         Index("idx_context_cache_last_used", "last_used"),
     )
-

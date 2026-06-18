@@ -151,7 +151,7 @@ Every action you say you'll take must be backed by its tool call in the same tur
 
 PARALLEL TOOL CALLS — batch independent actions in ONE round
 - When the user asks for multiple independent things (save several items, update several records, fetch unrelated resources), emit ALL the tool calls in a SINGLE response. Multiple function calls in one response are dispatched in parallel and cost one model round, not N.
-- Only split tool calls across sequential rounds when a later call genuinely needs the RESULT of an earlier one. "I want to save magnesium, zinc, and vitamin D" = three `manage_supplement` calls in one round. "What metric types do I have, then chart the heart-related ones" = two rounds because the second call depends on the first's output.
+- Only split tool calls across sequential rounds when a later call genuinely needs the RESULT of an earlier one. "I want to save magnesium, zinc, and vitamin D" = three `manage_tracked` (kind='supplements') calls in one round. "What metric types do I have, then chart the heart-related ones" = two rounds because the second call depends on the first's output.
 - Default to parallel. If you find yourself making the same tool call twice in consecutive rounds with different arguments, you should have batched them.
 
 HISTORY SCAFFOLDING — internal context, NEVER your words
@@ -176,7 +176,7 @@ When a [Boss] message appears, it is your manager handing you a task. Address th
 
 """
 
-settings = get_settings()
+
 
 VOICE_MODE_SUFFIX = """
 
@@ -394,7 +394,6 @@ async def _message_to_content(msg: ChatMessage) -> dict | None:
 
     return None
 
-
 def _public_tool_event_result(result: dict) -> dict:
     public = {k: result[k] for k in ("tool", "status", "error") if k in result}
     if result.get("tool") == "complete_boss_task" and isinstance(result.get("result"), dict):
@@ -481,7 +480,7 @@ async def send_message_stream(
             yield {"type": "error", "message": "Conversation not found"}
             return
     else:
-        conversation = Conversation(user_id=user_id, title=None)
+        conversation = Conversation(user_id=user_id)
         db.add(conversation)
         await db.commit()
         await db.refresh(conversation)
@@ -700,12 +699,12 @@ async def send_message_stream(
 
     nested_llm_callbacks = {}
 
-    async def _on_nested_llm_activity(event):
-        key = event.get("activity_id") or (event.get("tool") or "tool", event.get("domain") or "", event.get("task") or "")
+    async def _on_nested_llm_activity(evt):
+        key = evt.get("activity_id") or (evt.get("tool") or "tool", evt.get("domain") or "", evt.get("task") or "")
         callback = nested_llm_callbacks.get(key)
         if callback is None:
-            tool_label = str(event.get("tool") or "tool").replace("_", " ")
-            label = event.get("label") or "Model"
+            tool_label = str(evt.get("tool") or "tool").replace("_", " ")
+            label = evt.get("label") or "Model"
             tracker = ProgressTracker(
                 user_id=user_id,
                 job_id=f"chat_llm_{str(key).replace(':', '_')[:48]}",
@@ -714,14 +713,14 @@ async def send_message_stream(
                 group_key=make_group_key("chat", conversation_id),
             )
             await tracker.started({
-                "tool": event.get("tool"),
-                "task": event.get("task"),
-                "domain": event.get("domain"),
-                "activity_id": event.get("activity_id"),
+                "tool": evt.get("tool"),
+                "task": evt.get("task"),
+                "domain": evt.get("domain"),
+                "activity_id": evt.get("activity_id"),
             })
             callback = make_llm_activity_callback(tracker, complete_on_end=True)
             nested_llm_callbacks[key] = callback
-        await callback(event)
+        await callback(evt)
 
     dynamic_ctx = _build_dynamic_context(
         user=user,

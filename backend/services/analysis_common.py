@@ -10,7 +10,6 @@ from models.report import HealthReport
 
 Kind = Literal["insight", "report"]
 
-
 @dataclass
 class CooldownStatus:
     blocked: bool
@@ -25,7 +24,6 @@ class CooldownStatus:
         d["last_generated_at"] = self.last_generated_at.isoformat() if self.last_generated_at else None
         return d
 
-
 async def _latest_insight(db: AsyncSession, user_id: str, type_key: str) -> HealthDocument | None:
     result = await db.execute(
         select(HealthDocument)
@@ -39,7 +37,6 @@ async def _latest_insight(db: AsyncSession, user_id: str, type_key: str) -> Heal
     )
     return result.scalar_one_or_none()
 
-
 async def _latest_report(db: AsyncSession, user_id: str, type_key: str) -> HealthReport | None:
     result = await db.execute(
         select(HealthReport)
@@ -51,7 +48,6 @@ async def _latest_report(db: AsyncSession, user_id: str, type_key: str) -> Healt
         .limit(1)
     )
     return result.scalar_one_or_none()
-
 
 async def check_cooldown(
     db: AsyncSession,
@@ -97,7 +93,6 @@ async def check_cooldown(
         last_generated_id=last_id,
         days_remaining=days_remaining,
     )
-
 
 def cooldown_409_payload(status: CooldownStatus, label: str) -> dict:
     return {

@@ -13,7 +13,6 @@ from models.health_record import HealthMetric, MetricNorm
 from services.metric_lens import get_series_unit
 from services.metric_unit_normalizer import scale_norm_for_display
 
-
 def normalise_name(name: str) -> str:
     n = name.lower().strip()
     n = _re.sub(r"[^a-z0-9\s]", "", n)
@@ -195,7 +194,6 @@ def _extract_demographics_from_text(content: str, age: int | None = None, sex: s
             sex = normalise_sex(sex_match.group(1))
 
     return age, sex
-
 
 async def get_user_demographics(db, user_id) -> dict[str, Any]:
     age = None

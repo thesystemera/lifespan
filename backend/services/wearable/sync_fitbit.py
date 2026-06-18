@@ -107,8 +107,7 @@ async def sync_fitbit_data(
         "metrics_skipped": skipped,
     }
 
-
-def start_integrations_fitbit_sync(user_id, access_token, refresh_token, db=None):
+def start_integrations_fitbit_sync(user_id, access_token):
     async def _sync(session):
         return await sync_fitbit_data(user_id, access_token, session)
     return start_wearable_sync(user_id, "fitbit", _sync,

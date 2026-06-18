@@ -11,16 +11,13 @@ MEMORY_DOC_TYPE = "memory_note"
 MEMORY_CONTENT_KEY = "content"
 MEMORY_FILENAME_KEY = "_memory_filename"
 
-
 def _memory_filename(doc: HealthDocument) -> str | None:
     ed = doc.extracted_data or {}
     return ed.get(MEMORY_FILENAME_KEY)
 
-
 def _memory_content(doc: HealthDocument) -> str:
     ed = doc.extracted_data or {}
     return ed.get(MEMORY_CONTENT_KEY) or ""
-
 
 def _select_user_memories(user_id: str):
     return select(HealthDocument).where(
@@ -28,14 +25,12 @@ def _select_user_memories(user_id: str):
         HealthDocument.document_type == MEMORY_DOC_TYPE,
     )
 
-
 async def _fetch_memory(db: AsyncSession, user_id: str, filename: str) -> HealthDocument | None:
     stmt = _select_user_memories(user_id).where(
         HealthDocument.extracted_data[MEMORY_FILENAME_KEY].astext == filename
     )
     result = await db.execute(stmt)
     return result.scalar_one_or_none()
-
 
 MEMORY_SCHEMAS = [
     {
@@ -84,7 +79,6 @@ MEMORY_SCHEMAS = [
     },
 ]
 
-
 async def _list_memories(args: dict, user_id: str, db: AsyncSession) -> list[dict]:
     sort = args.get("sort", "name")
     stmt = _select_user_memories(user_id)
@@ -109,7 +103,6 @@ async def _list_memories(args: dict, user_id: str, db: AsyncSession) -> list[dic
         rows.sort(key=lambda r: r["filename"].lower())
     return rows
 
-
 async def _read_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     filename = args["filename"]
     doc = await _fetch_memory(db, user_id, filename)
@@ -117,12 +110,10 @@ async def _read_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
         return {"filename": filename, "found": False, "content": None}
     return {"filename": filename, "content": _memory_content(doc)}
 
-
 async def _query_memories(args: dict, user_id: str, db: AsyncSession):
     if args.get("filename"):
         return await _read_memory(args, user_id, db)
     return await _list_memories(args, user_id, db)
-
 
 async def _save_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     filename = args["filename"]
@@ -153,7 +144,6 @@ async def _save_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     await db.commit()
     return {"filename": filename, "saved": True}
 
-
 async def _delete_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     filename = args["filename"]
     doc = await _fetch_memory(db, user_id, filename)
@@ -161,7 +151,6 @@ async def _delete_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
         await db.delete(doc)
         await db.commit()
     return {"deleted": True, "filename": filename}
-
 
 async def _manage_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     action = (args.get("action") or "").strip().lower()
@@ -172,7 +161,6 @@ async def _manage_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     if action == "delete":
         return await _delete_memory(args, user_id, db)
     raise ValueError(f"Unknown manage_memory action: {action!r}. Expected 'save' or 'delete'.")
-
 
 MEMORY_HANDLERS = {
     "query_memories": _query_memories,

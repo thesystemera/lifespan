@@ -8,7 +8,6 @@ from core.config import get_settings
 
 _pool: ProcessPoolExecutor | None = None
 
-
 def start_process_pool() -> ProcessPoolExecutor:
     global _pool
     if _pool is None:
@@ -20,12 +19,10 @@ def start_process_pool() -> ProcessPoolExecutor:
         )
     return _pool
 
-
 async def run_cpu_bound(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     loop = asyncio.get_running_loop()
     call = functools.partial(fn, *args, **kwargs)
     return await loop.run_in_executor(start_process_pool(), call)
-
 
 def shutdown_process_pool() -> None:
     global _pool

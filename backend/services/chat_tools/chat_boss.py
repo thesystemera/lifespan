@@ -25,14 +25,12 @@ BOSS_SCHEMAS = [
     },
 ]
 
-
 async def _boss_task_complete(args: dict, _user_id: str, _db) -> dict:
     return {
         "outcome": args.get("outcome", "success"),
         "summary": args.get("summary", ""),
         "notes": args.get("notes", ""),
     }
-
 
 BOSS_HANDLERS = {
     "complete_boss_task": _boss_task_complete,

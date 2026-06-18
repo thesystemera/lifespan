@@ -20,7 +20,6 @@ settings = get_settings()
 
 _context_index: AnnoyVectorIndex | None = None
 
-
 def _get_context_index() -> AnnoyVectorIndex:
     global _context_index
     if _context_index is None:
@@ -29,7 +28,6 @@ def _get_context_index() -> AnnoyVectorIndex:
             dim=settings.AUTOCOMPLETE_EMBED_DIM,
         )
     return _context_index
-
 
 async def hydrate_context_cache():
     if not settings.CONTEXT_INTELLIGENCE_ENABLED or not settings.CONTEXT_CACHE_ENABLED:
@@ -250,7 +248,6 @@ async def _lookup_exact_cache(context_text: str, db, mode: str = "route") -> dic
     _log_context_stats()
     return exact.payload
 
-
 async def _lookup_cache(context_text: str, embedding, db, mode: str = "route") -> dict | None:
     global _semantic_hits, _trigram_hits
     context_hash = _cache_hash(context_text, mode)
@@ -264,10 +261,10 @@ async def _lookup_cache(context_text: str, embedding, db, mode: str = "route") -
                 ContextCache.source == source,
             )
         )
-        return {row.context_hash: row for row in result.scalars().all()}
+        return {r.context_hash: r for r in result.scalars().all()}
 
-    def _trigram_of(row) -> float:
-        return trigram_similarity(current_turn, _extract_current_turn_context(row.context_text))
+    def _trigram_of(r) -> float:
+        return trigram_similarity(current_turn, _extract_current_turn_context(r.context_text))
 
     match = await match_semantic(
         _get_context_index(),
@@ -517,4 +514,3 @@ async def _llm_extract_context(
     except (OSError, ValueError, RuntimeError) as e:
         logger.error("LLM[context_brain] failed: %s: %s", type(e).__name__, e)
         return None
-

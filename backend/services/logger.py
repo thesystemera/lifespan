@@ -29,7 +29,7 @@ LOG_CATEGORIES = {
     'TRANSCRIPT': {'color': 'BLUE',                                           'enabled': True},
     'LATENCY':    {'color': 'GRAY',                                           'enabled': False},
     'STREAM':     {'color': 'CYAN',                                           'enabled': False},
-    'INFO':       {'color': 'WHITE',                                          'enabled': False},
+    'INFO':       {'color': 'WHITE',                                          'enabled': True},
     'WARNING':    {'color': 'YELLOW',                                         'enabled': True},
     'ERROR':      {'color_fg': 'WHITE',  'color_bg': 'BG_RED',                'enabled': True},
     'LLM':        {'color_fg': 'WHITE',  'color_bg': 'BG_MAGENTA',            'enabled': True},
@@ -38,14 +38,14 @@ LOG_CATEGORIES = {
     'DOCUMENT':     {'color': 'GREEN',                                          'enabled': True},
     'EXTRACT':      {'color_fg': 'BLACK',  'color_bg': 'BG_GREEN',              'enabled': True},
     'EXTRACTRAW':   {'color_fg': 'WHITE',  'color_bg': 'BG_BLUE',               'enabled': True},
-    'SHOPPING':     {'color_fg': 'BLACK',  'color_bg': 'BG_YELLOW',             'enabled': False},
+    'PROCUREMENT':  {'color_fg': 'BLACK',  'color_bg': 'BG_YELLOW',             'enabled': True},
     'UPLOAD':       {'color_fg': 'BLACK',  'color_bg': 'BG_CYAN',               'enabled': True},
-    'INTEGRATION':  {'color': 'MAGENTA',                                       'enabled': False},
+    'INTEGRATION':  {'color': 'MAGENTA',                                       'enabled': True},
     'DB':           {'color': 'GRAY',                                           'enabled': False},
     'SERVER':       {'color_fg': 'BLACK',  'color_bg': 'BG_GREEN',              'enabled': False},
     'TOOL':         {'color_fg': 'BLACK',  'color_bg': 'BG_CYAN',                'enabled': True},
-    'TOOLRAW':      {'color_fg': 'WHITE',  'color_bg': 'BG_BLUE',                'enabled': False},
-    'REDACTION':    {'color_fg': 'BLACK',  'color_bg': 'BG_YELLOW',              'enabled': False},
+    'TOOLRAW':      {'color_fg': 'WHITE',  'color_bg': 'BG_BLUE',                'enabled': True},
+    'REDACTION':    {'color_fg': 'BLACK',  'color_bg': 'BG_YELLOW',              'enabled': True},
     'THINKING':     {'color_fg': 'BLACK',  'color_bg': 'BG_MAGENTA',             'enabled': True},
     'ANOMALY':     {'color': 'GRAY',                                           'enabled': False},
     'SERVICES':    {'color_fg': 'BLACK',  'color_bg': 'BG_GREEN',              'enabled': False},
@@ -146,7 +146,7 @@ auth = _category_logger('AUTH')
 document = _category_logger('DOCUMENT')
 extract = _category_logger('EXTRACT')
 extractraw = _category_logger('EXTRACTRAW')
-shopping = _category_logger('SHOPPING')
+procurement = _category_logger('PROCUREMENT')
 upload = _category_logger('UPLOAD')
 integration = _category_logger('INTEGRATION')
 db = _category_logger('DB')

@@ -24,6 +24,7 @@ from core.document_filesystem import (
 from db.database import async_session_maker
 from models.health_record import HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList
 from models.document import HealthDocument
+from services.document_schemas import tracker_field_plan
 from services.health_utils import (
     merge_note_strings,
     normalise_name,
@@ -149,40 +150,28 @@ async def delete_document_projections(db: AsyncSession, user_id: str | UUID, doc
 
     return deleted
 
-async def find_active_duplicate(
-    db: AsyncSession, user_id: str | UUID, name: str,
-    source_document_id: str | UUID | None = None,
-) -> SupplementStack | None:
-    norm = normalise_name(name)
-    if not norm:
+def tracked_active_clause(model_cls):
+    """Domain definition of an 'active' tracker row: diagnoses use status, the rest use stopped_at."""
+    if model_cls is DiagnosisList:
+        return DiagnosisList.status != "resolved"
+    return model_cls.stopped_at.is_(None)
+
+async def find_active_tracked(db: AsyncSession, model_cls, user_id: str | UUID, canonical_key: str):
+    """SSOT active-duplicate lookup for supplements/medications/diagnoses — used by both
+    manual create (chat + router) and upload promotion. One way to ask 'is this already tracked?'."""
+    if not canonical_key:
         return None
-    filters = [
-        SupplementStack.user_id == user_id,
-        SupplementStack.stopped_at.is_(None),
-    ]
-    if source_document_id is not None:
-        filters.append(SupplementStack.source_document_id == source_document_id)
     result = await db.execute(
-        select(SupplementStack).where(
-            *filters,
-            SupplementStack.canonical_key == norm,
+        select(model_cls).where(
+            model_cls.user_id == user_id,
+            tracked_active_clause(model_cls),
+            model_cls.canonical_key == canonical_key,
         )
     )
-    entry = result.scalars().first()
-    if entry:
-        return entry
-    result = await db.execute(
-        select(SupplementStack).where(
-            *filters,
-        )
-    )
-    for row in result.scalars().all():
-        if (row.canonical_key or normalise_name(row.supplement_name)) == norm:
-            return row
-    return None
+    return result.scalars().first()
 
 async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
-    name = (item.get("clean_name") or "").strip()
+    name = (item.get("name") or "").strip()
     if not name:
         return item
     if item.get("form") and item.get("dose_mg") and item.get("frequency"):
@@ -401,56 +390,112 @@ def _date_or_none(value) -> datetime | None:
     except (ValueError, AttributeError):
         return None
 
+_PROMOTE_COERCE = {"date": _date_or_none, "number": parse_optional_float, "integer": parse_optional_int}
+
+def _registry_row_values(item_type: str, item: dict) -> dict:
+    """Tracker column values for an extracted item, derived from the schema registry (SSOT)."""
+    out: dict = {}
+    for extract_key, column, kind in tracker_field_plan(item_type):
+        if extract_key not in item:
+            continue
+        coerce = _PROMOTE_COERCE.get(kind)
+        out[column] = coerce(item[extract_key]) if coerce else item[extract_key]
+    return out
+
+def _first_str(item: dict, keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+def _fill_missing_attr(row, attr: str, value) -> bool:
+    if value not in (None, "") and getattr(row, attr) in (None, ""):
+        setattr(row, attr, value)
+        return True
+    return False
+
+def _merge_supply(row, item: dict, effective_date: datetime) -> bool:
+    """Newer-supply-wins merge of purchase_date/started_at/quantity. Shared by supplements + medications."""
+    purchase_date = _date_or_none(item.get("purchase_date")) or effective_date
+    started_at = _date_or_none(item.get("started_at")) or purchase_date
+    if row.started_at and started_at < row.started_at:
+        return False
+    row.purchase_date = purchase_date
+    row.started_at = started_at
+    quantity = parse_optional_int(item.get("quantity"))
+    if quantity is not None:
+        row.quantity = quantity
+    return True
+
 def _supplement_notes(item: dict) -> str | None:
-    note_parts = []
-    if item.get("original_dose"):
-        note_parts.append(f"Dose: {item['original_dose']}")
-    if item.get("is_medication"):
-        note_parts.append("Type: medication")
-    return " | ".join(note_parts) or None
+    dose = item.get("dosage")
+    return f"Dose: {dose}" if dose else None
+
+def _merge_canonical(row, item: dict, name_attr: str) -> bool:
+    canonical_name = item.get("canonical_name") or item.get("name") or getattr(row, name_attr)
+    canonical_key = normalise_name(canonical_name)
+    if canonical_key and row.canonical_key != canonical_key:
+        row.canonical_key = canonical_key
+        row.canonical_name = canonical_name
+        return True
+    return False
+
+def _merge_stopped(row, item: dict) -> bool:
+    stopped_at = _date_or_none(item.get("stopped_at"))
+    if stopped_at and row.stopped_at != stopped_at:
+        row.stopped_at = stopped_at
+        return True
+    return False
+
+def _merge_notes_into(row, incoming: str | None) -> bool:
+    merged = merge_note_strings(row.notes, incoming)
+    if merged != row.notes:
+        row.notes = merged
+        return True
+    return False
+
+def _merge_dose_mg(row, item: dict) -> bool:
+    dose = parse_optional_float(item.get("dose_mg"))
+    if row.dose_mg is None and dose is not None:
+        row.dose_mg = dose
+        return True
+    return False
 
 def _merge_supplement_row(supp: SupplementStack, item: dict, effective_date: datetime) -> bool:
-    changed = False
-    canonical_name = item.get("canonical_name") or item.get("clean_name") or supp.supplement_name
-    canonical_key = normalise_name(canonical_name)
-    if canonical_key and supp.canonical_key != canonical_key:
-        supp.canonical_key = canonical_key
-        supp.canonical_name = canonical_name
-        changed = True
-    if not supp.form and item.get("form"):
-        supp.form = item.get("form")
-        changed = True
-    if not supp.brand and item.get("brand"):
-        supp.brand = item.get("brand")
-        changed = True
-    if not supp.frequency and item.get("frequency"):
-        supp.frequency = item.get("frequency")
-        changed = True
-    dose = parse_optional_float(item.get("dose_mg"))
-    if supp.dose_mg is None and dose is not None:
-        supp.dose_mg = dose
-        changed = True
-    purchase_date = _date_or_none(item.get("purchase_date")) or effective_date
-    previous_started_at = supp.started_at
-    started_at = _date_or_none(item.get("started_at")) or purchase_date
-    quantity = parse_optional_int(item.get("quantity"))
-    is_current_or_newer_supply = not previous_started_at or started_at >= previous_started_at
-    if is_current_or_newer_supply:
-        supp.purchase_date = purchase_date
-        supp.started_at = started_at
-        changed = True
-    stopped_at = _date_or_none(item.get("stopped_at"))
-    if stopped_at and supp.stopped_at != stopped_at:
-        supp.stopped_at = stopped_at
-        changed = True
-    if quantity is not None and is_current_or_newer_supply:
-        supp.quantity = quantity
-        changed = True
+    changed = _merge_canonical(supp, item, "supplement_name")
+    for attr, key in (("form", "form"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients")):
+        changed |= _fill_missing_attr(supp, attr, item.get(key))
+    changed |= _merge_dose_mg(supp, item)
+    changed |= _merge_supply(supp, item, effective_date)
+    changed |= _merge_stopped(supp, item)
+    changed |= _merge_notes_into(supp, _supplement_notes(item))
+    return changed
 
-    merged_notes = merge_note_strings(supp.notes, _supplement_notes(item))
-    if merged_notes != supp.notes:
-        supp.notes = merged_notes
+def _merge_medication_row(med: MedicationStack, item: dict, effective_date: datetime) -> bool:
+    changed = _merge_canonical(med, item, "medication_name")
+    for attr, key in (("form", "form"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients"),
+                      ("prescriber", "prescriber"), ("prescribed_dose", "dosage"), ("reason", "reason")):
+        changed |= _fill_missing_attr(med, attr, item.get(key))
+    changed |= _merge_dose_mg(med, item)
+    changed |= _merge_supply(med, item, effective_date)
+    changed |= _merge_stopped(med, item)
+    changed |= _merge_notes_into(med, item.get("notes"))
+    return changed
+
+def _merge_diagnosis_row(diag: DiagnosisList, item: dict, _effective_date: datetime) -> bool:
+    changed = _merge_canonical(diag, item, "diagnosis_name")
+    for attr, key in (("status", "status"), ("severity", "severity")):
+        changed |= _fill_missing_attr(diag, attr, item.get(key))
+    diagnosed_at = _date_or_none(item.get("date"))
+    if diagnosed_at and (not diag.diagnosed_at or diagnosed_at < diag.diagnosed_at):
+        diag.diagnosed_at = diagnosed_at
         changed = True
+    resolved_at = _date_or_none(item.get("resolved_at"))
+    if resolved_at and diag.resolved_at != resolved_at:
+        diag.resolved_at = resolved_at
+        changed = True
+    changed |= _merge_notes_into(diag, item.get("notes"))
     return changed
 
 async def create_health_document(
@@ -516,169 +561,110 @@ async def is_duplicate_file(db: AsyncSession, user_id: str | UUID, file_sha256: 
     )
     return result.scalar_one_or_none() is not None
 
-async def _promote_supplements(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[SupplementStack]:
+async def _promote_tracked(
+    doc: HealthDocument,
+    extracted: dict,
+    db: AsyncSession,
+    *,
+    array_key: str,
+    model_cls,
+    name_keys: tuple[str, ...],
+    build_new,
+    merge_existing,
+    enrich=None,
+) -> list:
+    """SSOT promotion: extracted array -> tracker rows. One path for supplements, medications,
+    diagnoses — dedup on canonical_key (merge into the active row) else insert. Per-domain
+    build/merge/enrich are parameters; columns derive from the schema registry."""
     inner = extracted.get("extracted") or extracted
-    supplements = inner.get("supplements") or []
-    if not supplements:
+    items = inner.get(array_key) or []
+    if not items:
         return []
-
     user_id = str(doc.user_id)
     effective_date = _resolve_date(extracted, doc.recorded_at)
-
-    created: list[SupplementStack] = []
-
-    async def _upsert_item(item: dict):
-        item = await _enrich_supplement_item(item, db)
-        name = item.get("clean_name", "").strip()
-        if not name or len(name) < 2:
-            return
+    created: list = []
+    for raw in items:
         if not await _document_exists(db, doc):
-            return
-        existing = await find_active_duplicate(db, user_id, name, source_document_id=doc.id)
-        if existing:
-            if _merge_supplement_row(existing, item, effective_date):
+            return created
+        name = _first_str(raw, name_keys)
+        if not name or len(name) < 2:
+            continue
+        item = await enrich(raw, db) if enrich else raw
+        existing = await find_active_tracked(db, model_cls, user_id, normalise_name(name))
+        if existing is not None:
+            if merge_existing(existing, item, effective_date):
                 if not await _document_exists(db, doc):
                     await db.rollback()
-                    return
+                    return created
                 await db.commit()
                 await db.refresh(existing)
                 created.append(existing)
-            return
-
-        quantity = parse_optional_int(item.get("quantity"))
-        purchase_date = _date_or_none(item.get("purchase_date")) or effective_date
-        started_at = _date_or_none(item.get("started_at")) or purchase_date
-        canonical_key = normalise_name(name)
-
-        supp = SupplementStack(
-            user_id=user_id,
-            supplement_name=name,
-            canonical_name=name,
-            canonical_key=canonical_key,
-            source_document_id=doc.id,
-            brand=item.get("brand"),
-            form=item.get("form"),
-            dose_mg=parse_optional_float(item.get("dose_mg")),
-            ingredients=item.get("ingredients"),
-            frequency=item.get("frequency"),
-            quantity=quantity,
-            purchase_date=purchase_date,
-            started_at=started_at,
-            stopped_at=_date_or_none(item.get("stopped_at")),
-            notes=_supplement_notes(item),
-        )
+                logger.document("promote %s: merged '%s' into existing %s", array_key, name, existing.id)
+            else:
+                logger.document("promote %s: '%s' already current, no change", array_key, name)
+            continue
+        row = build_new(user_id, name, item, doc, effective_date)
         if not await _document_exists(db, doc):
             await db.rollback()
-            return
-        db.add(supp)
-        await db.commit()
-        await db.refresh(supp)
-        created.append(supp)
-
-    for s in supplements:
-        if not await _document_exists(db, doc):
             return created
-        await _upsert_item({
-            "clean_name": (s.get("name") or "").strip(),
-            "brand": s.get("brand"),
-            "dose_mg": s.get("dose_mg"),
-            "original_dose": s.get("dosage"),
-            "ingredients": s.get("ingredients"),
-            "form": s.get("form"),
-            "quantity": s.get("quantity"),
-            "frequency": s.get("frequency"),
-            "purchase_date": s.get("purchase_date"),
-            "started_at": s.get("started_at"),
-            "stopped_at": s.get("stopped_at"),
-            "source": "supplement_extraction",
-        })
-
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+        created.append(row)
+        logger.document("promote %s: created '%s' (%s)", array_key, name, row.id)
     return created
+
+def _build_supplement_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> SupplementStack:
+    cols = _registry_row_values("supplements", item)
+    cols["supplement_name"] = name
+    purchase_date = cols.get("purchase_date") or effective_date
+    cols["purchase_date"] = purchase_date
+    cols["started_at"] = cols.get("started_at") or purchase_date
+    cols["notes"] = _supplement_notes(item)
+    return SupplementStack(user_id=user_id, source_document_id=doc.id,
+                           canonical_name=name, canonical_key=normalise_name(name), **cols)
+
+def _build_medication_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> MedicationStack:
+    cols = _registry_row_values("medications", item)
+    cols["medication_name"] = name
+    purchase_date = cols.get("purchase_date") or effective_date
+    cols["purchase_date"] = purchase_date
+    cols["started_at"] = cols.get("started_at") or purchase_date
+    cols["frequency"] = cols.get("frequency") or "daily"
+    cols["notes"] = item.get("notes")
+    return MedicationStack(user_id=user_id, source_document_id=doc.id,
+                           canonical_name=name, canonical_key=normalise_name(name), **cols)
+
+def _build_diagnosis_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> DiagnosisList:
+    cols = _registry_row_values("diagnoses", item)
+    cols["diagnosis_name"] = name
+    cols["diagnosed_at"] = cols.get("diagnosed_at") or effective_date
+    cols["status"] = cols.get("status") or "active"
+    cols["notes"] = item.get("notes")
+    return DiagnosisList(user_id=user_id, source_document_id=doc.id,
+                         canonical_name=name, canonical_key=normalise_name(name), **cols)
+
+async def _promote_supplements(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[SupplementStack]:
+    return await _promote_tracked(
+        doc, extracted, db,
+        array_key="supplements", model_cls=SupplementStack, name_keys=("name",),
+        build_new=_build_supplement_row, merge_existing=_merge_supplement_row,
+        enrich=_enrich_supplement_item,
+    )
 
 async def _promote_medications(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[MedicationStack]:
-    inner = extracted.get("extracted") or extracted
-    medications = inner.get("medications") or []
-    if not medications:
-        return []
-
-    user_id = str(doc.user_id)
-    effective_date = _resolve_date(extracted, doc.recorded_at)
-    created: list[MedicationStack] = []
-
-    for item in medications:
-        if not await _document_exists(db, doc):
-            return created
-        name = (item.get("name") or "").strip()
-        if not name or len(name) < 2:
-            continue
-
-        med = MedicationStack(
-            user_id=user_id,
-            medication_name=name,
-            canonical_name=name,
-            canonical_key=normalise_name(name),
-            source_document_id=doc.id,
-            brand=item.get("brand"),
-            form=item.get("form"),
-            dose_mg=parse_optional_float(item.get("dose_mg")),
-            ingredients=item.get("ingredients"),
-            quantity=parse_optional_int(item.get("quantity")),
-            purchase_date=_date_or_none(item.get("purchase_date")) or effective_date,
-            frequency=item.get("frequency") or "daily",
-            started_at=_date_or_none(item.get("started_at")) or _date_or_none(item.get("purchase_date")) or effective_date,
-            stopped_at=_date_or_none(item.get("stopped_at")),
-            prescriber=item.get("prescriber"),
-            reason=item.get("reason"),
-            prescribed_dose=item.get("dosage"),
-            notes=item.get("notes"),
-        )
-        if not await _document_exists(db, doc):
-            await db.rollback()
-            return created
-        db.add(med)
-        await db.commit()
-        await db.refresh(med)
-        created.append(med)
-
-    return created
+    return await _promote_tracked(
+        doc, extracted, db,
+        array_key="medications", model_cls=MedicationStack, name_keys=("name",),
+        build_new=_build_medication_row, merge_existing=_merge_medication_row,
+    )
 
 async def _promote_diagnoses(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[DiagnosisList]:
-    inner = extracted.get("extracted") or extracted
-    diagnoses = inner.get("diagnoses") or []
-    if not diagnoses:
-        return []
-
-    user_id = str(doc.user_id)
-    effective_date = _resolve_date(extracted, doc.recorded_at)
-    created: list[DiagnosisList] = []
-
-    for item in diagnoses:
-        if not await _document_exists(db, doc):
-            return created
-        name = (item.get("name") or item.get("condition") or "").strip()
-        if not name or len(name) < 2:
-            continue
-
-        diag = DiagnosisList(
-            user_id=user_id,
-            diagnosis_name=name,
-            canonical_name=name,
-            canonical_key=normalise_name(name),
-            source_document_id=doc.id,
-            diagnosed_at=_date_or_none(item.get("date")) or effective_date,
-            status=item.get("status") or "active",
-            severity=item.get("severity"),
-            notes=item.get("notes"),
-        )
-        if not await _document_exists(db, doc):
-            await db.rollback()
-            return created
-        db.add(diag)
-        await db.commit()
-        await db.refresh(diag)
-        created.append(diag)
-
-    return created
+    return await _promote_tracked(
+        doc, extracted, db,
+        array_key="diagnoses", model_cls=DiagnosisList, name_keys=("name", "condition"),
+        build_new=_build_diagnosis_row, merge_existing=_merge_diagnosis_row,
+    )
 
 async def on_document_created(doc: HealthDocument, db: AsyncSession) -> dict:
     if not await _document_exists(db, doc):

@@ -1,5 +1,4 @@
 from sqlalchemy import select
-
 from models.chat import ChatMessage
 
 _CURRENT_USER_BUDGET = 600
@@ -11,12 +10,10 @@ _PRIOR_TURN_BUDGETS = [
 ]
 _PRIOR_TURN_BUDGET_TAIL = (100, 80)
 
-
 def _budget_for_turn_back(turn_back_idx: int) -> tuple[int, int]:
     if turn_back_idx < len(_PRIOR_TURN_BUDGETS):
         return _PRIOR_TURN_BUDGETS[turn_back_idx]
     return _PRIOR_TURN_BUDGET_TAIL
-
 
 async def build_context_text(
     conversation_id: str,

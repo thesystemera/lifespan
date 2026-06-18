@@ -48,7 +48,6 @@ async def create_checkout_session(
         logger.error("Stripe checkout error: %s", e)
         return JSONResponse({"error": str(e)}, status_code=500)
 
-
 @router.post("/portal")
 async def create_portal_session(
     request: Request,
@@ -68,7 +67,6 @@ async def create_portal_session(
     except (ValueError, stripe.error.StripeError) as e:
         logger.error("Stripe portal error: %s", e)
         return JSONResponse({"error": str(e)}, status_code=500)
-
 
 @router.post("/webhook")
 async def stripe_webhook(request: Request, db: AsyncSession = Depends(get_db)):
@@ -100,7 +98,6 @@ async def stripe_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     logger.info("Stripe webhook handled: %s", event_type)
     return JSONResponse({"status": "success"})
 
-
 async def _handle_checkout_completed(session, db: AsyncSession):
     user_id = session.get("client_reference_id")
     if not user_id:
@@ -114,7 +111,6 @@ async def _handle_checkout_completed(session, db: AsyncSession):
     await db.commit()
     logger.info("User %s upgraded to premium (stripe customer %s)", user_id, session.get("customer"))
 
-
 async def _handle_subscription_deleted(subscription, db: AsyncSession):
     customer_id = subscription.get("customer")
     if not customer_id:
@@ -126,7 +122,6 @@ async def _handle_subscription_deleted(subscription, db: AsyncSession):
     user.tier = "free"
     await db.commit()
     logger.info("User %s subscription cancelled, downgraded to free", user.id)
-
 
 async def _handle_subscription_updated(subscription, db: AsyncSession):
     customer_id = subscription.get("customer")

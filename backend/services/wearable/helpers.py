@@ -10,6 +10,7 @@ from sqlalchemy import select, tuple_ as sa_tuple
 from db.database import async_session_maker
 from models.health_record import HealthMetric
 from services.document_ingest import create_generated_document
+from services.document_schemas import empty_extracted
 from services.processing_hub import ProgressTracker, make_group_key
 from services.health_utils import parse_iso_date
 from services import logger
@@ -104,6 +105,7 @@ async def dedup_and_insert_metrics(db, user_id, _source, metrics):
                 "provider": _source,
                 "raw_summary": f"Synced {len(new_metrics)} readings from {_source}.",
                 "extracted": {
+                    **empty_extracted(),
                     "metrics": [
                         {
                             "name": metric.metric_type,
@@ -113,13 +115,6 @@ async def dedup_and_insert_metrics(db, user_id, _source, metrics):
                         }
                         for metric in new_metrics
                     ],
-                    "supplements": [],
-                    "medications": [],
-                    "diagnoses": [],
-                    "appointments": [],
-                    "recommendations": [],
-                    "contacts": [],
-                    "orders": [],
                 },
                 "_meta": {"source": _source, "projection_created": True},
             },

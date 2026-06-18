@@ -6,8 +6,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from core.background import spawn
 from db.database import AsyncSessionLocal, get_db
+from services import logger
 from models.user import User
 from routers.auth import RateLimiter, get_current_user
 from services.processing_hub import ProgressTracker, emit_data_changed, make_group_key
@@ -29,9 +32,7 @@ from services.procurement import (
 from services.research_supplement import find_canonical
 from services.tracked_entity import resolve_entity_identity
 
-
 router = APIRouter(prefix="/procurement", tags=["procurement"])
-
 
 class SaveRecommendationIn(BaseModel):
     provider_product_id: str
@@ -44,14 +45,11 @@ class SaveRecommendationIn(BaseModel):
     reason: str | None = None
     ranking_snapshot: dict[str, Any] | None = Field(default=None)
 
-
 class ProviderPreferenceIn(BaseModel):
     enabled: bool
 
-
 def _identity_aliases(identity: dict[str, Any]) -> tuple[str, ...]:
     return tuple((identity.get("research_preview") or {}).get("aliases") or [])
-
 
 def _make_procurement_progress(user_id: str, title: str):
     tracker = ProgressTracker(
@@ -93,7 +91,6 @@ def _make_procurement_progress(user_id: str, title: str):
 
     return tracker, progress
 
-
 async def _complete_procurement_progress(tracker: ProgressTracker, user_id: str, result: dict[str, Any]):
     if not tracker.has_started:
         return
@@ -104,9 +101,7 @@ async def _complete_procurement_progress(tracker: ProgressTracker, user_id: str,
     await tracker.completed({"status": status, "cache": result.get("cache")}, stage="Shopping catalog updated")
     await emit_data_changed(user_id, {"shopping"})
 
-
 _active_catalog_refreshes: set[str] = set()
-
 
 def _schedule_catalog_refresh(user_id: str, locale: str | None, ranking_mode: str, limit: int) -> bool:
     if user_id in _active_catalog_refreshes:
@@ -133,7 +128,9 @@ def _schedule_catalog_refresh(user_id: str, locale: str | None, ranking_mode: st
                     progress_callback=progress,
                 )
                 await _complete_procurement_progress(tracker, user_id, refreshed)
-        except (OSError, RuntimeError, ValueError) as e:
+        except (OSError, RuntimeError, ValueError, SQLAlchemyError) as e:
+            logger.procurement("catalog refresh FAILED user=%s error=%r", user_id, e)
+            logger.exception("Procurement catalog refresh failed for %s", user_id)
             if tracker.has_started:
                 await tracker.failed(str(e))
         finally:
@@ -141,7 +138,6 @@ def _schedule_catalog_refresh(user_id: str, locale: str | None, ranking_mode: st
 
     spawn(_run())
     return True
-
 
 @router.get("/products/search")
 async def search_procurement_products(
@@ -174,7 +170,6 @@ async def search_procurement_products(
         await _complete_procurement_progress(tracker, str(current_user.id), result)
         return result
 
-
 @router.get("/products/{provider_product_id:path}")
 async def get_procurement_product_detail(
     provider_product_id: str,
@@ -190,7 +185,6 @@ async def get_procurement_product_detail(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return await get_product_detail(db, provider_product_id, locale_from_user(current_user, locale), refresh=refresh, provider=provider_impl)
-
 
 @router.get("/best-value")
 async def get_best_value_product(
@@ -232,7 +226,6 @@ async def get_best_value_product(
         result["identity_source"] = identity["identity_source"]
         await _complete_procurement_progress(tracker, str(current_user.id), result)
         return result
-
 
 @router.get("/next-purchases")
 async def get_next_purchase_options(
@@ -276,7 +269,6 @@ async def get_next_purchase_options(
         await _complete_procurement_progress(tracker, str(current_user.id), result)
         return result
 
-
 @router.get("/recommendations")
 async def get_saved_recommendations(
     locale: str | None = None,
@@ -284,7 +276,6 @@ async def get_saved_recommendations(
     db: AsyncSession = Depends(get_db),
 ):
     return await list_saved_recommendations(db, str(current_user.id), locale=locale_from_user(current_user, locale))
-
 
 @router.post("/recommendations", status_code=201)
 async def create_saved_recommendation(
@@ -310,7 +301,6 @@ async def create_saved_recommendation(
     await emit_data_changed(str(current_user.id), {"shopping"})
     return saved
 
-
 @router.delete("/recommendations/{recommendation_id}")
 async def delete_saved_recommendation(
     recommendation_id: str,
@@ -324,7 +314,6 @@ async def delete_saved_recommendation(
     await emit_data_changed(str(current_user.id), {"shopping"})
     return result
 
-
 @router.get("/providers")
 async def get_procurement_providers(
     locale: str | None = None,
@@ -332,7 +321,6 @@ async def get_procurement_providers(
     db: AsyncSession = Depends(get_db),
 ):
     return await resolve_enabled_providers(db, current_user, locale)
-
 
 @router.put("/providers/{provider}")
 async def update_procurement_provider(
