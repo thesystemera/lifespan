@@ -548,6 +548,7 @@ async def next_best_purchase_options(
             started_at=row.started_at,
             frequency=row.frequency,
             default_daily=True,
+            provenance=row.field_provenance,
         )
         stack_rows.append((row, supply))
         if supply.get("status") in {"out", "low", "soon"}:

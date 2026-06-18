@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.health_record import SupplementStack
 from models.document import HealthDocument
+from services.document_schemas import EXTRACTION_CRITICAL_FIELDS
 from services.research_supplement import find_canonical as find_supplement_canonical
 
 COMPLETENESS_SCHEMAS = [
@@ -103,20 +104,6 @@ async def _supplement_gaps(user_id: str, db: AsyncSession) -> list[dict]:
 
     return gaps
 
-_ARRAY_CRITICAL_FIELDS = {
-    "metrics":      ["value"],
-    "medications":  ["dosage"],
-    "supplements":  ["dose_mg", "form"],
-    "diagnoses":    ["date"],
-}
-
-_ARRAY_NAME_FIELDS = {
-    "metrics":      "name",
-    "medications":  "name",
-    "supplements":  "name",
-    "diagnoses":    "name",
-}
-
 async def _document_gaps(user_id: str, db: AsyncSession) -> list[dict]:
     result = await db.execute(
         select(HealthDocument).where(
@@ -164,11 +151,10 @@ def _top_level_flags(ed: dict) -> list[str]:
 
 def _scan_arrays(extracted: dict) -> list[dict]:
     gaps = []
-    for array_key, critical_fields in _ARRAY_CRITICAL_FIELDS.items():
+    for array_key, critical_fields in EXTRACTION_CRITICAL_FIELDS.items():
         entries = extracted.get(array_key)
         if not isinstance(entries, list):
             continue
-        name_field = _ARRAY_NAME_FIELDS[array_key]
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -176,7 +162,7 @@ def _scan_arrays(extracted: dict) -> list[dict]:
             if missing:
                 gaps.append({
                     "array": array_key,
-                    "name": entry.get(name_field),
+                    "name": entry.get("name"),
                     "missing_fields": missing,
                 })
     return gaps

@@ -133,6 +133,7 @@ def _tracked_output(row, domain: dict) -> dict:
         out["supply"] = compute_supply_status(
             quantity=row.quantity, purchase_date=row.purchase_date,
             started_at=row.started_at, frequency=row.frequency,
+            provenance=row.field_provenance,
         )
     if domain["has_active"]:
         out["active"] = row.stopped_at is None

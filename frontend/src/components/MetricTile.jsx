@@ -638,6 +638,99 @@ const GenericExpanded = memo(function GenericExpanded({ data, metricType, smooth
   )
 })
 
+function BloodPressureValue({ pv }) {
+  return (
+    <>
+      <span className="tile-number">{pv.systolic ?? '—'}/{pv.diastolic ?? '—'}</span>
+      <span className="tile-unit">mmHg</span>
+      {pv.pulse != null && <span className="tile-detail">· {pv.pulse} bpm</span>}
+    </>
+  )
+}
+
+function HRValue({ pv, display }) {
+  return (
+    <>
+      <span className="tile-number">{display.value.toFixed(0)}</span>
+      <span className="tile-unit">bpm</span>
+      {(pv.resting != null || pv.min != null) && (
+        <span className="tile-detail">· resting {Math.round(pv.resting ?? pv.min)}</span>
+      )}
+    </>
+  )
+}
+
+function SleepValue({ pv, display }) {
+  const mins = pv.duration_minutes ?? display.value
+  const hasScore = pv.score != null
+  const hours = mins != null ? (mins / 60).toFixed(1) : null
+  const sleepDetail = [
+    hasScore && hours ? `${hours}h` : null,
+    pv.efficiency != null ? `${pv.efficiency.toFixed(0)}%` : null,
+  ].filter(Boolean).join(' · ')
+  return (
+    <>
+      <span className="tile-number">{hasScore ? pv.score.toFixed(0) : hours}</span>
+      <span className="tile-unit">{hasScore ? 'score' : 'hrs'}</span>
+      {sleepDetail && (
+        <span className="tile-detail">· {sleepDetail}</span>
+      )}
+    </>
+  )
+}
+
+function SleepDailyValue({ pv, display }) {
+  const total = (pv.deep_minutes || 0) + (pv.light_minutes || 0) + (pv.rem_minutes || 0) + (pv.awake_minutes || 0)
+  return (
+    <>
+      <span className="tile-number">{total > 0 ? (total / 60).toFixed(1) : display.value.toFixed(1)}</span>
+      <span className="tile-unit">hrs</span>
+      {pv.deep_minutes != null && (
+        <span className="tile-detail">· deep {(pv.deep_minutes / 60).toFixed(1)}h</span>
+      )}
+    </>
+  )
+}
+
+function StepsValue({ pv, display }) {
+  return (
+    <>
+      <span className="tile-number">{display.value.toLocaleString()}</span>
+      <span className="tile-unit">steps</span>
+      {pv.total_distance_m != null && (
+        <span className="tile-detail">· {(pv.total_distance_m / 1000).toFixed(1)} km</span>
+      )}
+    </>
+  )
+}
+
+function VitalityValue({ pv, display }) {
+  return (
+    <>
+      <span className="tile-number">{Math.round(pv.total ?? display.value)}</span>
+      <span className="tile-unit">/100</span>
+    </>
+  )
+}
+
+function DefaultValue({ display }) {
+  return (
+    <>
+      <span className="tile-number">{typeof display.value === 'number' ? display.value.toFixed(1) : display.value}</span>
+      {display.unit && display.unit !== 'mixed' && <span className="tile-unit">{display.unit}</span>}
+    </>
+  )
+}
+
+const VALUE_VIEWS = {
+  blood_pressure: BloodPressureValue,
+  heart_rate_daily: HRValue,
+  sleep: SleepValue,
+  sleep_daily: SleepDailyValue,
+  steps_daily: StepsValue,
+  vitality_daily: VitalityValue,
+}
+
 const MetricTile = memo(function MetricTile({ metricType, metric, history, chartData, smoothWindow, onChangeSmooth, dateRange, onChangeDateRange, isExpanded, viewSize, category, norm, norms }) {
   inject()
   initMotion()
@@ -655,78 +748,10 @@ const MetricTile = memo(function MetricTile({ metricType, metric, history, chart
     })
   }
 
-  let valueDisplay
-  if (metricType === 'blood_pressure' && pv && typeof pv === 'object') {
-    valueDisplay = (
-      <>
-        <span className="tile-number">{pv.systolic ?? '—'}/{pv.diastolic ?? '—'}</span>
-        <span className="tile-unit">mmHg</span>
-        {pv.pulse != null && <span className="tile-detail">· {pv.pulse} bpm</span>}
-      </>
-    )
-  } else if (metricType === 'heart_rate_daily' && pv && typeof pv === 'object') {
-    valueDisplay = (
-      <>
-        <span className="tile-number">{display.value.toFixed(0)}</span>
-        <span className="tile-unit">bpm</span>
-        {(pv.resting != null || pv.min != null) && (
-          <span className="tile-detail">· resting {Math.round(pv.resting ?? pv.min)}</span>
-        )}
-      </>
-    )
-  } else if (metricType === 'sleep' && pv && typeof pv === 'object') {
-    const mins = pv.duration_minutes ?? display.value
-    const hasScore = pv.score != null
-    const hours = mins != null ? (mins / 60).toFixed(1) : null
-    const sleepDetail = [
-      hasScore && hours ? `${hours}h` : null,
-      pv.efficiency != null ? `${pv.efficiency.toFixed(0)}%` : null,
-    ].filter(Boolean).join(' · ')
-    valueDisplay = (
-      <>
-        <span className="tile-number">{hasScore ? pv.score.toFixed(0) : hours}</span>
-        <span className="tile-unit">{hasScore ? 'score' : 'hrs'}</span>
-        {sleepDetail && (
-          <span className="tile-detail">· {sleepDetail}</span>
-        )}
-      </>
-    )
-  } else if (metricType === 'sleep_daily' && pv && typeof pv === 'object') {
-    const total = (pv.deep_minutes || 0) + (pv.light_minutes || 0) + (pv.rem_minutes || 0) + (pv.awake_minutes || 0)
-    valueDisplay = (
-      <>
-        <span className="tile-number">{total > 0 ? (total / 60).toFixed(1) : display.value.toFixed(1)}</span>
-        <span className="tile-unit">hrs</span>
-        {pv.deep_minutes != null && (
-          <span className="tile-detail">· deep {(pv.deep_minutes / 60).toFixed(1)}h</span>
-        )}
-      </>
-    )
-  } else if (metricType === 'steps_daily' && pv && typeof pv === 'object') {
-    valueDisplay = (
-      <>
-        <span className="tile-number">{display.value.toLocaleString()}</span>
-        <span className="tile-unit">steps</span>
-        {pv.total_distance_m != null && (
-          <span className="tile-detail">· {(pv.total_distance_m / 1000).toFixed(1)} km</span>
-        )}
-      </>
-    )
-  } else if (metricType === 'vitality_daily' && pv && typeof pv === 'object' && viewSize === 'quarter') {
-    valueDisplay = (
-      <>
-        <span className="tile-number">{Math.round(pv.total ?? display.value)}</span>
-        <span className="tile-unit">/100</span>
-      </>
-    )
-  } else {
-    valueDisplay = (
-      <>
-        <span className="tile-number">{typeof display.value === 'number' ? display.value.toFixed(1) : display.value}</span>
-        {display.unit && display.unit !== 'mixed' && <span className="tile-unit">{display.unit}</span>}
-      </>
-    )
-  }
+  const ValueView = (pv && typeof pv === 'object' && VALUE_VIEWS[metricType] && (metricType !== 'vitality_daily' || viewSize === 'quarter'))
+    ? VALUE_VIEWS[metricType]
+    : DefaultValue
+  const valueDisplay = <ValueView pv={pv} display={display} />
 
   const richPanel = (viewSize === 'half' || viewSize === 'full') ? buildHalfPanel(metricType, pv, display) : null
   const useVitalityHeadline = metricType === 'vitality_daily' && pv && typeof pv === 'object' && (viewSize === 'half' || viewSize === 'full')

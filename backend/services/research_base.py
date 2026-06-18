@@ -88,13 +88,9 @@ def make_find_canonical(domain):
                 logger.cache("autocomplete match: %r -> %r in research DB", name, resolved)
                 return entry
 
-        result = await db.execute(
-            select(Model)
-            .where(normalised_col.ilike(f"%{norm}%"))
-            .order_by(func.length(Model.canonical_name).asc())
-            .limit(1)
-        )
-        return result.scalar_one_or_none()
+        # No exact / alias / autocomplete-canonical match. Deliberately NOT falling back to a
+        # broad substring ilike — it returned wrong entries (e.g. "magnesium" -> any magnesium*).
+        return None
 
     return find_canonical, resolve_name
 

@@ -98,9 +98,9 @@ const domain = {
   ),
   renderHeaderCard: ({ card }) => (
     card?.active_count > 0 || card?.monitoring_count > 0 ? (
-      <Tile width="half" category="diagnoses" className="supp-card">
+      <Tile width="half" category="diagnoses" className="tracked-card">
         <div className="stack-gauge-wrap">
-          <strong className="supp-name">Condition Summary</strong>
+          <strong className="tracked-name">Condition Summary</strong>
           <MetaStrip>
             {card?.active_count > 0 && (
               <SignalBadge variant="status" category={statusCategory('active')}>
@@ -132,7 +132,7 @@ const domain = {
           <SignalBadge tone={severityTone(d.severity)} variant="status" size="sm">{d.severity}</SignalBadge>
         )}
       </MetaStrip>
-      {d.diagnosed_at && <span className="supp-dose">Diagnosed {new Date(d.diagnosed_at).toLocaleDateString()}</span>}
+      {d.diagnosed_at && <span className="tracked-dose">Diagnosed {new Date(d.diagnosed_at).toLocaleDateString()}</span>}
     </>
   ),
 }

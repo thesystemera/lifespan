@@ -93,11 +93,17 @@ def compute_supply_status(
     frequency: str | None = None,
     default_daily: bool = False,
     now: datetime | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    # The estimate is only as trustworthy as its inputs: confident when the fields driving the math
+    # (started_at, quantity, frequency) are user-confirmed or read from the document, not guesses.
+    # The UI softens run-out badges ("likely…") when not confident (Rule 32). No field is special-cased.
+    prov = provenance or {}
+    confident = all(prov.get(f) in ("user", "extracted") for f in ("started_at", "quantity", "frequency"))
     duration = estimate_supply_duration_days(quantity, frequency, default_daily=default_daily)
     start = started_at or purchase_date
     if not duration or not start:
-        return {"status": "unknown", "duration_days": duration, "remaining_days": None, "remaining_percent": None}
+        return {"status": "unknown", "duration_days": duration, "remaining_days": None, "remaining_percent": None, "confident": confident}
     now = now or datetime.now(timezone.utc)
     elapsed = max(0, (now - start).days)
     remaining = max(0, duration - elapsed)
@@ -117,6 +123,7 @@ def compute_supply_status(
         "remaining_percent": percent,
         "elapsed_days": elapsed,
         "runs_out_at": (start + timedelta(days=duration)).isoformat(),
+        "confident": confident,
     }
 
 def resolve_age_bracket(age: int) -> str:

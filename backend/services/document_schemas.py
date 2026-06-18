@@ -221,6 +221,7 @@ class FieldSpec:
     extract_type: str | None = None
     extract_hint: str | None = None
     review: bool = False
+    critical: bool = False
 
 
 @dataclass(frozen=True)
@@ -244,18 +245,19 @@ def _f(
     extract_type: str | None = None,
     extract_hint: str | None = None,
     review: bool = False,
+    critical: bool = False,
 ) -> FieldSpec:
     return FieldSpec(
         type=field_type, desc=desc, nullable=nullable, required=required,
         enum=tuple(enum) if enum else None, item_fields=item_fields,
         scalar_array=scalar_array, surfaces=frozenset(surfaces),
         extract_key=extract_key, column=column, extract_type=extract_type,
-        extract_hint=extract_hint, review=review,
+        extract_hint=extract_hint, review=review, critical=critical,
     )
 
 
-def _date(desc: str = "", *, surfaces: tuple[str, ...] = _ALL4, extract_key: str | None = None, review: bool = False) -> FieldSpec:
-    return _f("string", desc, extract_type="YYYY-MM-DD", surfaces=surfaces, extract_key=extract_key, review=review)
+def _date(desc: str = "", *, surfaces: tuple[str, ...] = _ALL4, extract_key: str | None = None, review: bool = False, critical: bool = False) -> FieldSpec:
+    return _f("string", desc, extract_type="YYYY-MM-DD", surfaces=surfaces, extract_key=extract_key, review=review, critical=critical)
 
 
 _INGREDIENT_FIELDS: dict[str, FieldSpec] = {
@@ -275,7 +277,7 @@ ITEM_REGISTRY: dict[str, ItemSchema] = {
         "metric_type": _f(desc="canonical snake_case name, e.g. 'hemoglobin', 'ldl_cholesterol', 'hba1c'", nullable=False),
         "aliases": _f(scalar_array=True, nullable=False, desc="lowercase; ALL names/abbreviations/spellings for this biomarker; MUST include the raw name — used to dedupe the same metric across uploads"),
         "panel": _f(desc="snake_case grouping slug, e.g. 'cbc', 'lipid_panel', 'liver_function', 'thyroid', 'iron_studies'"),
-        "value": _f("number", extract_type="number or string", nullable=False, review=True),
+        "value": _f("number", extract_type="number or string", nullable=False, review=True, critical=True),
         "original_value": _f(desc="raw value when qualitative, e.g. '<5', 'positive'"),
         "unit": _f(nullable=False, review=True),
         "reference_range": _f(),
@@ -286,9 +288,10 @@ ITEM_REGISTRY: dict[str, ItemSchema] = {
         "medication_name": _f(desc="generic or product medication name; clean identity, brand goes in `brand`", nullable=False, required=True, surfaces=_ALL4, extract_key="name", column="medication_name"),
         "brand": _f(desc="manufacturer or product brand", surfaces=_ALL4),
         "ingredients": _f("array", desc="every active ingredient with its dose and unit exactly as labelled", item_fields=_INGREDIENT_FIELDS, surfaces=_ALL4),
-        "prescribed_dose": _f(desc="prescribed dose as written, e.g. '10mg once daily' (distinct from dose_mg numeric)", surfaces=_ALL4, extract_key="dosage", column="prescribed_dose", review=True),
+        "prescribed_dose": _f(desc="prescribed dose as written, e.g. '10mg once daily' (distinct from dose_mg numeric)", surfaces=_ALL4, extract_key="dosage", column="prescribed_dose", review=True, critical=True),
         "dose_mg": _f("number", desc="numeric dose in milligrams", surfaces=_ALL4, review=True),
-        "form": _f(desc="route and form, e.g. 'Oral tablet', 'IV', 'Topical cream', 'Extended-release capsule'", surfaces=_ALL4, review=True),
+        "form": _f(desc="route ONLY, e.g. 'Oral', 'IV', 'Topical', 'Inhaled', 'Sublingual' — NOT the physical form (tablet/capsule/etc — that goes in delivery_format)", surfaces=_ALL4, review=True),
+        "delivery_format": _f(desc="physical delivery format as printed: 'Tablet', 'Capsule', 'Injection', 'Cream', 'Extended-release capsule', etc", surfaces=_ALL4, review=True),
         "quantity": _f("integer", desc="number of tablets/capsules on hand", surfaces=_ALL4, extract_hint=_QUANTITY_HINT, review=True),
         "frequency": _f(desc="how often taken: daily, twice_daily, weekly, as_needed", surfaces=_ALL4, review=True),
         "purchase_date": _date("order/fill/dispense date", surfaces=_ALL4),
@@ -303,8 +306,8 @@ ITEM_REGISTRY: dict[str, ItemSchema] = {
         "brand": _f(desc="manufacturer or product brand", surfaces=_ALL4, review=True),
         "ingredients": _f("array", desc="every active ingredient with its dose and unit exactly as labelled", item_fields=_INGREDIENT_FIELDS, surfaces=_ALL4),
         "dosage": _f(desc="human-readable original dose when not fully represented by dose_mg, e.g. IU/mcg mixed units", surfaces=_EX, review=True),
-        "dose_mg": _f("number", desc="numeric dose in milligrams", surfaces=_ALL4, review=True),
-        "form": _f(desc="chemical form/variant ONLY, e.g. 'MK-7', 'glycinate', 'citrate', 'methylcobalamin', 'HCl' — affects research quality; NOT the physical delivery format (capsule/tablet/etc — that goes in delivery_format)", surfaces=_ALL4, review=True),
+        "dose_mg": _f("number", desc="numeric dose in milligrams", surfaces=_ALL4, review=True, critical=True),
+        "form": _f(desc="chemical form/variant ONLY, e.g. 'MK-7', 'glycinate', 'citrate', 'methylcobalamin', 'HCl' — affects research quality; NOT the physical delivery format (capsule/tablet/etc — that goes in delivery_format)", surfaces=_ALL4, review=True, critical=True),
         "delivery_format": _f(desc="physical delivery format exactly as printed: 'Vegetable Capsules', 'Softgel', 'Tablet', 'Powder', 'Liquid', 'Gummy', etc — product metadata, distinct from the chemical form", surfaces=_ALL4, review=True),
         "quantity": _f("integer", desc="number of capsules/tablets/servings on hand", surfaces=_ALL4, extract_hint=_QUANTITY_HINT, review=True),
         "frequency": _f(desc="how often taken, e.g. 'daily', 'twice daily', '1 capsule per day'", surfaces=_ALL4),
@@ -315,7 +318,7 @@ ITEM_REGISTRY: dict[str, ItemSchema] = {
     }),
     "diagnoses": ItemSchema(fields={
         "diagnosis_name": _f(desc="medical condition or diagnosis name; use the standard medical name", nullable=False, required=True, surfaces=_ALL4, extract_key="name", column="diagnosis_name"),
-        "diagnosed_at": _date("date of diagnosis", surfaces=_ALL4, extract_key="date", review=True),
+        "diagnosed_at": _date("date of diagnosis", surfaces=_ALL4, extract_key="date", review=True, critical=True),
         "resolved_at": _date("date the condition resolved or went into remission", surfaces=_CUT),
         "status": _f(enum=("active", "monitoring", "resolved", "remission", "suspected"), desc="current status", surfaces=_ALL4, review=True),
         "severity": _f(enum=("mild", "moderate", "severe"), surfaces=_ALL4),
@@ -420,6 +423,22 @@ def _build_review_fields() -> dict[str, tuple[str, ...]]:
             (spec.extract_key or name)
             for name, spec in item.fields.items()
             if spec.review and EXTRACT in spec.surfaces
+        )
+        if names:
+            out[key] = names
+    return out
+
+def _build_critical_fields() -> dict[str, tuple[str, ...]]:
+    """Per-array fields whose absence marks an extraction as incomplete (Rule 32 completeness checks)."""
+    out: dict[str, tuple[str, ...]] = {}
+    for key in EXTRACTED_ARRAY_KEYS:
+        item = ITEM_REGISTRY[key]
+        if not item.fields:
+            continue
+        names = tuple(
+            (spec.extract_key or name)
+            for name, spec in item.fields.items()
+            if spec.critical and EXTRACT in spec.surfaces
         )
         if names:
             out[key] = names
@@ -592,6 +611,8 @@ EXTRACTED_ITEM_SCHEMAS: dict[str, Any] = _build_extracted_item_schemas()
 
 EXTRACTION_REVIEW_FIELDS: dict[str, tuple[str, ...]] = _build_review_fields()
 
+EXTRACTION_CRITICAL_FIELDS: dict[str, tuple[str, ...]] = _build_critical_fields()
+
 def _format_extracted_schema_text() -> str:
     extracted = {key: [EXTRACTED_ITEM_SCHEMAS[key]] for key in EXTRACTED_ARRAY_KEYS}
     return '"extracted": ' + json.dumps(extracted, indent=2)
@@ -607,6 +628,9 @@ def extracted_item_fields(key: str) -> tuple[str, ...]:
 def extraction_review_fields(key: str) -> tuple[str, ...]:
     allowed = set(extracted_item_fields(key))
     return tuple(field for field in EXTRACTION_REVIEW_FIELDS.get(key, ()) if field in allowed)
+
+def extraction_critical_fields(key: str) -> tuple[str, ...]:
+    return EXTRACTION_CRITICAL_FIELDS.get(key, ())
 
 def normalise_categories(raw: Any, *, allow_chat_only: bool = False) -> list[str]:
     allowed = set(ALL_CATEGORIES if allow_chat_only else BASE_CATEGORIES)
@@ -660,6 +684,7 @@ If the content is NOT clearly health-related (personal photos, selfies, memes, r
 5. Use ISO 8601 dates (YYYY-MM-DD). Infer when possible — never omit dates entirely.
 6. Use null for missing values — never omit keys.
 7. Medical shorthand: `?Condition` or `Condition/?Condition` means suspected/query. Extract the base condition name and set status to "suspected" to capture uncertainty.
+8. BEST-EFFORT ESTIMATION — prefer a sensible best-guess over null for non-clinical fields a knowledgeable person can reasonably estimate when the document doesn't state them: `frequency` (most supplements/medications are daily), a typical `dose_mg`, `form`, `delivery_format`, and `started_at`. List EVERY field whose value you ESTIMATED (rather than read from the document) in an `inferred` array on that item, e.g. `"inferred": ["dose_mg", "frequency"]`. The system marks inferred values as estimates and lets research or the user correct them later. NEVER estimate clinical values — do not guess a medication's prescribed dose/dosage, a diagnosis's status or severity, or a metric value; leave those null if not stated.
 
 Never invent alternate keys for facts that already fit the schema. For visual documents, labels, screenshots, charts, tables, scans, product photos, handwritten notes, and embedded images can contain core facts. If an important field is missing or uncertain from the text layer, inspect the visual evidence before finalising.
 For medications and supplements, `name` is the clean common name the product is sold under — keep well-known abbreviations the product is marketed as (e.g. 'TMG', 'NAC', 'NMN', 'CoQ10'); only expand unclear receipt shorthand or truncations to that common name (e.g. 'Vit C' -> 'Vitamin C'). Do NOT convert a common name to its scientific/chemical name — the system resolves the scientific canonical name separately. For a single-ingredient item `name` is that ingredient's clean common name, never a receipt abbreviation. Put manufacturer/label names in `brand`; put pill/serving/container counts in `quantity`; put route/form words in `form`. Do not pack brand, dose, quantity, or marketing text into `name`. List every active in `ingredients` with its dose and unit exactly as labelled — a combo like Vitamin D3 + K2 gets one entry per active (D3 1000 IU, K2 45 mcg); a single-ingredient item gets one entry mirroring the name.

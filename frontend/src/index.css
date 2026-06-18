@@ -744,7 +744,7 @@ label {
   gap: 6px;
   padding: 12px 8px;
 }
-.stack-gauge-wrap .supp-name {
+.stack-gauge-wrap .tracked-name {
   font-size: 0.85rem;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -1045,29 +1045,29 @@ label {
 .btn-primary:hover { background: var(--accent-hover); }
 
 /* ── Stack (redesigned) ─────────────────────────────── */
-.supp-add-card {
+.tracked-add-card {
   padding: 1rem 1.25rem;
   margin-bottom: 1rem;
   position: relative;
   z-index: 100;
 }
-.supp-add-card h4 {
+.tracked-add-card h4 {
   font-size: 0.8rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
   margin-bottom: 0.6rem;
 }
-.supp-add-form {
+.tracked-add-form {
   display: flex;
   gap: 0.5rem;
   flex-wrap: wrap;
   align-items: center;
 }
-.supp-add-form input { flex: 1; min-width: 140px; }
-.supp-add-form select { width: 140px; flex-shrink: 0; }
-.supp-add-form button { flex-shrink: 0; }
-.supp-add-form .btn-small { padding: 0.4rem 0.75rem; font-size: 0.8rem; }
+.tracked-add-form input { flex: 1; min-width: 140px; }
+.tracked-add-form select { width: 140px; flex-shrink: 0; }
+.tracked-add-form button { flex-shrink: 0; }
+.tracked-add-form .btn-small { padding: 0.4rem 0.75rem; font-size: 0.8rem; }
 
 /* TriggerTile + supp card styles → design-language/TriggerTile.jsx */
 
@@ -1260,7 +1260,7 @@ label {
   border-radius: var(--radius);
 }
 
-.supp-source-count {
+.tracked-source-count {
   color: var(--text-muted);
   font-size: 0.72rem;
 }

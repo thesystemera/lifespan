@@ -87,7 +87,7 @@ const domain = {
   }),
   renderHeaderCard: ({ card }) => (
     card?.active_count > 0 ? (
-      <Tile width="half" height="tall" category="body" className="supp-card">
+      <Tile width="half" height="tall" category="body" className="tracked-card">
         <div className="stack-gauge-wrap">
           <HealthGauge
             title="Stack Evidence Score"
@@ -104,7 +104,7 @@ const domain = {
   ),
   renderItemMeta: (s) => (
     <>
-      <span className="supp-dose">
+      <span className="tracked-dose">
         {[s.brand, s.form, s.delivery_format, s.dose_mg ? `${s.dose_mg}mg` : '', s.frequency].filter(Boolean).join(' · ')}
       </span>
       {s.supply?.status && s.supply.status !== 'unknown' && (

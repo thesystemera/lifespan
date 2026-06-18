@@ -450,7 +450,8 @@ def _stamp(row, attr: str, source: str) -> None:
     row.field_provenance = prov
 
 def _merge_supply(row, item: dict, effective_date: datetime, source: str) -> bool:
-    """Newer-supply-wins merge of purchase_date/started_at/quantity, unless the user owns the timeline."""
+    """Newer-supply-wins merge of purchase_date/started_at/quantity, unless the user owns the timeline.
+    started_at falls back to purchase_date only when neither the document nor the extractor inferred one."""
     if _owns_field(row, "started_at"):
         return False
     purchase_date = _date_or_none(item.get("purchase_date")) or effective_date
@@ -500,6 +501,13 @@ def _merge_notes_into(row, incoming: str | None) -> bool:
 def _incoming_sources(item: dict) -> dict:
     return item.get("_field_provenance") or {}
 
+def _downgrade_inferred(prov: dict, item: dict) -> None:
+    """Fields the extractor guessed (listed in item['inferred']) are estimates, not read facts —
+    downgrade their provenance from extracted to estimated so research/user can still improve them."""
+    for field in (item.get("inferred") or []):
+        if prov.get(field) == PROVENANCE_EXTRACTED:
+            prov[field] = PROVENANCE_ESTIMATED
+
 def _merge_supplement_row(supp: SupplementStack, item: dict, effective_date: datetime) -> bool:
     prov_in = _incoming_sources(item)
     changed = _merge_canonical(supp, item, "supplement_name")
@@ -513,7 +521,7 @@ def _merge_supplement_row(supp: SupplementStack, item: dict, effective_date: dat
 
 def _merge_medication_row(med: MedicationStack, item: dict, effective_date: datetime) -> bool:
     changed = _merge_canonical(med, item, "medication_name")
-    for attr, key in (("form", "form"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients"),
+    for attr, key in (("form", "form"), ("delivery_format", "delivery_format"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients"),
                       ("prescriber", "prescriber"), ("prescribed_dose", "dosage"), ("reason", "reason")):
         changed |= _set_attr(med, attr, item.get(key), PROVENANCE_EXTRACTED)
     changed |= _set_attr(med, "dose_mg", parse_optional_float(item.get("dose_mg")), PROVENANCE_EXTRACTED)
@@ -669,6 +677,7 @@ def _build_supplement_row(user_id: str, name: str, item: dict, doc: HealthDocume
     if cols.get("started_at") is None:
         cols["started_at"] = cols["purchase_date"]
         prov["started_at"] = PROVENANCE_ESTIMATED
+    _downgrade_inferred(prov, item)
     cols["notes"] = _supplement_notes(item)
     return SupplementStack(user_id=user_id, source_document_id=doc.id,
                            canonical_name=name, canonical_key=normalise_name(name),
@@ -688,6 +697,7 @@ def _build_medication_row(user_id: str, name: str, item: dict, doc: HealthDocume
     if cols.get("frequency") is None:
         cols["frequency"] = "daily"
         prov["frequency"] = PROVENANCE_DEFAULT
+    _downgrade_inferred(prov, item)
     cols["notes"] = item.get("notes")
     return MedicationStack(user_id=user_id, source_document_id=doc.id,
                            canonical_name=name, canonical_key=normalise_name(name),
@@ -704,6 +714,7 @@ def _build_diagnosis_row(user_id: str, name: str, item: dict, doc: HealthDocumen
     if cols.get("status") is None:
         cols["status"] = "active"
         prov["status"] = PROVENANCE_DEFAULT
+    _downgrade_inferred(prov, item)
     cols["notes"] = item.get("notes")
     return DiagnosisList(user_id=user_id, source_document_id=doc.id,
                          canonical_name=name, canonical_key=normalise_name(name),

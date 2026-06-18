@@ -83,12 +83,13 @@ Every stored value on the three tracker types now records its source.
 
 1. **Frontend render-by-provenance** (handed off): estimated = dim/italic with "~"; user/extracted = solid; show `delivery_format`; readable name + scientific subtitle. Then wire the AI to treat `estimated` as soft (don't state guesses as fact).
 2. **Universalize provenance** — stamp `HealthMetric` and the document `extracted_data` per-field at every write path (extraction → `extracted`, manual → `user`, research → `researched`, merge → precedence). The home for universal provenance is the document's `extracted_data`; tracker rows mirror it.
-3. **Lean into estimation (the seatbelt now exists):**
-   - `started_at = purchase_date + typical delivery lag (~5d)` instead of raw order date (currently promotion defaults `started_at` to the doc/purchase date, stamped `estimated`).
-   - Stronger "fill a best guess" instructions in the extractor; let the LLM populate more fields, all stamped `estimated`.
-   - **Confidence-weight downstream signals** — don't fire a hard "Ran out" alert off a low-confidence guessed `started_at`; soften to "likely running low".
-   - Keep **medication prescribed dose** and **diagnosis severity** conservative (don't guess clinical values).
-4. **`delivery_format` for medications** (optional) — meds currently fold route+form into `form`; could split route vs physical format the same way.
+3. **DONE (resolved 2026-06-18):** estimation lean-in + the rest of the loose-end list:
+   - Best-effort extraction via **Rule 8** — the extractor infers non-clinical fields (frequency, dose, form, delivery_format, started_at) and lists guesses in an `inferred` array; promotion downgrades those to `estimated`. **The AI does the inference — there is NO hardcoded delivery-lag constant** (a `SUPPLEMENT_DELIVERY_LAG_DAYS` knob was added then removed as pigeonholing; `started_at` falls back to `purchase_date` only when nothing is inferred).
+   - **Supply confidence** — `compute_supply_status(provenance=...)` returns `confident` derived from ALL its inputs (started_at/quantity/frequency), no field special-cased. Frontend softens the run-out badge when `confident: false`.
+   - `delivery_format` added for **medications** too (form → route, physical form separate).
+   - `find_canonical` substring fallback removed; `chat_completeness` critical fields derive from a registry `critical` flag; boss-prose mojibake fixed; `AGENTS.md` deleted.
+   - Clinical values (med prescribed dose, diagnosis severity, metric value) stay conservative — never guessed.
+4. **Universalize provenance + estimation to metrics and document-level fields** (see item 2) — apply the same generic helpers, no per-field special-casing.
 5. **Future: back-of-bottle procurement extraction** — iHerb product pages expose the supplement-facts panel and "take N daily". That's *ground truth* that could replace guesses for stack items (dose, frequency) via the same feedback-loop premise. Separate, larger effort.
 
 ---

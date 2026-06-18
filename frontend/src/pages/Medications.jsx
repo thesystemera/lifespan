@@ -12,9 +12,10 @@ import {
   trackedItemToForm,
 } from '../design-language/TrackedFields'
 
-const medicationFields = [...PRODUCT_FIELD_KEYS, 'prescriber', 'prescribed_dose', 'reason', 'notes']
+const medicationFields = [...PRODUCT_FIELD_KEYS, 'delivery_format', 'prescriber', 'prescribed_dose', 'reason', 'notes']
 const medicationFieldOverrides = {
-  form: { placeholder: 'Route/Form (e.g. Oral tablet, IV)' },
+  form: { placeholder: 'Route (e.g. Oral, IV, Topical)' },
+  delivery_format: { placeholder: 'Form (e.g. tablet, capsule, injection)' },
   frequency: {
     defaultValue: 'daily',
     input: 'select',
@@ -81,7 +82,7 @@ const domain = {
   }),
   renderHeaderCard: ({ card }) => (
     card?.active_count > 0 ? (
-      <Tile width="half" height="tall" category="medications" className="supp-card">
+      <Tile width="half" height="tall" category="medications" className="tracked-card">
         <div className="stack-gauge-wrap">
           <HealthGauge
             title="Medication Evidence Score"
@@ -98,11 +99,11 @@ const domain = {
   ),
   renderItemMeta: (m) => (
     <>
-      <span className="supp-dose">
-        {[m.brand, m.form, m.dose_mg ? `${m.dose_mg}mg` : '', m.frequency].filter(Boolean).join(' · ')}
+      <span className="tracked-dose">
+        {[m.brand, m.form, m.delivery_format, m.dose_mg ? `${m.dose_mg}mg` : '', m.frequency].filter(Boolean).join(' · ')}
       </span>
-      {m.prescriber && <span className="supp-dose">{m.prescriber}</span>}
-      {m.reason && <span className="supp-dose">For: {m.reason}</span>}
+      {m.prescriber && <span className="tracked-dose">{m.prescriber}</span>}
+      {m.reason && <span className="tracked-dose">For: {m.reason}</span>}
       {m.stopped_at && <SignalBadge tone="danger" variant="status" size="sm">Stopped {new Date(m.stopped_at).toLocaleDateString()}</SignalBadge>}
     </>
   ),

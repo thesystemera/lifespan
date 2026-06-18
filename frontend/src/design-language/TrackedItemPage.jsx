@@ -17,16 +17,16 @@ import SignalBadge from './SignalBadge'
 import { initMotion } from './motion'
 
 const CSS = `
-.supp-card{padding:.85rem 1rem}
-.supp-card.stopped{opacity:.55}
-.supp-card-main{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem}
-.supp-card-info{display:flex;flex-direction:column;gap:.15rem;flex:1;min-width:0}
-.supp-name{font-size:.95rem;color:var(--text)}
-.supp-sci{font-size:.72rem;color:var(--text-muted);font-style:italic}
-.supp-dose{font-size:.78rem;color:var(--text-muted)}
-.supp-notes{font-size:.75rem;color:var(--text-muted);margin-top:.35rem}
-.supp-summary{font-size:.78rem;color:var(--text-secondary);margin-top:.4rem;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.supp-card-actions{display:flex;gap:.25rem;align-items:center;flex-shrink:0}
+.tracked-card{padding:.85rem 1rem}
+.tracked-card.stopped{opacity:.55}
+.tracked-card-main{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem}
+.tracked-card-info{display:flex;flex-direction:column;gap:.15rem;flex:1;min-width:0}
+.tracked-name{font-size:.95rem;color:var(--text)}
+.tracked-sci{font-size:.72rem;color:var(--text-muted);font-style:italic}
+.tracked-dose{font-size:.78rem;color:var(--text-muted)}
+.tracked-notes{font-size:.75rem;color:var(--text-muted);margin-top:.35rem}
+.tracked-summary{font-size:.78rem;color:var(--text-secondary);margin-top:.4rem;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tracked-card-actions{display:flex;gap:.25rem;align-items:center;flex-shrink:0}
 `
 const injectSupp = createCSSInjector(CSS)
 
@@ -300,9 +300,9 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
         </header>
       )}
 
-      <div ref={formRef} className="card-glass supp-add-card">
+      <div ref={formRef} className="card-glass tracked-add-card">
         <h4>{editingId ? `Edit ${domain.entityLabel}` : `Add ${domain.entityLabel}`}</h4>
-        <form onSubmit={handleSubmit} className="supp-add-form">
+        <form onSubmit={handleSubmit} className="tracked-add-form">
           <AutocompleteInput
             placeholder={domain.autocompletePlaceholder}
             value={form[domain.nameField]}
@@ -419,7 +419,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
                 key={item.id}
                 width="quarter"
                 category={trackedRatingCategory(domain.ratingPrefix, rating)}
-                className={`supp-card${item.stopped_at ? ' stopped' : ''}`}
+                className={`tracked-card${item.stopped_at ? ' stopped' : ''}`}
                 pendingState={itemMutation?.status === 'pending' ? itemPendingLabel : ''}
                 pendingLabel={itemPendingLabel}
                 onRemove={() => handleDelete(item.id)}
@@ -443,15 +443,15 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
                   research: r,
                 })}
               >
-                <div className="supp-card-main">
-                  <div className="supp-card-info">
-                    <strong className="supp-name">{item[domain.nameField]}</strong>
-                    {secondaryName(item) && <span className="supp-sci">{secondaryName(item)}</span>}
+                <div className="tracked-card-main">
+                  <div className="tracked-card-info">
+                    <strong className="tracked-name">{item[domain.nameField]}</strong>
+                    {secondaryName(item) && <span className="tracked-sci">{secondaryName(item)}</span>}
                     {domain.renderItemMeta(item)}
-                    {item.source_count > 1 && <span className="supp-source-count">{item.source_count} sources</span>}
+                    {item.source_count > 1 && <span className="tracked-source-count">{item.source_count} sources</span>}
                   </div>
                   {(rating || researching[key]) && (
-                    <div className="supp-card-actions" onClick={(e) => e.stopPropagation()}>
+                    <div className="tracked-card-actions" onClick={(e) => e.stopPropagation()}>
                       {rating && (
                         <SignalBadge
                           tone="meta"
@@ -467,9 +467,9 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
                     </div>
                   )}
                 </div>
-                {item.notes && <p className="supp-notes">{item.notes}</p>}
+                {item.notes && <p className="tracked-notes">{item.notes}</p>}
                 {r && r.quick_summary && (
-                  <p className="supp-summary">{r.quick_summary}</p>
+                  <p className="tracked-summary">{r.quick_summary}</p>
                 )}
               </Tile>
             )

@@ -418,6 +418,7 @@ def _supplement_supply(entry: dict[str, Any]) -> dict[str, Any]:
         started_at=entry.get("started_at"),
         frequency=entry.get("frequency"),
         default_daily=True,
+        provenance=entry.get("field_provenance"),
     )
 
 def _supplement_pkey(row: SupplementStack) -> str:
@@ -627,6 +628,7 @@ class MedicationCreate(BaseModel):
     brand: Optional[str] = None
     ingredients: Optional[list[dict]] = None
     form: Optional[str] = None
+    delivery_format: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
     quantity: Optional[int] = None
@@ -649,6 +651,7 @@ class MedicationOut(BaseModel):
     source_document_ids: list[UUID] = Field(default_factory=list)
     brand: Optional[str] = None
     form: Optional[str] = None
+    delivery_format: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
     quantity: Optional[int] = None
@@ -670,6 +673,7 @@ class MedicationUpdate(BaseModel):
     brand: Optional[str] = None
     ingredients: Optional[list[dict]] = None
     form: Optional[str] = None
+    delivery_format: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
     quantity: Optional[int] = None
@@ -688,6 +692,7 @@ def _medication_supply(entry: dict[str, Any]) -> dict[str, Any]:
         purchase_date=entry.get("purchase_date"),
         started_at=entry.get("started_at"),
         frequency=entry.get("frequency"),
+        provenance=entry.get("field_provenance"),
     )
 
 def _medication_pkey(row: MedicationStack) -> str:
@@ -704,6 +709,7 @@ def _medication_row_dict(row: MedicationStack, preview: dict[str, Any] | None) -
         "source_document_ids": row_source_document_ids(row),
         "brand": row.brand,
         "form": row.form,
+        "delivery_format": row.delivery_format,
         "dose_mg": float(row.dose_mg) if row.dose_mg is not None else None,
         "frequency": row.frequency,
         "quantity": row.quantity,
@@ -808,14 +814,16 @@ async def update_medication(
 
     if data.restart:
         med.stopped_at = None
+        mark_user(med, "stopped_at")
     elif data.stopped_at is not None:
         med.stopped_at = data.stopped_at
+        mark_user(med, "stopped_at")
     if data.medication_name is not None:
         await set_entity_identity(db, med, name=data.medication_name, name_attr="medication_name", category="medications", find_fn=find_canonical_medication)
     apply_field_updates(
         med, data,
         direct_fields=("dose_mg", "frequency", "quantity", "purchase_date", "started_at", "notes", "ingredients"),
-        blankable_fields=("brand", "form", "prescriber", "prescribed_dose", "reason"),
+        blankable_fields=("brand", "form", "delivery_format", "prescriber", "prescribed_dose", "reason"),
     )
 
     await db.commit()
