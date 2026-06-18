@@ -88,15 +88,15 @@ const domain = {
   protocolType: 'stack_protocol',
   protocolLabel: 'Stack Protocol',
   protocolHint: 'Daily supplement routine optimised for timing, absorption, and least-effort compliance.',
-  defaultForm: buildTrackedFormDefaults('supplement_name', [...PRODUCT_FIELD_KEYS, 'notes'], {
+  defaultForm: buildTrackedFormDefaults('supplement_name', [...PRODUCT_FIELD_KEYS, 'delivery_format', 'notes'], {
     form: { placeholder: 'Form (e.g. MK-7, glycinate)' },
   }),
-  formToPayload: (form) => trackedFormToPayload('supplement_name', form, [...PRODUCT_FIELD_KEYS, 'notes']),
-  itemToForm: (s) => trackedItemToForm('supplement_name', s, [...PRODUCT_FIELD_KEYS, 'notes']),
+  formToPayload: (form) => trackedFormToPayload('supplement_name', form, [...PRODUCT_FIELD_KEYS, 'delivery_format', 'notes']),
+  itemToForm: (s) => trackedItemToForm('supplement_name', s, [...PRODUCT_FIELD_KEYS, 'delivery_format', 'notes']),
   renderFormFields: ({ form, setForm }) => renderTrackedFields({
     form,
     setForm,
-    fieldKeys: PRODUCT_FIELD_KEYS,
+    fieldKeys: [...PRODUCT_FIELD_KEYS, 'delivery_format'],
     overrides: { form: { placeholder: 'Form (e.g. MK-7, glycinate)' } },
   }),
   renderHeaderCard: ({ card }) => (
@@ -119,7 +119,7 @@ const domain = {
   renderItemMeta: (s) => (
     <>
       <span className="supp-dose">
-        {[s.brand, s.form, s.dose_mg ? `${s.dose_mg}mg` : '', s.frequency].filter(Boolean).join(' · ')}
+        {[s.brand, s.form, s.delivery_format, s.dose_mg ? `${s.dose_mg}mg` : '', s.frequency].filter(Boolean).join(' · ')}
       </span>
       {s.supply?.status && s.supply.status !== 'unknown' && (
         <SignalBadge tone={supplyTone(s.supply.status)} icon={Package}>

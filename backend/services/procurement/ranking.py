@@ -250,10 +250,10 @@ def _product_text(product: dict[str, Any]) -> str:
     return normalise_name(" ".join(str(bit or "") for bit in bits))
 
 def build_search_query(criteria: ProductCriteria) -> str:
-    name = criteria.canonical_name or criteria.supplement_name
+    name = criteria.supplement_name or criteria.canonical_name
     parts = [name]
     form_key = _normalise_form(criteria.requested_form)
-    if form_key and not _is_delivery_form(criteria.requested_form) and form_key not in _normalise_form(name):
+    if form_key and form_key not in _normalise_form(name):
         parts.append(criteria.requested_form)
     return " ".join(part for part in parts if part)
 

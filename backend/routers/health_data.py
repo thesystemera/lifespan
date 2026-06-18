@@ -377,6 +377,7 @@ class SupplementCreate(BaseModel):
     brand: Optional[str] = None
     ingredients: Optional[list[dict]] = None
     form: Optional[str] = None
+    delivery_format: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
     quantity: Optional[int] = None
@@ -395,6 +396,7 @@ class SupplementOut(BaseModel):
     source_document_ids: list[UUID] = Field(default_factory=list)
     brand: Optional[str] = None
     form: Optional[str] = None
+    delivery_format: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
     quantity: Optional[int] = None
@@ -429,6 +431,7 @@ def _supplement_row_dict(row: SupplementStack, preview: dict[str, Any] | None) -
         "source_document_ids": row_source_document_ids(row),
         "brand": row.brand,
         "form": row.form,
+        "delivery_format": row.delivery_format,
         "dose_mg": float(row.dose_mg) if row.dose_mg is not None else None,
         "frequency": row.frequency,
         "quantity": row.quantity,
@@ -517,6 +520,7 @@ class SupplementUpdate(BaseModel):
     brand: Optional[str] = None
     ingredients: Optional[list[dict]] = None
     form: Optional[str] = None
+    delivery_format: Optional[str] = None
     dose_mg: Optional[float] = None
     frequency: Optional[str] = None
     quantity: Optional[int] = None
@@ -552,7 +556,7 @@ async def update_supplement(
     apply_field_updates(
         supp, data,
         direct_fields=("dose_mg", "quantity", "purchase_date", "started_at", "notes", "ingredients"),
-        blankable_fields=("brand", "form", "frequency"),
+        blankable_fields=("brand", "form", "delivery_format", "frequency"),
     )
 
     await db.commit()

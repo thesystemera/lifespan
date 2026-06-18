@@ -1,6 +1,7 @@
 const BASE_FIELDS = {
   brand: { defaultValue: '', input: 'text', placeholder: 'Brand', blank: true },
   form: { defaultValue: '', input: 'text', placeholder: 'Form', blank: true },
+  delivery_format: { defaultValue: '', input: 'text', placeholder: 'Delivery (e.g. capsule, softgel)', blank: true },
   dose_mg: { defaultValue: '', input: 'number', placeholder: 'Dose mg', parse: 'number' },
   frequency: { defaultValue: '', input: 'text', placeholder: 'Frequency', blank: true },
   quantity: { defaultValue: '', input: 'number', placeholder: 'Quantity', parse: 'number' },

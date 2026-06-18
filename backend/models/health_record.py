@@ -36,6 +36,7 @@ class SupplementStack(Base):
     source_document_id = Column(UUID(as_uuid=True), ForeignKey("health_documents.id", ondelete="CASCADE"), nullable=True, index=True)
     brand = Column(Text, nullable=True)
     form = Column(Text, nullable=True)
+    delivery_format = Column(Text, nullable=True)
     dose_mg = Column(Numeric, nullable=True)
     ingredients = Column(JSONB, nullable=True)
     frequency = Column(Text, nullable=True)

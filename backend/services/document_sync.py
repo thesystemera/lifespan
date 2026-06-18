@@ -464,7 +464,7 @@ def _merge_dose_mg(row, item: dict) -> bool:
 
 def _merge_supplement_row(supp: SupplementStack, item: dict, effective_date: datetime) -> bool:
     changed = _merge_canonical(supp, item, "supplement_name")
-    for attr, key in (("form", "form"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients")):
+    for attr, key in (("form", "form"), ("delivery_format", "delivery_format"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients")):
         changed |= _fill_missing_attr(supp, attr, item.get(key))
     changed |= _merge_dose_mg(supp, item)
     changed |= _merge_supply(supp, item, effective_date)

@@ -8,9 +8,11 @@ from typing import Any, Callable
 from sqlalchemy import event, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from services.llm_service import llm_json
 from db.database import async_session_maker
+from models.document import HealthDocument
 from services.health_utils import normalise_name
 from services.processing_hub import ProgressTracker, make_group_key, emit_data_changed, make_thinking_callback
 from services.research_seed import initial_research_service, _parse_dosage_hints
@@ -107,10 +109,36 @@ def _identity_keys(research, requested_name):
             keys.add(key)
     return keys
 
+async def _enrich_document_identity(db, doc_id, array_key, keys, scientific_name, aliases) -> bool:
+    """Research feedback loop: write the resolved scientific_name + aliases back into the source
+    document's extracted item, so a document is self-contained when the AI reads it. The readable
+    `name` extracted from the document is left untouched — research adds, never overwrites."""
+    doc = await db.get(HealthDocument, doc_id)
+    if not doc or not isinstance(doc.extracted_data, dict):
+        return False
+    inner = doc.extracted_data.get("extracted")
+    items = inner.get(array_key) if isinstance(inner, dict) else None
+    if not isinstance(items, list):
+        return False
+    changed = False
+    for item in items:
+        if not isinstance(item, dict) or normalise_name(item.get("name", "")) not in keys:
+            continue
+        if item.get("scientific_name") != scientific_name:
+            item["scientific_name"] = scientific_name
+            changed = True
+        if item.get("aliases") != aliases:
+            item["aliases"] = aliases
+            changed = True
+    if changed:
+        flag_modified(doc, "extracted_data")
+    return changed
+
 def make_link_research_identity(domain):
     Model = domain.stack_model
     name_attr = domain.stack_name_attr
     active_filter = domain.stack_active_filter
+    array_key = domain.category
 
     async def link_research_identity(db, user_id, research, requested_name):
         if user_id == "shared":
@@ -134,7 +162,9 @@ def make_link_research_identity(domain):
             return
 
         canonical_key = normalise_name(research.canonical_name)
+        aliases = list(research.aliases or [])
         changed = False
+        doc_ids: set = set()
         for row in rows:
             if len(getattr(row, "ingredients", None) or []) > 1:
                 continue
@@ -144,6 +174,13 @@ def make_link_research_identity(domain):
             if row.canonical_key != canonical_key:
                 row.canonical_key = canonical_key
                 changed = True
+            if row.source_document_id:
+                doc_ids.add(row.source_document_id)
+
+        for doc_id in doc_ids:
+            if await _enrich_document_identity(db, doc_id, array_key, keys, research.canonical_name, aliases):
+                changed = True
+
         if changed:
             await db.commit()
 
