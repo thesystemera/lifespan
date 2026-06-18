@@ -2,8 +2,10 @@ import { createContext, useContext, useEffect, useState, useCallback, useRef, us
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from './AuthContext'
 import { logger } from '../services/logger'
-import api, { extractApiError } from '../services/api'
+import api from '../services/api'
 import { tokenExpired, fetchWsTicket, performLogout } from '../services/authBus'
+import { normaliseScopes, mergeAction, normaliseEntityLabel, mutationCopy, isDeleteAction, mutationErrorMessage, visualKey, scopesFromPayload, isActionFinished } from '../utils/processing'
+import ProcessingStatusBar from '../components/ProcessingStatusBar'
 
 const CLOSE_AUTH_FAILED = 4001
 const ACTION_TTL_MS = 8000
@@ -37,153 +39,6 @@ const ProcessingDocumentContext = createContext(null)
 
 export function mutationKey(entity, id) {
   return [entity, id].filter((part) => part !== undefined && part !== null && part !== '').join(':')
-}
-
-const STAGE_LABELS = {
-  'job.started': 'Starting',
-  'job.stage': 'Processing',
-  'job.progress': 'Syncing',
-  'job.completed': '',
-  'job.failed': 'Failed',
-}
-
-const MUTATION_COPY = {
-  create: { active: 'Creating', success: 'Created', error: 'Create failed' },
-  update: { active: 'Saving', success: 'Saved', error: 'Save failed' },
-  save: { active: 'Saving', success: 'Saved', error: 'Save failed' },
-  delete: { active: 'Deleting', success: 'Deleted', error: 'Delete failed' },
-  remove: { active: 'Removing', success: 'Removed', error: 'Remove failed' },
-  toggle: { active: 'Updating', success: 'Updated', error: 'Update failed' },
-  generate: { active: 'Generating', success: 'Generated', error: 'Generation failed' },
-  sync: { active: 'Syncing', success: 'Sync started', error: 'Sync failed' },
-  disconnect: { active: 'Disconnecting', success: 'Disconnected', error: 'Disconnect failed' },
-  process: { active: 'Processing', success: 'Processed', error: 'Processing failed' },
-}
-
-function normaliseEntityLabel(entity) {
-  return String(entity || 'item').replace(/[-_]/g, ' ')
-}
-
-function mutationCopy(action) {
-  return MUTATION_COPY[action] || MUTATION_COPY.update
-}
-
-function mutationErrorMessage(err, fallback) {
-  return extractApiError(err, fallback)
-}
-
-function isDeleteAction(action) {
-  return action === 'delete' || action === 'remove'
-}
-
-function getStageLabel(job) {
-  if (job.stage) return job.stage
-  return STAGE_LABELS[job.lastEvent] || job.lastEvent?.replace(/\./g, ' ') || ''
-}
-
-function getJobProgress(job) {
-  if (job.percent != null) return job.percent
-  if (job.lastEvent === 'job.completed' || job.lastEvent === 'job.failed') return 100
-  return 0
-}
-
-function normaliseScopes(scopes) {
-  const raw = Array.isArray(scopes) ? scopes : [scopes]
-  return [...new Set(raw.filter(Boolean))]
-}
-
-function scopesFromPayload(payload) {
-  if (Array.isArray(payload?.scopes) && payload.scopes.length > 0) {
-    return normaliseScopes(payload.scopes)
-  }
-  return []
-}
-
-function visualKey(visual) {
-  return JSON.stringify({
-    type: visual?.type,
-    title: visual?.title,
-    timestamp: visual?.timestamp,
-    series: visual?.series,
-    annotations: visual?.annotations,
-    columns: visual?.columns,
-    rows: visual?.rows,
-    content: visual?.content,
-  })
-}
-
-function isActionFinished(action) {
-  return action._finishedAt != null || action.lastEvent === 'job.completed' || action.lastEvent === 'job.failed'
-}
-
-function statusForAction(action) {
-  if (action._failed || action.lastEvent === 'job.failed') return 'failed'
-  if (isActionFinished(action)) return 'done'
-  return 'active'
-}
-
-function resolvePercent(existing, incoming) {
-  const next = incoming.percent ?? existing?.percent ?? null
-  if (!existing || next == null) return next
-  if (isActionFinished(incoming)) return next
-  const previous = existing.percent ?? null
-  if (previous == null) return next
-  return Math.max(previous, next)
-}
-
-function mergeAction(existing, incoming) {
-  const events = incoming.events
-    ? [...(existing?.events || []), ...incoming.events].slice(-30)
-    : existing?.events || []
-  if (existing && isActionFinished(existing) && !isActionFinished(incoming)) {
-    return { ...existing, events }
-  }
-  return {
-    ...existing,
-    ...incoming,
-    events,
-    stage: incoming.stage || existing?.stage || '',
-    percent: resolvePercent(existing, incoming),
-    error: incoming.error || existing?.error || null,
-    tools: incoming.tools?.length ? incoming.tools : existing?.tools || [],
-    categories: incoming.categories?.length ? incoming.categories : existing?.categories || [],
-    _createdAt: existing?._createdAt || incoming._createdAt || Date.now(),
-    _finishedAt: incoming._finishedAt === undefined ? existing?._finishedAt ?? null : incoming._finishedAt,
-    _failed: incoming._failed ?? existing?._failed ?? false,
-  }
-}
-
-function titleFromGroup(groupKey, items) {
-  if (items.length === 1) return items[0].title || items[0].filename || 'Action'
-  if (groupKey?.startsWith('upload:')) return 'Uploads'
-  if (groupKey === 'task:research') return 'Research'
-  if (groupKey === 'task:insights') return 'Insights'
-  if (groupKey === 'task:report') return 'Reports'
-  if (groupKey === 'task:snapshot') return 'Metric baselines'
-  if (groupKey?.startsWith('sync:')) return `${groupKey.slice(5).replace(/_/g, ' ')} sync`
-  if (groupKey?.startsWith('mutation:')) return `${groupKey.slice(9).replace(/_/g, ' ')} changes`
-  return 'Activity'
-}
-
-function summaryForGroup(items) {
-  const active = items.filter((j) => statusForAction(j) === 'active').length
-  const failed = items.filter((j) => statusForAction(j) === 'failed').length
-  const done = items.filter((j) => statusForAction(j) === 'done').length
-  const parts = []
-  if (active) parts.push(`${active} running`)
-  if (done) parts.push(`${done} complete`)
-  if (failed) parts.push(`${failed} failed`)
-  return parts.join(' - ')
-}
-
-function sortGroupItems(items) {
-  return [...items].sort((a, b) => {
-    if (a._status === 'active' && b._status !== 'active') return -1
-    if (a._status !== 'active' && b._status === 'active') return 1
-    const created = (a._createdAt || 0) - (b._createdAt || 0)
-    if (created !== 0) return created
-    return String(a.title || a.filename || a.id).localeCompare(String(b.title || b.filename || b.id))
-  })
 }
 
 export function ProcessingProvider({ children }) {
@@ -874,75 +729,6 @@ export function ProcessingProvider({ children }) {
         </ProcessingDataContext.Provider>
       </ProcessingJobsContext.Provider>
     </ProcessingActionsContext.Provider>
-  )
-}
-
-function ProcessingStatusBar({ actions, connected: _connected }) {
-  const visible = actions
-    .filter((j) => j && j.title)
-    .map((j) => ({ ...j, _status: statusForAction(j) }))
-    .sort((a, b) => {
-      if (a._status === 'active' && b._status !== 'active') return -1
-      if (a._status !== 'active' && b._status === 'active') return 1
-      return (b.timestamp || 0) - (a.timestamp || 0)
-    })
-
-  if (visible.length === 0) return null
-
-  const groups = []
-  const byGroup = new Map()
-  visible.forEach((j) => {
-    const key = j.groupKey || j.id
-    if (!byGroup.has(key)) byGroup.set(key, [])
-    byGroup.get(key).push(j)
-  })
-  byGroup.forEach((items, key) => groups.push({ key, items: sortGroupItems(items) }))
-
-  return (
-    <div className="job-toast-container">
-      {groups.map(({ key, items }) => {
-        const primary = items[0]
-        const isGroup = items.length > 1
-        const variant = primary._variant || (items.some((j) => j._status === 'failed') ? 'error' : items.every((j) => j._status === 'done') ? 'success' : 'info')
-        const status = items.some((j) => j._status === 'active') ? 'active' : items.some((j) => j._status === 'failed') ? 'failed' : 'done'
-        const name = titleFromGroup(key, items)
-        const stage = isGroup ? summaryForGroup(items) : primary._status === 'failed' ? (primary.error || getStageLabel(primary)) : getStageLabel(primary)
-        const pct = isGroup
-          ? Math.round(items.reduce((sum, j) => sum + getJobProgress(j), 0) / items.length)
-          : getJobProgress(primary)
-        const rows = items.slice(0, 6)
-        const overflow = items.length - rows.length
-
-        return (
-          <div key={key} className={`job-toast ${status} toast-${variant}${status !== 'active' ? ' toast-flash' : ''}${isGroup ? ' grouped' : ''}`}>
-            <div className="job-toast-header">
-              <span className="job-toast-name">{name}</span>
-            </div>
-            {stage && <div className="job-toast-stage">{stage}</div>}
-            <div className="job-toast-bar">
-              <div
-                className={`job-toast-fill ${status}`}
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-            {isGroup && (
-              <div className="job-toast-children">
-                {rows.map((j) => {
-                  const rowStage = j._status === 'failed' ? j.error || 'Failed' : getStageLabel(j)
-                  return (
-                    <div className={`job-toast-row ${j._status}`} key={j.id}>
-                      <span className="job-toast-row-name">{j.title || j.filename}</span>
-                      {rowStage && <span className="job-toast-row-stage">{rowStage}</span>}
-                    </div>
-                  )
-                })}
-                {overflow > 0 && <div className="job-toast-row overflow">+{overflow} more</div>}
-              </div>
-            )}
-          </div>
-        )
-      })}
-    </div>
   )
 }
 

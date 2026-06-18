@@ -12,6 +12,11 @@ import SignalBadge from '../design-language/SignalBadge'
 import { logger } from '../services/logger'
 import ErrorState from '../design-language/ErrorState'
 
+async function fetchDefault(url, setter, fallback) {
+  try { const data = (await api.get(url)).data; setter(data); return data }
+  catch { setter(fallback); return fallback }
+}
+
 const SHOPPING_PROVIDER_SUBTITLES = {
   iherb: 'Global supplement marketplace',
   vitacost: 'North America value retailer',
@@ -48,66 +53,19 @@ export default function Integrations({ embedded }) {
   const { mutateAction } = useProcessingActions()
   const { getMutationState } = useProcessingMutations()
 
-  const fetchGmail = useCallback(async () => {
-    try {
-      const data = (await api.get('/integrations/gmail/status')).data
-      setGmail(data)
-      return data
-    } catch {
-      setGmail(null)
-      return null
-    }
-  }, [])
-  const fetchDrive = useCallback(async () => {
-    try {
-      const data = (await api.get('/integrations/drive/status')).data
-      setDrive(data)
-      return data
-    } catch {
-      setDrive(null)
-      return null
-    }
-  }, [])
-  const fetchCalendar = useCallback(async () => {
-    try {
-      const data = (await api.get('/integrations/calendar/status')).data
-      setCalendar(data)
-      return data
-    } catch {
-      setCalendar(null)
-      return null
-    }
-  }, [])
-  const fetchFitbit = useCallback(async () => {
-    try { setFitbit((await api.get('/integrations/fitbit/status')).data) } catch { setFitbit({ connected: false }) }
-  }, [])
-  const fetchOura = useCallback(async () => {
-    try { setOura((await api.get('/integrations/oura/status')).data) } catch { setOura({ connected: false }) }
-  }, [])
-  const fetchWithings = useCallback(async () => {
-    try { setWithings((await api.get('/integrations/withings/status')).data) } catch { setWithings({ connected: false }) }
-  }, [])
-  const fetchProfiles = useCallback(async () => {
-    try { setProfiles((await api.get('/integrations/gmail/search-profiles')).data) } catch { setProfiles([]) }
-  }, [])
-  const fetchEmails = useCallback(async () => {
-    try { setEmails((await api.get('/integrations/gmail/emails')).data) } catch { setEmails([]) }
-  }, [])
-  const fetchDriveProfiles = useCallback(async () => {
-    try { setDriveProfiles((await api.get('/integrations/drive/search-profiles')).data) } catch { setDriveProfiles([]) }
-  }, [])
-  const fetchDriveFolders = useCallback(async () => {
-    try { setDriveFolders((await api.get('/integrations/drive/folders')).data) } catch { setDriveFolders([]) }
-  }, [])
-  const fetchDriveFiles = useCallback(async () => {
-    try { setDriveFiles((await api.get('/integrations/drive/files')).data) } catch { setDriveFiles([]) }
-  }, [])
-  const fetchCalendarEvents = useCallback(async () => {
-    try { setCalendarEvents((await api.get('/integrations/calendar/events')).data) } catch { setCalendarEvents([]) }
-  }, [])
-  const fetchShopping = useCallback(async () => {
-    try { setShopping((await api.get('/procurement/providers')).data) } catch { setShopping(null) }
-  }, [])
+  const fetchGmail = useCallback(() => fetchDefault('/integrations/gmail/status', setGmail, null), [])
+  const fetchDrive = useCallback(() => fetchDefault('/integrations/drive/status', setDrive, null), [])
+  const fetchCalendar = useCallback(() => fetchDefault('/integrations/calendar/status', setCalendar, null), [])
+  const fetchFitbit = useCallback(() => fetchDefault('/integrations/fitbit/status', setFitbit, { connected: false }), [])
+  const fetchOura = useCallback(() => fetchDefault('/integrations/oura/status', setOura, { connected: false }), [])
+  const fetchWithings = useCallback(() => fetchDefault('/integrations/withings/status', setWithings, { connected: false }), [])
+  const fetchProfiles = useCallback(() => fetchDefault('/integrations/gmail/search-profiles', setProfiles, []), [])
+  const fetchEmails = useCallback(() => fetchDefault('/integrations/gmail/emails', setEmails, []), [])
+  const fetchDriveProfiles = useCallback(() => fetchDefault('/integrations/drive/search-profiles', setDriveProfiles, []), [])
+  const fetchDriveFolders = useCallback(() => fetchDefault('/integrations/drive/folders', setDriveFolders, []), [])
+  const fetchDriveFiles = useCallback(() => fetchDefault('/integrations/drive/files', setDriveFiles, []), [])
+  const fetchCalendarEvents = useCallback(() => fetchDefault('/integrations/calendar/events', setCalendarEvents, []), [])
+  const fetchShopping = useCallback(() => fetchDefault('/procurement/providers', setShopping, null), [])
   const toggleProvider = (provider, enabled) => async () => {
     setShopping((prev) => {
       if (!prev) return prev

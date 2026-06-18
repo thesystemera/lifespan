@@ -15,7 +15,7 @@ import HealthGauge from '../design-language/HealthGauge'
 import NightDetailModal from '../design-language/NightDetailModal'
 import { NormLegend, expandDomainForNorm, expandDomainForSeriesNorms, renderNormBands, renderNormLines, renderSeriesNormLines } from '../design-language/NormChartOverlay'
 import {
-  getDisplayValue, getDisplayName, computeTrend, formatDetailValue, MULTI_LINE_CONFIG,
+  CHART_SERIES_COLORS, getDisplayValue, getDisplayName, computeTrend, formatDetailValue, MULTI_LINE_CONFIG,
 } from '../utils/metrics'
 import { getDomain, fmtAxisNumber, fmtChartDate, niceXTicks, niceDomain, niceTicks } from '../utils/chartMath'
 
@@ -211,9 +211,9 @@ function StepsRichPanel({ pv }) {
 function CaloriesRichPanel({ pv }) {
   if (!pv || typeof pv !== 'object') return null
   const segments = [
-    { key: 'rest', label: 'Rest', value: pv.rest || 0, color: '#6366f1' },
-    { key: 'active', label: 'Active', value: pv.active || 0, color: '#f59e0b' },
-    { key: 'tef', label: 'TEF', value: pv.tef || 0, color: '#22c55e' },
+    { key: 'rest', label: 'Rest', value: pv.rest || 0, color: CHART_SERIES_COLORS.indigo },
+    { key: 'active', label: 'Active', value: pv.active || 0, color: CHART_SERIES_COLORS.amber },
+    { key: 'tef', label: 'TEF', value: pv.tef || 0, color: CHART_SERIES_COLORS.green },
   ]
   if (segments.every((s) => !s.value)) return null
   return <CompositionBar segments={segments} formatValue={(v) => `${Math.round(v)} kcal`} />
@@ -467,8 +467,8 @@ const ExpandedVitality = memo(function ExpandedVitality({ data, smoothWindow, on
           <AreaChart data={data} margin={CHART_MARGIN}>
               <defs>
                 <linearGradient id="vit-grad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#22c55e" stopOpacity={0.45} />
-                  <stop offset="100%" stopColor="#22c55e" stopOpacity={0.04} />
+                  <stop offset="0%" stopColor={CHART_SERIES_COLORS.green} stopOpacity={0.45} />
+                  <stop offset="100%" stopColor={CHART_SERIES_COLORS.green} stopOpacity={0.04} />
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
@@ -476,7 +476,7 @@ const ExpandedVitality = memo(function ExpandedVitality({ data, smoothWindow, on
               <YAxis {...commonYAxis({ domain: [0, 100], width: 36 })} />
               <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: tooltipFmt })} />
               {renderNormBands(norm, metricUnit, [0, 100], x1, x2)}
-              <Area type="monotone" dataKey="total" name="Total" stroke="#22c55e" strokeWidth={2.5} fill="url(#vit-grad)" isAnimationActive={false} />
+              <Area type="monotone" dataKey="total" name="Total" stroke={CHART_SERIES_COLORS.green} strokeWidth={2.5} fill="url(#vit-grad)" isAnimationActive={false} />
               <Line type="monotone" dataKey="activity" name="Activity" stroke={VITALITY_COLORS.activity} strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} />
               <Line type="monotone" dataKey="sleep" name="Sleep" stroke={VITALITY_COLORS.sleep} strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} />
               <Line type="monotone" dataKey="shr" name="SHR" stroke={VITALITY_COLORS.shr} strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} />
@@ -528,7 +528,7 @@ const ExpandedSteps = memo(function ExpandedSteps({ data, smoothWindow, onChange
               <YAxis {...commonYAxis({ domain: yDomain, width: 50 })} />
               <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: (v) => (typeof v === 'number' ? v.toLocaleString() : v) })} />
               {renderNormBands(norm, metricUnit, yDomain, x1, x2)}
-              <Bar dataKey="total_steps" name="Steps" fill="#38bdf8" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="total_steps" name="Steps" fill={CHART_SERIES_COLORS.sky} radius={[3, 3, 0, 0]} isAnimationActive={false} />
               {renderNormLines(norm, metricUnit, yDomain)}
           </BarChart>
         </ChartViewport>
@@ -605,8 +605,8 @@ const GenericExpanded = memo(function GenericExpanded({ data, metricType, smooth
               <AreaChart data={data} margin={CHART_MARGIN}>
                 <defs>
                   <linearGradient id={`grad-${metricType}`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#38bdf8" stopOpacity={0} />
+                    <stop offset="5%" stopColor={CHART_SERIES_COLORS.sky} stopOpacity={0.35} />
+                    <stop offset="95%" stopColor={CHART_SERIES_COLORS.sky} stopOpacity={0} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
@@ -614,7 +614,7 @@ const GenericExpanded = memo(function GenericExpanded({ data, metricType, smooth
                 <YAxis {...commonYAxis({ domain: yDomain })} />
                 <Tooltip {...chartTooltipProps({ labelFormatter: fmtChartDate, formatter: tooltipFmt })} />
                 {renderNormBands(norm, metricUnit, yDomain, x1, x2)}
-                <Area type="monotone" dataKey="value" stroke="#38bdf8" fill={`url(#grad-${metricType})`} strokeWidth={2} isAnimationActive={false} />
+                <Area type="monotone" dataKey="value" stroke={CHART_SERIES_COLORS.sky} fill={`url(#grad-${metricType})`} strokeWidth={2} isAnimationActive={false} />
                 {renderNormLines(norm, metricUnit, yDomain)}
               </AreaChart>
           )}
@@ -782,7 +782,7 @@ const MetricTile = memo(function MetricTile({ metricType, metric, history, chart
             <div className="tile-sparkline">
               <ResponsiveContainer width="100%" height={viewSize === 'half' ? 88 : 44}>
                 <LineChart data={history}>
-                  <Line type="monotone" dataKey="value" stroke="#38bdf8" strokeWidth={2} dot={false} isAnimationActive={false} />
+                  <Line type="monotone" dataKey="value" stroke={CHART_SERIES_COLORS.sky} strokeWidth={2} dot={false} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>

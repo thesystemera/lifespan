@@ -27,38 +27,48 @@ export const METRIC_CATEGORIES = {
   body: ['weight', 'height', 'bmi', 'body_fat_percentage', 'skeletal_muscle_mass', 'body_water', 'bmr', 'visceral_fat', 'skin_temperature', 'respiratory_rate', 'oxygen_saturation'],
 }
 
+export const CHART_SERIES_COLORS = {
+  red: '#ef4444',
+  blue: '#3b82f6',
+  sky: '#38bdf8',
+  green: '#22c55e',
+  purple: '#a855f7',
+  amber: '#f59e0b',
+  indigo: '#6366f1',
+}
+
 export const MULTI_LINE_CONFIG = {
   blood_pressure: [
-    { key: 'systolic', series_key: 'bp_systolic', color: '#ef4444', name: 'Systolic' },
-    { key: 'diastolic', series_key: 'bp_diastolic', color: '#3b82f6', name: 'Diastolic' },
+    { key: 'systolic', series_key: 'bp_systolic', color: CHART_SERIES_COLORS.red, name: 'Systolic' },
+    { key: 'diastolic', series_key: 'bp_diastolic', color: CHART_SERIES_COLORS.blue, name: 'Diastolic' },
   ],
   heart_rate_daily: [
-    { key: 'avg', series_key: 'hr_avg', color: '#38bdf8', name: 'Avg' },
-    { key: 'min', series_key: 'hr_min', color: '#22c55e', name: 'Min' },
-    { key: 'max', series_key: 'hr_max', color: '#ef4444', name: 'Max' },
-    { key: 'resting', series_key: 'hr_resting', color: '#a855f7', name: 'Resting' },
+    { key: 'avg', series_key: 'hr_avg', color: CHART_SERIES_COLORS.sky, name: 'Avg' },
+    { key: 'min', series_key: 'hr_min', color: CHART_SERIES_COLORS.green, name: 'Min' },
+    { key: 'max', series_key: 'hr_max', color: CHART_SERIES_COLORS.red, name: 'Max' },
+    { key: 'resting', series_key: 'hr_resting', color: CHART_SERIES_COLORS.purple, name: 'Resting' },
   ],
   sleep_daily: [
-    { key: 'deep_minutes', series_key: 'sleep_deep', color: '#3b82f6', name: 'Deep' },
-    { key: 'light_minutes', series_key: 'sleep_light', color: '#22c55e', name: 'Light' },
-    { key: 'rem_minutes', series_key: 'sleep_rem', color: '#a855f7', name: 'REM' },
-    { key: 'awake_minutes', series_key: 'sleep_awake', color: '#f59e0b', name: 'Awake' },
+    { key: 'deep_minutes', series_key: 'sleep_deep', color: CHART_SERIES_COLORS.blue, name: 'Deep' },
+    { key: 'light_minutes', series_key: 'sleep_light', color: CHART_SERIES_COLORS.green, name: 'Light' },
+    { key: 'rem_minutes', series_key: 'sleep_rem', color: CHART_SERIES_COLORS.purple, name: 'REM' },
+    { key: 'awake_minutes', series_key: 'sleep_awake', color: CHART_SERIES_COLORS.amber, name: 'Awake' },
   ],
   stress_daily: [
-    { key: 'avg', series_key: 'stress_avg', color: '#38bdf8', name: 'Avg' },
-    { key: 'max', series_key: 'stress_max', color: '#ef4444', name: 'Max' },
+    { key: 'avg', series_key: 'stress_avg', color: CHART_SERIES_COLORS.sky, name: 'Avg' },
+    { key: 'max', series_key: 'stress_max', color: CHART_SERIES_COLORS.red, name: 'Max' },
   ],
   sleep: [
-    { key: 'score', series_key: 'sleep_score', color: '#a855f7', name: 'Score' },
-    { key: 'efficiency', series_key: 'sleep_efficiency', color: '#22c55e', name: 'Efficiency %' },
+    { key: 'score', series_key: 'sleep_score', color: CHART_SERIES_COLORS.purple, name: 'Score' },
+    { key: 'efficiency', series_key: 'sleep_efficiency', color: CHART_SERIES_COLORS.green, name: 'Efficiency %' },
   ],
   activity_summary: [
-    { key: 'calories', series_key: 'exercise_calories', color: '#f59e0b', name: 'Calories' },
-    { key: 'active_time_minutes', series_key: 'active_minutes', color: '#38bdf8', name: 'Active Min' },
+    { key: 'calories', series_key: 'exercise_calories', color: CHART_SERIES_COLORS.amber, name: 'Calories' },
+    { key: 'active_time_minutes', series_key: 'active_minutes', color: CHART_SERIES_COLORS.sky, name: 'Active Min' },
   ],
   exercise: [
-    { key: 'duration_minutes', series_key: 'exercise_duration', color: '#38bdf8', name: 'Duration' },
-    { key: 'calories', series_key: 'exercise_calories', color: '#f59e0b', name: 'Calories' },
+    { key: 'duration_minutes', series_key: 'exercise_duration', color: CHART_SERIES_COLORS.sky, name: 'Duration' },
+    { key: 'calories', series_key: 'exercise_calories', color: CHART_SERIES_COLORS.amber, name: 'Calories' },
   ],
 }
 

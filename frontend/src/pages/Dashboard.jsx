@@ -28,6 +28,7 @@ import UploadResultTile from '../design-language/UploadResultTile'
 import TriggerTile from '../design-language/TriggerTile'
 import useTriggerTile from '../hooks/useTriggerTile'
 import useTileHoverExpansion from '../hooks/useTileHoverExpansion'
+import useLocalStorage from '../hooks/useLocalStorage'
 
 import { getCategory, getFileIcon, DROPZONE_ACCEPT } from '../design-language/theme'
 import {
@@ -136,14 +137,8 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true)
   const [loadingSteps, setLoadingSteps] = useState(() => createLoadingSteps())
   const [error, setError] = useState('')
-  const [smoothWindow, setSmoothWindow] = useState(() => {
-    const saved = localStorage.getItem('chartSmoothing')
-    return saved ? parseInt(saved, 10) : 1
-  })
-  const [dateRange, setDateRange] = useState(() => {
-    const saved = localStorage.getItem('chartDateRange')
-    return saved ? parseInt(saved, 10) : 30
-  })
+  const [smoothWindow, setSmoothWindow] = useLocalStorage('chartSmoothing', 1)
+  const [dateRange, setDateRange] = useLocalStorage('chartDateRange', 30)
   const [norms, setNorms] = useState({})
   const [selectedDoc, setSelectedDoc] = useState(null)
   const [expandedTiles, setExpandedTiles] = useState({})
@@ -646,15 +641,9 @@ export default function Dashboard() {
     setExpandedTiles((prev) => ({ ...prev, [type]: !prev[type] }))
   }
 
-  const changeSmoothing = (val) => {
-    setSmoothWindow(val)
-    localStorage.setItem('chartSmoothing', String(val))
-  }
+  const changeSmoothing = (val) => setSmoothWindow(val)
 
-  const changeDateRange = (val) => {
-    setDateRange(val)
-    localStorage.setItem('chartDateRange', String(val))
-  }
+  const changeDateRange = (val) => setDateRange(val)
 
   const { chartData, latestMetrics, historyByType } = useMemo(() => {
     const byType = {}
