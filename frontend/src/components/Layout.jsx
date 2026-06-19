@@ -27,7 +27,7 @@ const NAV_LINKS = [
   { id: 'section-reports', label: 'Reports' },
   { id: 'section-insights', label: 'Insights' },
   { id: 'section-stack', label: 'Stack' },
-  { id: 'section-shopping', label: 'Shopping' },
+  { id: 'section-procurement', label: 'Procurement' },
   { id: 'section-medications', label: 'Medications' },
   { id: 'section-diagnoses', label: 'Diagnoses' },
   { id: 'section-documents', label: 'Documents' },

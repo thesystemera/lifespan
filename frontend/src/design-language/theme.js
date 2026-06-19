@@ -143,7 +143,7 @@ const MASTER = {
   other:        { icon: FolderOpen,                   label: 'Other',        color: '#64748b' },
   correlation:  { icon: Microscope,                   label: 'Correlation',  color: '#ec4899' },
   stack:        { icon: PillBottle,                   label: 'Supplement Stack', color: '#6366f1' },
-  shopping:     { icon: ShoppingCart,                 label: 'Shopping',      color: '#14b8a6' },
+  procurement:     { icon: ShoppingCart,                 label: 'Procurement',      color: '#14b8a6' },
   purchase_shortlist: { icon: BookmarkPlus,           label: 'Purchase Shortlist', color: '#f97316' },
   medications:  { icon: Pill,                         label: 'Medications',  color: '#ef4444' },
   diagnoses:    { icon: Stethoscope,                  label: 'Diagnoses',    color: '#f59e0b' },

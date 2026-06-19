@@ -82,7 +82,7 @@ function InsightTriggerTile({ typeKey, typeMeta, insightsVersion, insightJob, on
 const Insights = lazy(() => import('./Insights'))
 const MetricTile = lazy(() => import('../components/MetricTile'))
 const Stack = lazy(() => import('./Stack'))
-const Shopping = lazy(() => import('./Shopping'))
+const Procurement = lazy(() => import('./Procurement'))
 const Medications = lazy(() => import('./Medications'))
 const Diagnoses = lazy(() => import('./Diagnoses'))
 const Integrations = lazy(() => import('./Integrations'))
@@ -876,9 +876,9 @@ export default function Dashboard() {
         </Suspense>
       </AccordionSection>
 
-      <AccordionSection id="section-shopping" title="Shopping" icon={getCategory('shopping').icon} defaultExpanded={true} muted={false} glowKey={$('section-shopping').glowKey}>
-        <Suspense fallback={<LoadingState>Loading shopping...</LoadingState>}>
-          <Shopping embedded />
+      <AccordionSection id="section-procurement" title="Procurement" icon={getCategory('procurement').icon} defaultExpanded={true} muted={false} glowKey={$('section-procurement').glowKey}>
+        <Suspense fallback={<LoadingState>Loading procurement...</LoadingState>}>
+          <Procurement embedded />
         </Suspense>
       </AccordionSection>
 

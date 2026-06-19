@@ -22,68 +22,68 @@ const RANKING_MODES = [
 ]
 
 const CSS = `
-.shopping-page{display:flex;flex-direction:column;gap:.85rem}
-.shopping-controls{padding:.85rem 1rem}
-.shopping-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,220px) auto;gap:.55rem;align-items:center}
-.shopping-form .autocomplete-wrap{min-width:0}
-.shopping-form .autocomplete-wrap input{width:100%;min-width:0}
-.shopping-form button,.shopping-icon-button{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;white-space:nowrap}
-.shopping-rank-select{width:100%;min-width:0}
-.shopping-stack{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;align-items:stretch}
-.shopping-stack-card{padding:.78rem .9rem}
-.shopping-stack-card.expanded,.shopping-stack-card.search-result{grid-column:1/-1}
-.shopping-stack-card.clickable{cursor:pointer}
-.shopping-stack-card.clickable:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.shopping-stack-card.in-cart{border-color:color-mix(in srgb,var(--success) 50%,transparent);box-shadow:var(--shadow),0 0 18px color-mix(in srgb,var(--success) 16%,transparent),inset 0 1px 0 rgba(255,255,255,.045)}
-.shopping-stack-card[data-category]::before,.shopping-saved-card[data-category]::before{background:linear-gradient(90deg,transparent 0%,var(--tile-color) 18%,var(--tile-color-2,var(--tile-color)) 82%,transparent 100%)}
-.shopping-card-bg{position:absolute;inset:0;z-index:0;background-repeat:no-repeat;background-position:right center;background-size:auto 132%;opacity:.62;pointer-events:none;-webkit-mask-image:radial-gradient(125% 140% at 120% 50%,#000 36%,rgba(0,0,0,.45) 60%,transparent 84%);mask-image:radial-gradient(125% 140% at 120% 50%,#000 36%,rgba(0,0,0,.45) 60%,transparent 84%)}
-.shopping-card-tint{position:absolute;inset:0;z-index:0;background:linear-gradient(100deg,color-mix(in srgb,var(--tile-color,#5eead4) 26%,rgba(8,12,22,.97)) 0%,color-mix(in srgb,var(--tile-color,#5eead4) 16%,rgba(8,12,22,.88)) 50%,color-mix(in srgb,var(--tile-color-2,var(--tile-color,#5eead4)) 8%,transparent) 100%);pointer-events:none}
-.shopping-stack-head{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.75rem;align-items:start}
-.shopping-stack-title{display:flex;align-items:center;gap:.45rem;color:var(--tile-color,var(--text));font-weight:750;min-width:0}
-.shopping-stack-title span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.shopping-sub{font-size:.76rem;color:var(--text-secondary);margin-top:.14rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 8px rgba(0,0,0,.55)}
-.shopping-stack-actions{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;justify-content:flex-end}
-.shopping-sync{font-size:.76rem;color:var(--text-muted);margin:.55rem .25rem 0}
-.shopping-pick{position:relative;z-index:1;margin-top:.65rem}
-.shopping-pick::before,.shopping-saved-body::before{content:'';position:absolute;z-index:-1;inset:-.4rem -.7rem;background:radial-gradient(135% 130% at 0% 38%,rgba(6,10,18,.66) 0%,rgba(6,10,18,.36) 46%,transparent 74%);border-radius:var(--radius);pointer-events:none}
-.shopping-product-main{min-width:0}
-.shopping-product-title{margin:0;color:var(--text);font-size:.95rem;font-weight:700;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:60%;text-shadow:0 1px 10px rgba(0,0,0,.5)}
-.shopping-hero{display:flex;align-items:baseline;gap:.6rem;flex-wrap:wrap;margin:.45rem 0 0}
-.shopping-price{font-size:1.45rem;font-weight:750;line-height:1.1;letter-spacing:-.01em;color:#fff;font-variant-numeric:tabular-nums;text-shadow:0 1px 14px rgba(0,0,0,.55)}
-.shopping-stars{display:inline-flex;align-items:center;gap:.25rem;font-size:.82rem;font-weight:650;font-variant-numeric:tabular-nums;color:var(--text-secondary)}
-.shopping-stars svg{flex-shrink:0;margin-top:-1px}
-.shopping-stars[data-tone="review-high"]{color:var(--success)}
-.shopping-stars[data-tone="review-mid"]{color:var(--warning)}
-.shopping-review-count{color:var(--text-muted);font-weight:400;font-size:.72rem}
-.shopping-decision{display:flex;flex-wrap:wrap;gap:.35rem;margin:.45rem 0 0}
-.shopping-specs{font-size:.72rem;color:var(--text-secondary);line-height:1.45;margin-top:.4rem;max-width:58%;text-shadow:0 1px 8px rgba(0,0,0,.55)}
-.shopping-reason{font-size:.8rem;line-height:1.45;color:var(--text-secondary);margin:.6rem 0 0;max-width:58%}
-.shopping-product-actions{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-top:.65rem}
-.shopping-link{display:inline-flex;align-items:center;gap:.28rem;color:var(--accent);font-size:.78rem;text-decoration:none}
-.shopping-link:hover{text-decoration:underline}
-.shopping-empty{position:relative;z-index:1;font-size:.82rem;color:var(--text-muted);line-height:1.45;margin:.55rem 0 0}
-.shopping-status{font-size:.78rem;line-height:1.45;color:var(--text-muted);margin:0}
-.shopping-options{position:relative;z-index:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.55rem;margin-top:.75rem;padding-top:.75rem;border-top:1px solid var(--border)}
-.shopping-option{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,var(--tile-color,#5eead4) 32%,var(--border));border-radius:10px;padding:.7rem;isolation:isolate}
-.shopping-option .shopping-pick{margin-top:0}
-.shopping-option-label{position:relative;z-index:1;font-size:.72rem;color:var(--text-muted);font-weight:700;margin-bottom:.45rem}
-.shopping-section-title{display:flex;align-items:center;gap:.45rem;font-size:.95rem;font-weight:700;color:var(--text);margin:.4rem .15rem -.2rem}
-.shopping-section-title svg{color:var(--tile-color,var(--accent))}
-.shopping-stats{padding:.9rem 1.1rem}
-.shopping-stats-grid{position:relative;z-index:1;display:flex;flex-wrap:wrap;gap:1.6rem;align-items:flex-end}
-.shopping-stat{display:flex;flex-direction:column;gap:.12rem}
-.shopping-stat-label{font-size:.62rem;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);font-weight:600}
-.shopping-stat-value{font-size:1.5rem;font-weight:750;color:var(--text);font-variant-numeric:tabular-nums;line-height:1.1}
-.shopping-stat-value.accent{color:var(--tile-color,var(--accent))}
-.shopping-saved-card{padding:.7rem .85rem;min-height:120px}
-.shopping-saved-body{position:relative;z-index:1;min-width:0;max-width:74%}
-.shopping-saved-title{margin:0;color:var(--text);font-size:.9rem;font-weight:700;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:74%;text-shadow:0 1px 10px rgba(0,0,0,.5)}
-.shopping-saved-card .shopping-price{font-size:1.15rem}
-.shopping-open-hint{position:absolute;top:.45rem;right:.45rem;z-index:1;color:var(--text-muted);opacity:0;transition:opacity var(--transition)}
-.shopping-saved-card:hover .shopping-open-hint{opacity:.85}
-@media(max-width:1100px){.shopping-stack{grid-template-columns:1fr}}
-@media(max-width:900px){.shopping-form{grid-template-columns:1fr}.shopping-stack-head{grid-template-columns:1fr}.shopping-stack-actions{justify-content:flex-start}}
-@media(max-width:560px){.shopping-options{grid-template-columns:1fr}.shopping-product-title,.shopping-specs,.shopping-reason,.shopping-saved-title{max-width:100%}}
+.procurement-page{display:flex;flex-direction:column;gap:.85rem}
+.procurement-controls{padding:.85rem 1rem}
+.procurement-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,220px) auto;gap:.55rem;align-items:center}
+.procurement-form .autocomplete-wrap{min-width:0}
+.procurement-form .autocomplete-wrap input{width:100%;min-width:0}
+.procurement-form button,.procurement-icon-button{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;white-space:nowrap}
+.procurement-rank-select{width:100%;min-width:0}
+.procurement-stack{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;align-items:stretch}
+.procurement-stack-card{padding:.78rem .9rem}
+.procurement-stack-card.expanded,.procurement-stack-card.search-result{grid-column:1/-1}
+.procurement-stack-card.clickable{cursor:pointer}
+.procurement-stack-card.clickable:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.procurement-stack-card.in-cart{border-color:color-mix(in srgb,var(--success) 50%,transparent);box-shadow:var(--shadow),0 0 18px color-mix(in srgb,var(--success) 16%,transparent),inset 0 1px 0 rgba(255,255,255,.045)}
+.procurement-stack-card[data-category]::before,.procurement-saved-card[data-category]::before{background:linear-gradient(90deg,transparent 0%,var(--tile-color) 18%,var(--tile-color-2,var(--tile-color)) 82%,transparent 100%)}
+.procurement-card-bg{position:absolute;inset:0;z-index:0;background-repeat:no-repeat;background-position:right center;background-size:auto 132%;opacity:.62;pointer-events:none;-webkit-mask-image:radial-gradient(125% 140% at 120% 50%,#000 36%,rgba(0,0,0,.45) 60%,transparent 84%);mask-image:radial-gradient(125% 140% at 120% 50%,#000 36%,rgba(0,0,0,.45) 60%,transparent 84%)}
+.procurement-card-tint{position:absolute;inset:0;z-index:0;background:linear-gradient(100deg,color-mix(in srgb,var(--tile-color,#5eead4) 26%,rgba(8,12,22,.97)) 0%,color-mix(in srgb,var(--tile-color,#5eead4) 16%,rgba(8,12,22,.88)) 50%,color-mix(in srgb,var(--tile-color-2,var(--tile-color,#5eead4)) 8%,transparent) 100%);pointer-events:none}
+.procurement-stack-head{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.75rem;align-items:start}
+.procurement-stack-title{display:flex;align-items:center;gap:.45rem;color:var(--tile-color,var(--text));font-weight:750;min-width:0}
+.procurement-stack-title span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.procurement-sub{font-size:.76rem;color:var(--text-secondary);margin-top:.14rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 8px rgba(0,0,0,.55)}
+.procurement-stack-actions{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;justify-content:flex-end}
+.procurement-sync{font-size:.76rem;color:var(--text-muted);margin:.55rem .25rem 0}
+.procurement-pick{position:relative;z-index:1;margin-top:.65rem}
+.procurement-pick::before,.procurement-saved-body::before{content:'';position:absolute;z-index:-1;inset:-.4rem -.7rem;background:radial-gradient(135% 130% at 0% 38%,rgba(6,10,18,.66) 0%,rgba(6,10,18,.36) 46%,transparent 74%);border-radius:var(--radius);pointer-events:none}
+.procurement-product-main{min-width:0}
+.procurement-product-title{margin:0;color:var(--text);font-size:.95rem;font-weight:700;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:60%;text-shadow:0 1px 10px rgba(0,0,0,.5)}
+.procurement-hero{display:flex;align-items:baseline;gap:.6rem;flex-wrap:wrap;margin:.45rem 0 0}
+.procurement-price{font-size:1.45rem;font-weight:750;line-height:1.1;letter-spacing:-.01em;color:#fff;font-variant-numeric:tabular-nums;text-shadow:0 1px 14px rgba(0,0,0,.55)}
+.procurement-stars{display:inline-flex;align-items:center;gap:.25rem;font-size:.82rem;font-weight:650;font-variant-numeric:tabular-nums;color:var(--text-secondary)}
+.procurement-stars svg{flex-shrink:0;margin-top:-1px}
+.procurement-stars[data-tone="review-high"]{color:var(--success)}
+.procurement-stars[data-tone="review-mid"]{color:var(--warning)}
+.procurement-review-count{color:var(--text-muted);font-weight:400;font-size:.72rem}
+.procurement-decision{display:flex;flex-wrap:wrap;gap:.35rem;margin:.45rem 0 0}
+.procurement-specs{font-size:.72rem;color:var(--text-secondary);line-height:1.45;margin-top:.4rem;max-width:58%;text-shadow:0 1px 8px rgba(0,0,0,.55)}
+.procurement-reason{font-size:.8rem;line-height:1.45;color:var(--text-secondary);margin:.6rem 0 0;max-width:58%}
+.procurement-product-actions{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-top:.65rem}
+.procurement-link{display:inline-flex;align-items:center;gap:.28rem;color:var(--accent);font-size:.78rem;text-decoration:none}
+.procurement-link:hover{text-decoration:underline}
+.procurement-empty{position:relative;z-index:1;font-size:.82rem;color:var(--text-muted);line-height:1.45;margin:.55rem 0 0}
+.procurement-status{font-size:.78rem;line-height:1.45;color:var(--text-muted);margin:0}
+.procurement-options{position:relative;z-index:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.55rem;margin-top:.75rem;padding-top:.75rem;border-top:1px solid var(--border)}
+.procurement-option{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,var(--tile-color,#5eead4) 32%,var(--border));border-radius:10px;padding:.7rem;isolation:isolate}
+.procurement-option .procurement-pick{margin-top:0}
+.procurement-option-label{position:relative;z-index:1;font-size:.72rem;color:var(--text-muted);font-weight:700;margin-bottom:.45rem}
+.procurement-section-title{display:flex;align-items:center;gap:.45rem;font-size:.95rem;font-weight:700;color:var(--text);margin:.4rem .15rem -.2rem}
+.procurement-section-title svg{color:var(--tile-color,var(--accent))}
+.procurement-stats{padding:.9rem 1.1rem}
+.procurement-stats-grid{position:relative;z-index:1;display:flex;flex-wrap:wrap;gap:1.6rem;align-items:flex-end}
+.procurement-stat{display:flex;flex-direction:column;gap:.12rem}
+.procurement-stat-label{font-size:.62rem;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);font-weight:600}
+.procurement-stat-value{font-size:1.5rem;font-weight:750;color:var(--text);font-variant-numeric:tabular-nums;line-height:1.1}
+.procurement-stat-value.accent{color:var(--tile-color,var(--accent))}
+.procurement-saved-card{padding:.7rem .85rem;min-height:120px}
+.procurement-saved-body{position:relative;z-index:1;min-width:0;max-width:74%}
+.procurement-saved-title{margin:0;color:var(--text);font-size:.9rem;font-weight:700;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:74%;text-shadow:0 1px 10px rgba(0,0,0,.5)}
+.procurement-saved-card .procurement-price{font-size:1.15rem}
+.procurement-open-hint{position:absolute;top:.45rem;right:.45rem;z-index:1;color:var(--text-muted);opacity:0;transition:opacity var(--transition)}
+.procurement-saved-card:hover .procurement-open-hint{opacity:.85}
+@media(max-width:1100px){.procurement-stack{grid-template-columns:1fr}}
+@media(max-width:900px){.procurement-form{grid-template-columns:1fr}.procurement-stack-head{grid-template-columns:1fr}.procurement-stack-actions{justify-content:flex-start}}
+@media(max-width:560px){.procurement-options{grid-template-columns:1fr}.procurement-product-title,.procurement-specs,.procurement-reason,.procurement-saved-title{max-width:100%}}
 `
 const inject = createCSSInjector(CSS)
 
@@ -173,23 +173,23 @@ function ProductFacts({ product, value, match }) {
 
   return (
     <>
-      <div className="shopping-hero">
-        <span className="shopping-price">{formatMoney(product?.price_amount, product?.currency)}</span>
+      <div className="procurement-hero">
+        <span className="procurement-price">{formatMoney(product?.price_amount, product?.currency)}</span>
         {rating != null && (
-          <span className="shopping-stars" data-tone={ratingTone}>
+          <span className="procurement-stars" data-tone={ratingTone}>
             <Star size={13} fill="currentColor" /> {rating}
-            {product?.review_count ? <span className="shopping-review-count">({product.review_count})</span> : null}
+            {product?.review_count ? <span className="procurement-review-count">({product.review_count})</span> : null}
           </span>
         )}
       </div>
       {(unitCost || active || outOfStock) && (
-        <div className="shopping-decision">
+        <div className="procurement-decision">
           {unitCost && <SignalBadge tone="value">{unitCost}</SignalBadge>}
           {active && <SignalBadge tone="value">{active}</SignalBadge>}
           {outOfStock && <SignalBadge tone="warn">{product.availability}</SignalBadge>}
         </div>
       )}
-      {specs.length > 0 && <div className="shopping-specs">{specs.join(' · ')}</div>}
+      {specs.length > 0 && <div className="procurement-specs">{specs.join(' · ')}</div>}
     </>
   )
 }
@@ -197,8 +197,8 @@ function ProductFacts({ product, value, match }) {
 function ProductBackdrop({ src }) {
   return (
     <>
-      {src && <div className="shopping-card-bg" style={{ backgroundImage: `url("${src}")` }} aria-hidden="true" />}
-      <div className="shopping-card-tint" aria-hidden="true" />
+      {src && <div className="procurement-card-bg" style={{ backgroundImage: `url("${src}")` }} aria-hidden="true" />}
+      <div className="procurement-card-tint" aria-hidden="true" />
     </>
   )
 }
@@ -211,17 +211,17 @@ function ProductPick({ candidate, onSave, saving, saved = false, compact = false
   const reason = candidate.reason || candidate.ranking_snapshot?.reason || ''
 
   return (
-    <div className="shopping-pick">
-      {label && <div className="shopping-option-label">{label}</div>}
-      <div className="shopping-product-main">
-        <h4 className="shopping-product-title">{product.title}</h4>
-        <div className="shopping-sub">{providerLabel(product)} {product.locale || ''}{product.brand ? ` - ${product.brand}` : ''}</div>
+    <div className="procurement-pick">
+      {label && <div className="procurement-option-label">{label}</div>}
+      <div className="procurement-product-main">
+        <h4 className="procurement-product-title">{product.title}</h4>
+        <div className="procurement-sub">{providerLabel(product)} {product.locale || ''}{product.brand ? ` - ${product.brand}` : ''}</div>
         <ProductFacts product={product} value={value} match={match} />
-        {!compact && reason && <p className="shopping-reason">{reason}</p>}
+        {!compact && reason && <p className="procurement-reason">{reason}</p>}
       </div>
-      <div className="shopping-product-actions">
+      <div className="procurement-product-actions">
         {product.canonical_url && (
-          <a className="shopping-link" href={product.canonical_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+          <a className="procurement-link" href={product.canonical_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
             View <ExternalLink size={13} />
           </a>
         )}
@@ -242,7 +242,7 @@ function OptionCard({ candidate, label, onSave, saving, saved }) {
   const fallback = colorFromString(product?.title || product?.brand || label)
   const palette = useImagePalette(product?.image_url, fallback)
   return (
-    <div className="shopping-option" style={{ '--tile-color': palette.primary, '--tile-color-2': palette.secondary }}>
+    <div className="procurement-option" style={{ '--tile-color': palette.primary, '--tile-color-2': palette.secondary }}>
       <ProductBackdrop src={product?.image_url} />
       <ProductPick candidate={candidate} compact label={label} onSave={onSave} saving={saving} saved={saved} />
     </div>
@@ -276,7 +276,7 @@ function ShortlistItem({ rec, onRemove, removing, className = '', ...tileRest })
   return (
     <Tile
       category="purchase_shortlist"
-      className={`shopping-saved-card ${className}`.trim()}
+      className={`procurement-saved-card ${className}`.trim()}
       style={{ '--tile-color': palette.primary, '--tile-color-2': palette.secondary }}
       backdrop={<ProductBackdrop src={product.image_url} />}
       onClick={url ? () => openProduct(url) : undefined}
@@ -285,36 +285,36 @@ function ShortlistItem({ rec, onRemove, removing, className = '', ...tileRest })
       pendingLabel="Removing"
       {...tileRest}
     >
-      <div className="shopping-saved-body">
-        <h4 className="shopping-saved-title">{product.title || rec.item_name || rec.supplement_name}</h4>
-        <div className="shopping-sub">{rec.item_name || rec.supplement_name}{product.brand ? ` - ${product.brand}` : ''}</div>
+      <div className="procurement-saved-body">
+        <h4 className="procurement-saved-title">{product.title || rec.item_name || rec.supplement_name}</h4>
+        <div className="procurement-sub">{rec.item_name || rec.supplement_name}{product.brand ? ` - ${product.brand}` : ''}</div>
         <ProductFacts product={product} value={value} match={match} />
       </div>
-      {url && <ExternalLink className="shopping-open-hint" size={14} />}
+      {url && <ExternalLink className="procurement-open-hint" size={14} />}
     </Tile>
   )
 }
 
-function ShoppingStats({ saved, total }) {
+function ProcurementStats({ saved, total }) {
   const rated = saved.map((rec) => rec.product?.rating).filter((r) => typeof r === 'number')
   const avgRating = rated.length ? (rated.reduce((sum, r) => sum + r, 0) / rated.length).toFixed(1) : null
   return (
-    <Tile category="purchase_shortlist" className="shopping-stats" watermark backdrop={<ProductBackdrop />}>
-      <div className="shopping-stats-grid">
-        <div className="shopping-stat">
-          <span className="shopping-stat-label">In cart</span>
-          <span className="shopping-stat-value">{saved.length}</span>
+    <Tile category="purchase_shortlist" className="procurement-stats" watermark backdrop={<ProductBackdrop />}>
+      <div className="procurement-stats-grid">
+        <div className="procurement-stat">
+          <span className="procurement-stat-label">In cart</span>
+          <span className="procurement-stat-value">{saved.length}</span>
         </div>
         {total && (
-          <div className="shopping-stat">
-            <span className="shopping-stat-label">Total</span>
-            <span className="shopping-stat-value accent">{total}</span>
+          <div className="procurement-stat">
+            <span className="procurement-stat-label">Total</span>
+            <span className="procurement-stat-value accent">{total}</span>
           </div>
         )}
         {avgRating && (
-          <div className="shopping-stat">
-            <span className="shopping-stat-label">Avg rating</span>
-            <span className="shopping-stat-value">{avgRating}</span>
+          <div className="procurement-stat">
+            <span className="procurement-stat-label">Avg rating</span>
+            <span className="procurement-stat-value">{avgRating}</span>
           </div>
         )}
       </div>
@@ -337,7 +337,7 @@ function rowTitle(row) {
   return row.stack_item?.item_name || stack_item?.supplement_name || row.criteria?.item_name || criteria?.supplement_name || row.query || 'Supplement'
 }
 
-function ShoppingRow({ row, expanded, onToggle, onSave, savingId, syncing, savedIds }) {
+function ProcurementRow({ row, expanded, onToggle, onSave, savingId, syncing, savedIds }) {
   const item = row.stack_item || {}
   const top = row.top_candidate
   const alternatives = (row.candidates || []).filter((candidate) => {
@@ -362,8 +362,8 @@ function ShoppingRow({ row, expanded, onToggle, onSave, savingId, syncing, saved
   return (
     <Tile
       width={expanded || row._search_result ? 'full' : 'quarter'}
-      category="shopping"
-      className={`shopping-stack-card ${expanded ? 'expanded' : ''} ${row._search_result ? 'search-result' : ''} ${canExpand ? 'clickable' : ''} ${topSaved ? 'in-cart' : ''}`.trim()}
+      category="procurement"
+      className={`procurement-stack-card ${expanded ? 'expanded' : ''} ${row._search_result ? 'search-result' : ''} ${canExpand ? 'clickable' : ''} ${topSaved ? 'in-cart' : ''}`.trim()}
       style={{ '--tile-color': palette.primary, '--tile-color-2': palette.secondary }}
       backdrop={<ProductBackdrop src={top?.product?.image_url} />}
       onClick={canExpand ? onToggle : undefined}
@@ -372,12 +372,12 @@ function ShoppingRow({ row, expanded, onToggle, onSave, savingId, syncing, saved
       tabIndex={canExpand ? 0 : undefined}
       aria-expanded={canExpand ? expanded : undefined}
     >
-      <div className="shopping-stack-head">
+      <div className="procurement-stack-head">
         <div>
-          <div className="shopping-stack-title"><ShoppingCart size={16} /> <span>{rowTitle(row)}</span></div>
-          <div className="shopping-sub">{stackRowLabel(row) || row.message || 'Catalog candidate'}</div>
+          <div className="procurement-stack-title"><ShoppingCart size={16} /> <span>{rowTitle(row)}</span></div>
+          <div className="procurement-sub">{stackRowLabel(row) || row.message || 'Catalog candidate'}</div>
         </div>
-        <div className="shopping-stack-actions">
+        <div className="procurement-stack-actions">
           {topSaved && <SignalBadge tone="success" icon={Check}>In cart</SignalBadge>}
           {item.supply && <Badge tone={item.supply.status === 'out' ? 'warn' : 'meta'}>{formatSupply(item.supply)}</Badge>}
           {syncing && !top && <Badge>Updating</Badge>}
@@ -398,11 +398,11 @@ function ShoppingRow({ row, expanded, onToggle, onSave, savingId, syncing, saved
           saved={topSaved}
         />
       ) : (
-        <p className="shopping-empty">{row.message || 'No cached provider pick for this supplement yet.'}</p>
+        <p className="procurement-empty">{row.message || 'No cached provider pick for this supplement yet.'}</p>
       )}
 
       {expanded && alternatives.length > 0 && (
-        <div className="shopping-options">
+        <div className="procurement-options">
           {alternatives.map((candidate) => {
             const product = candidateProduct(candidate)
             return (
@@ -422,7 +422,7 @@ function ShoppingRow({ row, expanded, onToggle, onSave, savingId, syncing, saved
   )
 }
 
-export default function Shopping({ embedded }) {
+export default function Procurement({ embedded }) {
   inject()
   const [nextData, setNextData] = useState(null)
   const [searchResult, setSearchResult] = useState(null)
@@ -437,7 +437,7 @@ export default function Shopping({ embedded }) {
   const [query, setQuery] = useState('')
   const [rankingMode, setRankingMode] = useState('overall')
   const modeRef = useRef(rankingMode)
-  const shoppingVersion = useDataVersion(['shopping', 'supplements', 'stack'])
+  const procurementVersion = useDataVersion(['procurement', 'supplements', 'stack'])
   const { markDataChanged } = useProcessingActions()
   const { notifySectionData } = useProcessingSections()
 
@@ -454,15 +454,15 @@ export default function Shopping({ embedded }) {
         setSyncingCatalog(!!res.data.refresh_scheduled)
       })
       .catch((err) => {
-        logger.error('Shopping load failed', err)
-        setError('Could not load shopping recommendations.')
+        logger.error('Procurement load failed', err)
+        setError('Could not load procurement recommendations.')
       })
       .finally(() => {
         setLoading(false)
       })
   }, [])
 
-  useEffect(() => { load({ mode: rankingMode }) }, [load, rankingMode, shoppingVersion])
+  useEffect(() => { load({ mode: rankingMode }) }, [load, rankingMode, procurementVersion])
 
   const saved = nextData?.saved_recommendations || []
   const savedTotal = useMemo(() => shortlistSummary(saved), [saved])
@@ -475,7 +475,7 @@ export default function Shopping({ embedded }) {
   const visibleRows = useMemo(() => searchedRow ? [searchedRow, ...stackRows] : stackRows, [searchedRow, stackRows])
 
   useEffect(() => {
-    notifySectionData('section-shopping', saved.length > 0 || visibleRows.length > 0 || (nextData?.stack_items || []).length > 0)
+    notifySectionData('section-procurement', saved.length > 0 || visibleRows.length > 0 || (nextData?.stack_items || []).length > 0)
   }, [nextData, notifySectionData, saved.length, visibleRows.length])
 
   const searchSupplement = async (event) => {
@@ -494,7 +494,7 @@ export default function Shopping({ embedded }) {
       const canonical = res.data?.criteria?.canonical_name
       if (canonical && canonical.toLowerCase() !== typed.toLowerCase()) setQuery(canonical)
     } catch (err) {
-      logger.error('Shopping search failed', err)
+      logger.error('Procurement search failed', err)
       setError(err?.response?.status === 422
         ? (err.response.data?.detail || 'Pick a known supplement match before searching the catalog.')
         : 'Could not search product data.')
@@ -523,10 +523,10 @@ export default function Shopping({ embedded }) {
         reason: candidate.reason,
         ranking_snapshot: candidate,
       })
-      markDataChanged?.(['shopping'])
+      markDataChanged?.(['procurement'])
       load({ mode: rankingMode })
     } catch (err) {
-      logger.error('Shopping save failed', err)
+      logger.error('Procurement save failed', err)
       setError('Could not save this pick.')
     } finally {
       setSavingId('')
@@ -543,9 +543,9 @@ export default function Shopping({ embedded }) {
         ...(prev || {}),
         saved_recommendations: (prev?.saved_recommendations || []).filter((item) => item.id !== rec.id),
       }))
-      markDataChanged?.(['shopping'])
+      markDataChanged?.(['procurement'])
     } catch (err) {
-      logger.error('Shopping remove failed', err)
+      logger.error('Procurement remove failed', err)
       setError('Could not remove this shortlist item.')
     } finally {
       setRemovingId('')
@@ -557,16 +557,16 @@ export default function Shopping({ embedded }) {
   }
 
   const content = (
-    <div className="shopping-page">
+    <div className="procurement-page">
       {!embedded && (
         <header className="page-header">
-          <h2>Shopping</h2>
+          <h2>Procurement</h2>
           <p className="subtitle">Ranked product picks for your supplement stack.</p>
         </header>
       )}
 
-      <div className="card-glass shopping-controls">
-        <form className="shopping-form" onSubmit={searchSupplement}>
+      <div className="card-glass procurement-controls">
+        <form className="procurement-form" onSubmit={searchSupplement}>
           <AutocompleteInput
             placeholder="Supplement"
             value={query}
@@ -581,7 +581,7 @@ export default function Shopping({ embedded }) {
             }}
           />
           <select
-            className="shopping-rank-select"
+            className="procurement-rank-select"
             value={rankingMode}
             onChange={(e) => {
               setSearchResult(null)
@@ -594,7 +594,7 @@ export default function Shopping({ embedded }) {
             <Search size={14} /> {searchingCatalog ? 'Searching' : 'Search'}
           </button>
         </form>
-        {syncingCatalog && <p className="shopping-sync">Updating stack recommendations in the background.</p>}
+        {syncingCatalog && <p className="procurement-sync">Updating stack recommendations in the background.</p>}
       </div>
 
       {error && (
@@ -603,16 +603,16 @@ export default function Shopping({ embedded }) {
         </ErrorState>
       )}
       {loading ? (
-        <LoadingState>Loading shopping...</LoadingState>
+        <LoadingState>Loading procurement...</LoadingState>
       ) : visibleRows.length === 0 && saved.length === 0 ? (
         <EmptyState><p>Add supplements to your stack to get ranked product picks.</p></EmptyState>
       ) : (
         <>
-          <div className="shopping-stack">
+          <div className="procurement-stack">
             {visibleRows.length > 0 ? visibleRows.map((row) => {
               const key = rowKey(row)
               return (
-                <ShoppingRow
+                <ProcurementRow
                   key={key}
                   row={row}
                   expanded={!!expandedRows[key]}
@@ -630,9 +630,9 @@ export default function Shopping({ embedded }) {
 
           {saved.length > 0 && (
             <>
-              <h3 className="shopping-section-title"><BookmarkPlus size={16} /> Purchase Shortlist</h3>
-              <ShoppingStats saved={saved} total={savedTotal} />
-              <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="shopping:shortlist" reorderable>
+              <h3 className="procurement-section-title"><BookmarkPlus size={16} /> Purchase Shortlist</h3>
+              <ProcurementStats saved={saved} total={savedTotal} />
+              <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="procurement:shortlist" reorderable>
                 {saved.map((rec) => (
                   <ShortlistItem
                     key={rec.id}
@@ -649,5 +649,5 @@ export default function Shopping({ embedded }) {
     </div>
   )
 
-  return <PageShell embedded={embedded} pageClass="shopping">{content}</PageShell>
+  return <PageShell embedded={embedded} pageClass="procurement">{content}</PageShell>
 }

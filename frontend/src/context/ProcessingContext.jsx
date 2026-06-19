@@ -14,7 +14,7 @@ const MUTATION_TTL_MS = 1200
 const DELETE_TOMBSTONE_TTL_MS = 60000
 const DATA_CHANGE_DEBOUNCE_MS = 80
 const DERIVED_DATA_CHANGE_DELAY_MS = 120
-const ALL_DATA_SCOPES = ['documents', 'metrics', 'norms', 'supplements', 'medications', 'diagnoses', 'stack', 'shopping', 'reports', 'insights', 'integrations', 'sources', 'scorecard', 'correlation', 'nuggets']
+const ALL_DATA_SCOPES = ['documents', 'metrics', 'norms', 'supplements', 'medications', 'diagnoses', 'stack', 'procurement', 'reports', 'insights', 'integrations', 'sources', 'scorecard', 'correlation', 'nuggets']
 
 const ROUTE_SECTIONS = {
   '/integrations': 'section-integrations',
@@ -22,7 +22,7 @@ const ROUTE_SECTIONS = {
   '/reports': 'section-reports',
   '/insights': 'section-insights',
   '/stack': 'section-stack',
-  '/shopping': 'section-shopping',
+  '/procurement': 'section-procurement',
   '/documents': 'section-documents',
   '/metrics': 'section-metrics',
 }

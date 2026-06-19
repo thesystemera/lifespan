@@ -17,7 +17,7 @@ async function fetchDefault(url, setter, fallback) {
   catch { setter(fallback); return fallback }
 }
 
-const SHOPPING_PROVIDER_SUBTITLES = {
+const PROCUREMENT_PROVIDER_SUBTITLES = {
   iherb: 'Global supplement marketplace',
   vitacost: 'North America value retailer',
   myprotein: 'UK / Europe direct-to-consumer',
@@ -42,7 +42,7 @@ export default function Integrations({ embedded }) {
   const [driveFolders, setDriveFolders] = useState([])
   const [driveFiles, setDriveFiles] = useState([])
   const [calendarEvents, setCalendarEvents] = useState([])
-  const [shopping, setShopping] = useState(null)
+  const [procurementState, setProcurementState] = useState(null)
   const [syncing, setSyncing] = useState({})
   const [form, setForm] = useState({ display_name: '', query: '' })
   const [driveForm, setDriveForm] = useState({ display_name: '', query: '', folder_id: '', folder_name: '', full_text: false })
@@ -65,9 +65,9 @@ export default function Integrations({ embedded }) {
   const fetchDriveFolders = useCallback(() => fetchDefault('/integrations/drive/folders', setDriveFolders, []), [])
   const fetchDriveFiles = useCallback(() => fetchDefault('/integrations/drive/files', setDriveFiles, []), [])
   const fetchCalendarEvents = useCallback(() => fetchDefault('/integrations/calendar/events', setCalendarEvents, []), [])
-  const fetchShopping = useCallback(() => fetchDefault('/procurement/providers', setShopping, null), [])
+  const fetchProcurement = useCallback(() => fetchDefault('/procurement/providers', setProcurementState, null), [])
   const toggleProvider = (provider, enabled) => async () => {
-    setShopping((prev) => {
+    setProcurementState((prev) => {
       if (!prev) return prev
       const prefs = {}
       prev.available.forEach((p) => { prefs[p] = enabled ? p === provider : (p === provider ? false : (prev.prefs?.[p] ?? false)) })
@@ -75,11 +75,11 @@ export default function Integrations({ embedded }) {
     })
     try {
       await api.put(`/procurement/providers/${provider}`, { enabled })
-      fetchShopping()
+      fetchProcurement()
     } catch (err) {
       logger.error('Provider toggle failed', provider, err)
       setError(extractApiError(err, 'Failed to update provider'))
-      fetchShopping()
+      fetchProcurement()
     }
   }
 
@@ -94,7 +94,7 @@ export default function Integrations({ embedded }) {
         fetchFitbit(),
         fetchOura(),
         fetchWithings(),
-        fetchShopping(),
+        fetchProcurement(),
       ])
       if (gmailStatus?.connected) {
         fetchProfiles()
@@ -146,7 +146,7 @@ export default function Integrations({ embedded }) {
       setNotice('Oura connected. Sync your data below.')
       setSearchParams((p) => { const next = new URLSearchParams(p); next.delete('oura'); return next }, { replace: true })
     }
-  }, [integrationsVersion, fetchGmail, fetchDrive, fetchCalendar, fetchFitbit, fetchOura, fetchWithings, fetchProfiles, fetchEmails, fetchDriveProfiles, fetchDriveFiles, fetchCalendarEvents, fetchShopping, searchParamString, setSearchParams])
+  }, [integrationsVersion, fetchGmail, fetchDrive, fetchCalendar, fetchFitbit, fetchOura, fetchWithings, fetchProfiles, fetchEmails, fetchDriveProfiles, fetchDriveFiles, fetchCalendarEvents, fetchProcurement, searchParamString, setSearchParams])
 
   useEffect(() => {
     function handleMessage(e) {
@@ -584,16 +584,16 @@ export default function Integrations({ embedded }) {
         />
       </TileGrid>
 
-      {shopping?.available?.length > 0 && (
+      {procurementState?.available?.length > 0 && (
         <div style={{ marginTop: '1.75rem' }}>
           <TileGrid minTileWidth="340px">
-            {shopping.available.map((provider) => (
+            {procurement.available.map((provider) => (
               <ProviderToggleTile
                 key={provider}
                 provider={provider}
-                enabled={shopping.enabled.includes(provider)}
-                recommended={shopping.recommended.includes(provider)}
-                subtitle={SHOPPING_PROVIDER_SUBTITLES[provider]}
+                enabled={procurement.enabled.includes(provider)}
+                recommended={procurement.recommended.includes(provider)}
+                subtitle={PROCUREMENT_PROVIDER_SUBTITLES[provider]}
                 onToggle={(next) => toggleProvider(provider, next)()}
               />
             ))}
