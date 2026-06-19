@@ -206,20 +206,24 @@ async def upload_health_document(
         async def _on_tool_end(_results):
             pass
 
-        record = await ingest_document_bytes(db,
-            user_id=user_id,
-            content=content,
-            filename=filename,
-            notes=notes,
-            recorded_at=datetime.now(timezone.utc),
-            document_type=document_type if document_type and document_type != 'auto' else None,
-            full_name=current_user.full_name,
-            doc_id=doc_id,
-            emit=_emit_document_stage,
-            on_llm_activity=_on_llm_activity,
-            on_tool_start=_on_tool_start,
-            on_tool_end=_on_tool_end,
-        )
+        try:
+            record = await ingest_document_bytes(db,
+                user_id=user_id,
+                content=content,
+                filename=filename,
+                notes=notes,
+                recorded_at=datetime.now(timezone.utc),
+                document_type=document_type if document_type and document_type != 'auto' else None,
+                full_name=current_user.full_name,
+                doc_id=doc_id,
+                emit=_emit_document_stage,
+                on_llm_activity=_on_llm_activity,
+                on_tool_start=_on_tool_start,
+                on_tool_end=_on_tool_end,
+            )
+        except (ValueError, RuntimeError, OSError, TimeoutError) as e:
+            await upload_failed(user_id, job_id, filename, str(e), group_key=progress_group_key)
+            raise HTTPException(status_code=502, detail=f"AI extraction failed: {e}") from e
         if record is None:
             raise HTTPException(status_code=409, detail="This exact file has already been imported")
 
