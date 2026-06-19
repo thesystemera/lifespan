@@ -8,7 +8,7 @@ from services.procurement.common import BAD_STOCK_WORDS, GOOD_STOCK_WORDS, coerc
 
 @dataclass
 class ProductCriteria:
-    supplement_name: str
+    item_name: str
     canonical_name: str | None = None
     canonical_key: str | None = None
     aliases: tuple[str, ...] = ()
@@ -94,20 +94,20 @@ def _base_candidate(product: dict[str, Any], criteria: ProductCriteria) -> dict[
     score = 0.0
     reasons: list[str] = []
     warnings: list[str] = []
-    canonical_key = normalise_name(criteria.canonical_key or criteria.canonical_name or criteria.supplement_name)
+    canonical_key = normalise_name(criteria.canonical_key or criteria.canonical_name or criteria.item_name)
     identity_keys = _identity_keys(criteria, canonical_key)
     matched_key = next((key for key in identity_keys if key in text), None)
     token_coverage = max((_token_coverage(key, text) for key in identity_keys), default=0.0)
     name_matched = bool(matched_key) or token_coverage >= 0.5
     if matched_key:
         score += 44
-        reasons.append(f"Title/label text matches {criteria.canonical_name or criteria.supplement_name}.")
+        reasons.append(f"Title/label text matches {criteria.canonical_name or criteria.item_name}.")
     elif name_matched:
         score += 26 * token_coverage
-        reasons.append("Most supplement name tokens are present in the product text.")
+        reasons.append("Most item name tokens are present in the product text.")
     else:
         score -= 46
-        warnings.append("Weak supplement name match.")
+        warnings.append("Weak item name match.")
     trap_penalty, trap_warning = _compound_trap_penalty(text, canonical_key)
     if trap_penalty:
         score -= trap_penalty
@@ -210,7 +210,7 @@ def _base_candidate(product: dict[str, Any], criteria: ProductCriteria) -> dict[
 
 def criteria_to_dict(criteria: ProductCriteria) -> dict[str, Any]:
     return {
-        "supplement_name": criteria.supplement_name,
+        "item_name": criteria.item_name,
         "canonical_name": criteria.canonical_name,
         "canonical_key": criteria.canonical_key,
         "aliases": list(criteria.aliases or ()),
@@ -222,7 +222,7 @@ def criteria_to_dict(criteria: ProductCriteria) -> dict[str, Any]:
 
 def _identity_keys(criteria: ProductCriteria, canonical_key: str) -> list[str]:
     keys = [canonical_key]
-    for name in (criteria.supplement_name, *(criteria.aliases or ())):
+    for name in (criteria.item_name, *(criteria.aliases or ())):
         key = normalise_name(name or "")
         if key and key not in keys:
             keys.append(key)
@@ -250,7 +250,7 @@ def _product_text(product: dict[str, Any]) -> str:
     return normalise_name(" ".join(str(bit or "") for bit in bits))
 
 def build_search_query(criteria: ProductCriteria) -> str:
-    name = criteria.supplement_name or criteria.canonical_name
+    name = criteria.item_name or criteria.canonical_name
     parts = [name]
     form_key = _normalise_form(criteria.requested_form)
     if form_key and form_key not in _normalise_form(name):
@@ -325,7 +325,7 @@ def _apply_ranking_mode_bonus(candidate: dict[str, Any], mode: str):
     elif mode == "relevance":
         if match.get("canonical_name"):
             candidate["score"] += 18
-            candidate["reasons"].insert(0, "Prioritised by supplement label relevance.")
+            candidate["reasons"].insert(0, "Prioritised by item label relevance.")
 
 def _estimated_total_mg(product: dict[str, Any]) -> float | None:
     serving_count = coerce_int(product.get("serving_count"))

@@ -12,54 +12,15 @@ from services.document_schemas import (
     collect_values,
     manual_create_item,
     surface_field_names,
-    tracker_display_columns,
     tracker_field_values,
     update_field_plan,
 )
 from services.document_sync import find_active_tracked
 from services.health_utils import compute_supply_status, normalise_name, parse_iso_date
-from services.research_supplement import find_canonical as find_canonical_supplement, get_or_research as research_supplement
-from services.research_medication import find_canonical as find_canonical_medication, get_or_research as research_medication
-from services.research_diagnosis import find_canonical as find_canonical_diagnosis, get_or_research as research_diagnosis
+from services.tracked_domains import TRACKED_DOMAINS, _KIND_BY_SINGULAR
 from services.tracked_entity import build_manual_extracted_data, create_tracked_record, entity_research_cascade, resolve_entity_identity
 
-from models.health_record import (
-    SupplementStack, MedicationStack, DiagnosisList,
-    SupplementResearch, MedicationResearch, DiagnosisResearch,
-)
 from .helpers import SORT_VALUES, apply_sort
-
-# Supplements, medications, diagnoses are three names for ONE tracked-entity process.
-# Per-domain differences live here as data; the handlers below are generic.
-TRACKED_DOMAINS: dict[str, dict] = {
-    "supplements": {
-        "category": "supplement", "noun": "supplement", "model": SupplementStack,
-        "name_field": "supplement_name", "find_fn": find_canonical_supplement, "title_prefix": "Chat Supplement",
-        "supply": True, "has_active": True, "date_mode": "supply", "stop_creates_doc": True,
-        "active_py": lambda r: r.stopped_at is None,
-        "research": {"model": SupplementResearch, "research_fn": research_supplement, "notfound_noun": "supplement"},
-    },
-    "medications": {
-        "category": "medication", "noun": "medication", "model": MedicationStack,
-        "name_field": "medication_name", "find_fn": find_canonical_medication, "title_prefix": "Chat Medication",
-        "supply": True, "has_active": True, "date_mode": "supply", "frequency_default": "daily", "stop_creates_doc": True,
-        "active_py": lambda r: r.stopped_at is None,
-        "research": {"model": MedicationResearch, "research_fn": research_medication, "notfound_noun": "medication"},
-    },
-    "diagnoses": {
-        "category": "diagnosis", "noun": "diagnosis", "model": DiagnosisList,
-        "name_field": "diagnosis_name", "find_fn": find_canonical_diagnosis, "title_prefix": "Chat Diagnosis",
-        "supply": False, "has_active": False, "date_mode": "event", "stop_creates_doc": False,
-        "active_py": lambda r: r.status != "resolved",
-        "research": {"model": DiagnosisResearch, "research_fn": research_diagnosis, "notfound_noun": "condition"},
-    },
-}
-
-# Read-surface output columns derive from the registry (SSOT) — a new tracker field auto-surfaces.
-for _kind, _domain in TRACKED_DOMAINS.items():
-    _domain["output_fields"] = tracker_display_columns(_kind)
-
-_KIND_BY_SINGULAR = {"supplement": "supplements", "medication": "medications", "diagnosis": "diagnoses"}
 
 _TRACKED_FIELD_PROPS: dict = {}
 for _kind, _domain in TRACKED_DOMAINS.items():
@@ -136,7 +97,7 @@ def _tracked_output(row, domain: dict) -> dict:
             provenance=row.field_provenance,
         )
     if domain["has_active"]:
-        out["active"] = row.stopped_at is None
+        out["active"] = domain["active_py"](row)
     return out
 
 async def _query_tracked(args: dict, user_id: str, db: AsyncSession) -> list[dict] | dict:
@@ -191,9 +152,9 @@ async def _create_tracked(args: dict, user_id: str, db: AsyncSession, kind: str,
         item=manual_create_item(kind, values),
         field_values=tracker_field_values(kind, values),
         recorded_at=recorded_at,
-        title_prefix=domain["title_prefix"],
-        raw_summary=f"{domain['title_prefix']}: {name}",
-        content_md=f"# {domain['title_prefix']}: {name}\n\n{args.get('notes', '')}".strip(),
+        title_prefix=f"Chat {domain['title_prefix']}",
+        raw_summary=f"Chat {domain['title_prefix']}: {name}",
+        content_md=f"# Chat {domain['title_prefix']}: {name}\n\n{args.get('notes', '')}".strip(),
         raw_notes=args.get("notes", f"AI-created: {name}"),
         source="chat",
         confidence=0.9,

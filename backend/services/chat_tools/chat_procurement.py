@@ -161,7 +161,7 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
     if action == "replacement_product":
         item = await _find_stack_item(args, user_id, db)
         criteria = ProductCriteria(
-            supplement_name=item.supplement_name,
+            item_name=item.supplement_name,
             canonical_name=item.canonical_name or item.supplement_name,
             canonical_key=item.canonical_key or normalise_name(item.canonical_name or item.supplement_name),
             requested_form=args.get("form") or item.form,
@@ -188,7 +188,7 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
         result = await find_best_value_product(
             db,
             ProductCriteria(
-                supplement_name=supplement_name,
+                item_name=supplement_name,
                 canonical_name=identity["canonical_name"],
                 canonical_key=identity["canonical_key"],
                 aliases=tuple((identity.get("research_preview") or {}).get("aliases") or []),
@@ -277,7 +277,7 @@ async def _save_top_candidate(result: dict, user_id: str, locale: str, db: Async
         user_id=user_id,
         provider_product_id=product["provider_product_id"],
         locale=locale,
-        supplement_name=criteria.get("supplement_name") or criteria.get("canonical_name") or product.get("title"),
+        item_name=criteria.get("item_name") or criteria.get("canonical_name") or product.get("title"),
         canonical_name=criteria.get("canonical_name"),
         canonical_key=criteria.get("canonical_key"),
         requested_form=criteria.get("requested_form"),
@@ -301,7 +301,7 @@ async def _save_top_purchase_recommendations(result: dict, user_id: str, locale:
             user_id=user_id,
             provider_product_id=product["provider_product_id"],
             locale=locale,
-            supplement_name=item.get("supplement_name") or product.get("title"),
+            item_name=item.get("item_name") or product.get("title"),
             canonical_name=item.get("canonical_name"),
             canonical_key=item.get("canonical_key"),
             requested_form=item.get("form"),
@@ -324,7 +324,7 @@ async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, d
         user_id=user_id,
         provider_product_id=product_id,
         locale=locale,
-        supplement_name=supplement_name,
+        item_name=supplement_name,
         canonical_name=identity["canonical_name"],
         canonical_key=identity["canonical_key"],
         requested_form=args.get("form"),

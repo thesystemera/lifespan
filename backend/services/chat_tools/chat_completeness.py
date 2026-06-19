@@ -1,28 +1,29 @@
 from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.health_record import SupplementStack
 from models.document import HealthDocument
 from services.document_schemas import EXTRACTION_CRITICAL_FIELDS
-from services.research_supplement import find_canonical as find_supplement_canonical
+from services.tracked_domains import TRACKED_DOMAINS
+
+_TRACKED_KINDS = list(TRACKED_DOMAINS.keys())  # ["supplements", "medications", "diagnoses"]
 
 COMPLETENESS_SCHEMAS = [
     {
         "name": "query_profile_gaps",
         "cost": "low",
         "description": (
-            "Scan the user's database for missing or incomplete data. "
-            "Returns supplements with gaps (null form or dose) and documents "
-            "that have top-level flags (follow_up_required, low confidence) or entries in their "
-            "extracted data with null critical fields."
+            "Scan the user's database for missing or incomplete data across supplements, "
+            "medications, diagnoses, and documents. Returns items with null critical fields "
+            "plus documents with top-level flags (follow_up_required, low confidence) or "
+            "entries in extracted data with missing critical fields."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "focus": {
                     "type": "string",
-                    "enum": ["supplements", "documents", "all"],
-                    "description": "Which gap type to check. Default 'all' for both."
+                    "enum": _TRACKED_KINDS + ["documents", "all"],
+                    "description": "Which gap type to check. Default 'all' for everything."
                 }
             },
             "required": []
@@ -30,64 +31,44 @@ COMPLETENESS_SCHEMAS = [
     },
 ]
 
-async def _query_missing_data(args: dict, user_id: str, db: AsyncSession) -> dict:
-    focus = args.get("focus", "all")
-    result = {}
+async def _tracked_gaps(kind: str, user_id: str, db: AsyncSession) -> list[dict]:
+    """Find active rows of a tracked kind with null gap_fields. Enriches results
+    with known formulations from research when available."""
+    domain = TRACKED_DOMAINS[kind]
+    model = domain["model"]
+    name_field = domain["name_field"]
+    gap_fields = domain.get("gap_fields", ())
 
-    if focus in ("supplements", "all"):
-        result["supplements_with_gaps"] = await _supplement_gaps(user_id, db)
+    if not gap_fields:
+        return []
 
-    if focus in ("documents", "all"):
-        result["documents_needing_review"] = await _document_gaps(user_id, db)
-
-    supplement_gaps = len(result.get("supplements_with_gaps", []))
-    document_gaps = len(result.get("documents_needing_review", []))
-
-    parts = []
-    if supplement_gaps:
-        parts.append(f"{supplement_gaps} supplement{'s' if supplement_gaps > 1 else ''} with missing details")
-    if document_gaps:
-        parts.append(f"{document_gaps} document{'s' if document_gaps > 1 else ''} needing review")
-    result["summary"] = ", ".join(parts) if parts else "No gaps found — everything looks complete."
-    result["total_gaps"] = supplement_gaps + document_gaps
-
-    return result
-
-async def _supplement_gaps(user_id: str, db: AsyncSession) -> list[dict]:
+    # Query all rows, filter active in Python (small N — a user has tens, not thousands)
+    null_checks = [getattr(model, f).is_(None) for f in gap_fields]
     result = await db.execute(
-        select(SupplementStack).where(
-            SupplementStack.user_id == user_id,
-            SupplementStack.stopped_at.is_(None),
-            or_(
-                SupplementStack.form.is_(None),
-                SupplementStack.dose_mg.is_(None),
-            )
-        ).order_by(SupplementStack.supplement_name)
+        select(model).where(
+            model.user_id == user_id,
+            or_(*null_checks),
+        ).order_by(getattr(model, name_field))
     )
-    rows = result.scalars().all()
+    rows = [r for r in result.scalars().all() if domain["active_py"](r)]
 
     if not rows:
         return []
 
     gaps = []
     for row in rows:
-        missing = []
-        if row.form is None:
-            missing.append("form")
-        if row.dose_mg is None:
-            missing.append("dose_mg")
+        missing = [f for f in gap_fields if getattr(row, f) is None]
 
         gap = {
-            "supplement_name": row.supplement_name,
+            "name": getattr(row, name_field),
             "id": str(row.id),
+            "kind": kind,
             "missing_fields": missing,
-            "current": {
-                "form": row.form,
-                "dose_mg": float(row.dose_mg) if row.dose_mg is not None else None,
-            },
+            "current": {f: _serialize_gap(getattr(row, f)) for f in gap_fields},
         }
 
-        research = await find_supplement_canonical(db, row.supplement_name)
+        # Enrich with research formulations if available
+        research = await domain["find_fn"](db, getattr(row, name_field))
         if research and research.formulations:
             forms = []
             for f in research.formulations:
@@ -103,6 +84,44 @@ async def _supplement_gaps(user_id: str, db: AsyncSession) -> list[dict]:
         gaps.append(gap)
 
     return gaps
+
+def _serialize_gap(value):
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if isinstance(value, float):
+        return float(value)
+    return value
+
+async def _query_missing_data(args: dict, user_id: str, db: AsyncSession) -> dict:
+    focus = args.get("focus", "all")
+    result = {}
+
+    for kind in _TRACKED_KINDS:
+        if focus in (kind, "all"):
+            result[f"{kind}_with_gaps"] = await _tracked_gaps(kind, user_id, db)
+
+    if focus in ("documents", "all"):
+        result["documents_needing_review"] = await _document_gaps(user_id, db)
+
+    parts = []
+    total = 0
+    for kind in _TRACKED_KINDS:
+        count = len(result.get(f"{kind}_with_gaps", []))
+        if count:
+            domain = TRACKED_DOMAINS[kind]
+            parts.append(f"{count} {domain['noun']}{'s' if count > 1 else ''} with missing details")
+            total += count
+    doc_gaps = len(result.get("documents_needing_review", []))
+    if doc_gaps:
+        parts.append(f"{doc_gaps} document{'s' if doc_gaps > 1 else ''} needing review")
+        total += doc_gaps
+
+    result["summary"] = ", ".join(parts) if parts else "No gaps found — everything looks complete."
+    result["total_gaps"] = total
+
+    return result
 
 async def _document_gaps(user_id: str, db: AsyncSession) -> list[dict]:
     result = await db.execute(

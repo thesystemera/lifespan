@@ -253,32 +253,20 @@ async def lifespan(_app: FastAPI):
     except (OSError, ValueError, RuntimeError) as e:
         logger.service("ContextCache embed model registration failed: %s", e)
 
-    async def _sweep_supplements_safe():
-        try:
-            from services.research_supplement import sweep_unresearched_supplements
-            await sweep_unresearched_supplements()
-        except (OSError, ValueError, RuntimeError) as _e_sweep:
-            logger.warning("Supplement research sweep failed: %s", _e_sweep)
-
-    spawn(_sweep_supplements_safe())
-
-    async def _sweep_medications_safe():
-        try:
-            from services.research_medication import sweep_unresearched_medications
-            await sweep_unresearched_medications()
-        except (OSError, ValueError, RuntimeError) as _e_sweep:
-            logger.warning("Medication research sweep failed: %s", _e_sweep)
-
-    spawn(_sweep_medications_safe())
-
-    async def _sweep_diagnoses_safe():
-        try:
-            from services.research_diagnosis import sweep_unresearched_diagnoses
-            await sweep_unresearched_diagnoses()
-        except (OSError, ValueError, RuntimeError) as _e_sweep:
-            logger.warning("Diagnosis research sweep failed: %s", _e_sweep)
-
-    spawn(_sweep_diagnoses_safe())
+    _SWEEP_MODULES = {
+        "supplements": "services.research_supplement",
+        "medications": "services.research_medication",
+        "diagnoses": "services.research_diagnosis",
+    }
+    for _sweep_kind, _sweep_module in _SWEEP_MODULES.items():
+        async def _sweep_safe(_kind=_sweep_kind, _mod=_sweep_module):
+            try:
+                import importlib
+                mod = importlib.import_module(_mod)
+                await getattr(mod, f"sweep_unresearched_{_kind}")()
+            except (OSError, ValueError, RuntimeError) as _e_sweep:
+                logger.warning("%s research sweep failed: %s", _kind.title(), _e_sweep)
+        spawn(_sweep_safe())
 
     try:
         from services.system_documents import seed_legal_documents

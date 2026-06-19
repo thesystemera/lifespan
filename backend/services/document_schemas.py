@@ -595,6 +595,22 @@ def tracker_field_plan(item_type: str) -> tuple[tuple[str, str, str], ...]:
         out.append((spec.extract_key or name, spec.column or name, kind))
     return tuple(out)
 
+def update_field_split(item_type: str, *, blankable: set[str] | None = None, skip: set[str] | None = None):
+    """Return (direct_fields, blankable_fields) tuples for apply_field_updates.
+    Derives direct from the registry's update-surface fields minus blankable and skip sets.
+    A new update-surface registry field auto-surfaces as direct; mark it blankable to allow clearing."""
+    blankable = blankable or set()
+    skip = skip or set()
+    direct, bl = [], []
+    for field, col, _fkind in update_field_plan(item_type):
+        if field in skip:
+            continue
+        if field in blankable:
+            bl.append(col)
+        else:
+            direct.append(col)
+    return tuple(direct), tuple(bl)
+
 def assert_registry_matches_model(item_type: str, model_cls) -> None:
     model_cols = set(model_cls.__table__.columns.keys())
     missing = [c for c in tracker_columns(item_type) if c not in model_cols]

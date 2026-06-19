@@ -209,7 +209,7 @@ async def get_best_value_product(
         result = await find_best_value_product(
             db,
             ProductCriteria(
-                supplement_name=supplement,
+                item_name=supplement,
                 canonical_name=identity["canonical_name"],
                 canonical_key=identity["canonical_key"],
                 aliases=_identity_aliases(identity),
@@ -290,7 +290,7 @@ async def create_saved_recommendation(
         provider_product_id=data.provider_product_id,
         provider=data.provider,
         locale=locale_from_user(current_user, data.locale),
-        supplement_name=data.supplement_name,
+        item_name=data.supplement_name,
         canonical_name=data.canonical_name or identity["canonical_name"],
         canonical_key=data.canonical_key or identity["canonical_key"],
         requested_form=data.requested_form,

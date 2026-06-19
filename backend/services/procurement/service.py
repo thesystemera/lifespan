@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
 from core.locale import normalise_country, recommended_providers
-from models.health_record import SupplementResearch, SupplementStack
 from models.procurement import (
     ProcurementMasterProduct,
     ProcurementProduct,
@@ -22,6 +21,7 @@ from models.procurement import (
 from models.user import User
 from services import logger
 from services.health_utils import clean_text, compute_supply_status, normalise_name
+from services.tracked_domains import TRACKED_DOMAINS
 from services.procurement.common import ProductProvider, ProgressCallback, as_decimal, coerce_float, coerce_int, provider_config_int, provider_error_status
 from services.procurement.providers import IHERB_PROVIDER
 from services.procurement.registry import (
@@ -381,10 +381,10 @@ async def find_best_value_product(
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     locale_key = normalise_country(criteria.locale)
-    canonical_name = criteria.canonical_name or criteria.supplement_name
+    canonical_name = criteria.canonical_name or criteria.item_name
     canonical_key = criteria.canonical_key or normalise_name(canonical_name)
     criteria = ProductCriteria(
-        supplement_name=criteria.supplement_name,
+        item_name=criteria.item_name,
         canonical_name=canonical_name,
         canonical_key=canonical_key,
         aliases=tuple(criteria.aliases or ()),
@@ -491,17 +491,17 @@ async def search_products_multi(
         "products": merged,
     }
 
-async def _supplement_alias_map(db: AsyncSession, canonical_keys: set[str]) -> dict[str, tuple[str, ...]]:
-    """canonical_key -> research alias names, so the matcher recognises a stack item under any
-    name iHerb sells it as (e.g. 'TMG' for Trimethylglycine). Research is the SSOT for aliases."""
+async def _entity_alias_map(db: AsyncSession, canonical_keys: set[str], research_model) -> dict[str, tuple[str, ...]]:
+    """canonical_key -> research alias names, so the matcher recognises a tracked item under any
+    name the provider sells it as (e.g. 'TMG' for Trimethylglycine). Research is the SSOT for aliases."""
     keys = {k for k in canonical_keys if k}
     if not keys:
         return {}
     normalised_col = func.regexp_replace(
-        func.regexp_replace(func.lower(SupplementResearch.canonical_name), '[^a-z0-9\\s]', '', 'g'),
+        func.regexp_replace(func.lower(research_model.canonical_name), '[^a-z0-9\\s]', '', 'g'),
         '\\s+', ' ', 'g',
     )
-    result = await db.execute(select(SupplementResearch).where(normalised_col.in_(list(keys))))
+    result = await db.execute(select(research_model).where(normalised_col.in_(list(keys))))
     out: dict[str, tuple[str, ...]] = {}
     for record in result.scalars().all():
         names = tuple(record.aliases or ())
@@ -518,6 +518,7 @@ async def next_best_purchase_options(
     db: AsyncSession,
     user: User,
     *,
+    kind: str = "supplements",
     locale: str | None = None,
     providers: list[str] | None = None,
     refresh: bool = False,
@@ -527,6 +528,13 @@ async def next_best_purchase_options(
     ranking_mode: str = "overall",
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
+    entity = TRACKED_DOMAINS[kind]
+    model = entity["model"]
+    name_field = entity["name_field"]
+    research_model = entity["research"]["model"]
+    entity_noun = entity["noun"]
+    default_daily = entity.get("default_daily", False)
+
     locale_key = locale_from_user(user, locale)
     provider_names = _resolve_provider_names(providers)
     default_fetch_limit = max(
@@ -534,9 +542,9 @@ async def next_best_purchase_options(
         default=25,
     )
     result = await db.execute(
-        select(SupplementStack)
-        .where(SupplementStack.user_id == user.id, SupplementStack.stopped_at.is_(None))
-        .order_by(SupplementStack.created_at.desc())
+        select(model)
+        .where(model.user_id == user.id, model.stopped_at.is_(None))
+        .order_by(model.created_at.desc())
     )
     rows = result.scalars().all()
     stack_rows = []
@@ -547,7 +555,7 @@ async def next_best_purchase_options(
             purchase_date=row.purchase_date,
             started_at=row.started_at,
             frequency=row.frequency,
-            default_daily=True,
+            default_daily=default_daily,
             provenance=row.field_provenance,
         )
         stack_rows.append((row, supply))
@@ -555,7 +563,7 @@ async def next_best_purchase_options(
             supply_rows.append((row, supply))
     supply_rows.sort(key=lambda pair: (_supply_priority(pair[1]), pair[1].get("remaining_days") if pair[1].get("remaining_days") is not None else 9999))
     stack_rows.sort(key=lambda pair: (_supply_priority(pair[1]), pair[1].get("remaining_days") if pair[1].get("remaining_days") is not None else 9999))
-    logger.procurement("next purchases scan locale=%s low_supply=%d limit=%d", locale_key, len(supply_rows), limit)
+    logger.procurement("next purchases scan kind=%s locale=%s low_supply=%d limit=%d", kind, locale_key, len(supply_rows), limit)
 
     fetch_provider = allow_fetch or refresh
     fetch_budget = max(0, min(
@@ -565,20 +573,21 @@ async def next_best_purchase_options(
     target_rows = stack_rows
     target_limit = max(1, min(limit, 25))
     target_slice = target_rows[:target_limit]
-    alias_lookup = await _supplement_alias_map(db, {
-        row.canonical_key or normalise_name(row.canonical_name or row.supplement_name)
+    alias_lookup = await _entity_alias_map(db, {
+        row.canonical_key or normalise_name(row.canonical_name or getattr(row, name_field))
         for row, _ in target_slice
-    })
+    }, research_model)
     states: list[dict[str, Any]] = []
     for index, (row, supply) in enumerate(target_slice, start=1):
-        ckey = row.canonical_key or normalise_name(row.canonical_name or row.supplement_name)
+        row_name = getattr(row, name_field)
+        ckey = row.canonical_key or normalise_name(row.canonical_name or row_name)
         criteria = ProductCriteria(
-            supplement_name=row.supplement_name,
-            canonical_name=row.canonical_name or row.supplement_name,
+            item_name=row_name,
+            canonical_name=row.canonical_name or row_name,
             canonical_key=ckey,
             aliases=alias_lookup.get(ckey, ()),
-            requested_form=row.form,
-            target_dose_mg=float(row.dose_mg) if row.dose_mg is not None else None,
+            requested_form=row.form if hasattr(row, "form") else None,
+            target_dose_mg=float(row.dose_mg) if hasattr(row, "dose_mg") and row.dose_mg is not None else None,
             ranking_mode=normalise_ranking_mode(ranking_mode),
             locale=locale_key,
         )
@@ -589,6 +598,7 @@ async def next_best_purchase_options(
             "criteria": criteria,
             "query": build_search_query(criteria),
             "best": None,
+            "name_field": name_field,
         })
     state_products: dict[int, list[dict[str, Any]]] = {state["index"]: [] for state in states}
     state_metas: dict[int, list[dict[str, Any]]] = {state["index"]: [] for state in states}
@@ -624,7 +634,7 @@ async def next_best_purchase_options(
                         db, name, locale_key, query, fetched_item["status"], fetched_item["error"],
                     )
                 if progress_callback:
-                    await progress_callback({"event": "item_cached", "index": state["index"], "supplement_name": state["row"].supplement_name})
+                    await progress_callback({"event": "item_cached", "index": state["index"], "item_name": getattr(state["row"], name_field)})
         for state in states:
             search = provider_searches[state["query"]]
             state_products[state["index"]].extend(search.get("products") or [])
@@ -642,12 +652,12 @@ async def next_best_purchase_options(
     recommendations = []
     for state in states:
         best = state["best"]
-        best["stack_item"] = _stack_item_purchase_dict(state["row"], state["supply"])
+        best["stack_item"] = _tracked_item_purchase_dict(kind, state["row"], state["supply"])
         crit = state["criteria"]
         top_title = ((best.get("top_candidate") or {}).get("product") or {}).get("title")
         logger.procurement(
             "next purchase item=%r key=%r form=%r query=%r fetched=%d matched=%d discarded=%d cache=%s status=%s top=%r",
-            state["row"].supplement_name, crit.canonical_key, crit.requested_form, state["query"],
+            getattr(state["row"], name_field), crit.canonical_key, crit.requested_form, state["query"],
             len(state_products[state["index"]]), best.get("candidate_count", 0), best.get("discarded_count", 0),
             best.get("cache"), best.get("search_status"), top_title or "(none)",
         )
@@ -663,10 +673,10 @@ async def next_best_purchase_options(
         "ranking_mode": normalise_ranking_mode(ranking_mode),
         "stale_count": stale_count,
         "low_supply_count": len(supply_rows),
-        "stack_items": [_stack_item_purchase_dict(row, supply) for row, supply in stack_rows],
+        "stack_items": [_tracked_item_purchase_dict(kind, row, supply) for row, supply in stack_rows],
         "recommendations": recommendations,
         "saved_recommendations": saved["recommendations"],
-        "message": "No active supplements in the stack." if not stack_rows else "No low or soon-running supplements with enough supply data." if not supply_rows else None,
+        "message": f"No active {entity_noun}s in the stack." if not stack_rows else f"No low or soon-running {entity_noun}s with enough supply data." if not supply_rows else None,
     }
 
 async def _fetch_stack_catalogs(
@@ -690,7 +700,7 @@ async def _fetch_stack_catalogs(
             if progress_callback:
                 await progress_callback({
                     "event": "stack_item",
-                    "supplement_name": row.supplement_name,
+                    "item_name": getattr(row, state.get("name_field", "supplement_name")),
                     "provider": provider_name,
                     "index": state["index"],
                     "total": total,
@@ -732,7 +742,7 @@ async def save_recommendation(
     user_id: str,
     provider_product_id: str,
     locale: str,
-    supplement_name: str,
+    item_name: str,
     provider: str = IHERB_PROVIDER,
     canonical_name: str | None = None,
     canonical_key: str | None = None,
@@ -745,7 +755,7 @@ async def save_recommendation(
     product = await _product_by_provider_id(db, provider, provider_product_id, locale_key)
     if not product:
         raise ValueError("Product must exist in the procurement cache before it can be saved")
-    key = canonical_key or normalise_name(canonical_name or supplement_name)
+    key = canonical_key or normalise_name(canonical_name or item_name)
     result = await db.execute(
         select(ProcurementRecommendation).where(
             ProcurementRecommendation.user_id == user_id,
@@ -763,7 +773,7 @@ async def save_recommendation(
             locale=locale_key,
         )
         db.add(row)
-    row.supplement_name = supplement_name
+    row.supplement_name = item_name
     row.canonical_name = canonical_name
     row.canonical_key = key
     row.requested_form = requested_form
@@ -773,8 +783,8 @@ async def save_recommendation(
     await db.commit()
     await db.refresh(row)
     logger.procurement(
-        "saved recommendation supplement=%r product=%s locale=%s source=%s",
-        supplement_name,
+        "saved recommendation item=%r product=%s locale=%s source=%s",
+        item_name,
         provider_product_id,
         locale_key,
         source,
@@ -1180,7 +1190,7 @@ def _recommendation_to_dict(row: ProcurementRecommendation, product: Procurement
         "id": str(row.id),
         "status": row.status,
         "source": row.source,
-        "supplement_name": row.supplement_name,
+        "item_name": row.supplement_name,
         "canonical_name": row.canonical_name,
         "canonical_key": row.canonical_key,
         "requested_form": row.requested_form,
@@ -1192,17 +1202,20 @@ def _recommendation_to_dict(row: ProcurementRecommendation, product: Procurement
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
 
-def _stack_item_purchase_dict(row: SupplementStack, supply: dict[str, Any]) -> dict[str, Any]:
+def _tracked_item_purchase_dict(kind: str, row, supply: dict[str, Any]) -> dict[str, Any]:
+    domain = TRACKED_DOMAINS[kind]
+    name_field = domain["name_field"]
     return {
         "id": str(row.id),
-        "supplement_name": row.supplement_name,
+        "item_name": getattr(row, name_field),
         "canonical_name": row.canonical_name,
         "canonical_key": row.canonical_key,
-        "form": row.form,
-        "dose_mg": float(row.dose_mg) if row.dose_mg is not None else None,
-        "quantity": row.quantity,
-        "frequency": row.frequency,
+        "form": getattr(row, "form", None),
+        "dose_mg": float(row.dose_mg) if hasattr(row, "dose_mg") and row.dose_mg is not None else None,
+        "quantity": getattr(row, "quantity", None),
+        "frequency": getattr(row, "frequency", None),
         "supply": supply,
+        "kind": kind,
     }
 
 def _query_key(query: str) -> str:
@@ -1217,7 +1230,7 @@ def _recommendation_message(top: dict[str, Any] | None, search: dict[str, Any], 
     if search.get("error"):
         return f"No candidates because provider search returned {search.get('status')}: {search.get('error')}"
     if search.get("status") == "not_cached":
-        return "No cached provider products matched this supplement yet."
+        return "No cached provider products matched this item yet."
     if discarded_count:
-        return f"Provider returned {discarded_count} products but none matched this supplement closely enough to recommend."
+        return f"Provider returned {discarded_count} products but none matched this item closely enough to recommend."
     return "No provider candidates found for this query."

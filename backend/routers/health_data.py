@@ -12,7 +12,6 @@ from core.row_fetch import fetch_all_tuples
 from db.database import get_db
 from models.health_record import (
     HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList,
-    SupplementResearch, MedicationResearch, DiagnosisResearch,
 )
 from models.user import User
 from routers.auth import get_current_user, RateLimiter
@@ -38,6 +37,7 @@ from services.document_schemas import (
     manual_create_item,
     tracker_field_values,
     tracker_merge_fill_columns,
+    update_field_split,
 )
 from services.research_supplement import find_canonical, get_or_research
 from services.research_medication import find_canonical as find_canonical_medication, get_or_research as get_or_research_medication
@@ -411,68 +411,80 @@ class SupplementOut(BaseModel):
     stopped_at: Optional[datetime] = None
     notes: Optional[str] = None
 
-def _supplement_supply(entry: dict[str, Any]) -> dict[str, Any]:
+# ── Generic tracked-entity read/output pipeline ──
+# Rule 27: supplements/medications/diagnoses are three names for ONE process.
+# These 6 functions replace 15 per-domain forks (pkey×3, group_key×3, supply×2,
+# row_dict×3, merge×3, output×3). All three domains flow through the same engine
+# keyed by kind + TRACKED_DOMAINS config.
+
+from services.tracked_domains import TRACKED_DOMAINS
+
+def _tracked_pkey(row, name_field: str) -> str:
+    return row.canonical_key or normalise_name(getattr(row, name_field))
+
+def _tracked_supply(entry: dict[str, Any], domain: dict) -> dict[str, Any]:
     return compute_supply_status(
         quantity=entry.get("quantity"),
         purchase_date=entry.get("purchase_date"),
         started_at=entry.get("started_at"),
         frequency=entry.get("frequency"),
-        default_daily=True,
+        default_daily=domain.get("default_daily", False),
         provenance=entry.get("field_provenance"),
     )
 
-def _supplement_pkey(row: SupplementStack) -> str:
-    return row.canonical_key or normalise_name(row.supplement_name)
+def _tracked_group_key(row, name_field: str, domain: dict) -> str:
+    if not domain["active_py"](row):
+        return f"{domain['inactive_prefix']}:{row.id}"
+    return _tracked_pkey(row, name_field) or str(row.id)
 
-def _supplement_row_dict(row: SupplementStack, preview: dict[str, Any] | None) -> dict[str, Any]:
-    entry = {
+def _tracked_row_dict(row, domain: dict, preview: dict[str, Any] | None) -> dict[str, Any]:
+    name_field = domain["name_field"]
+    entry: dict[str, Any] = {
         "id": row.id,
-        "supplement_name": row.supplement_name,
-        "canonical_name": row.canonical_name or row.supplement_name,
-        "canonical_key": _supplement_pkey(row),
+        name_field: getattr(row, name_field),
+        "canonical_name": row.canonical_name or getattr(row, name_field),
+        "canonical_key": _tracked_pkey(row, name_field),
         "field_provenance": row.field_provenance or {},
         "source_document_id": row.source_document_id,
         "source_document_ids": row_source_document_ids(row),
-        "brand": row.brand,
-        "form": row.form,
-        "delivery_format": row.delivery_format,
-        "dose_mg": float(row.dose_mg) if row.dose_mg is not None else None,
-        "frequency": row.frequency,
-        "quantity": row.quantity,
-        "purchase_date": row.purchase_date,
         "research_preview": preview,
         "source_count": 1,
-        "original_names": [row.supplement_name],
-        "started_at": row.started_at,
-        "stopped_at": row.stopped_at,
+        "original_names": [getattr(row, name_field)],
         "notes": row.notes,
         "_created_at": row.created_at,
     }
-    entry["supply"] = _supplement_supply(entry)
+    for col in domain.get("output_fields", ()):
+        value = getattr(row, col, None)
+        if col == "dose_mg" and value is not None:
+            value = float(value)
+        entry[col] = value
+    if domain["supply"]:
+        entry["supply"] = _tracked_supply(entry, domain)
     return entry
 
-def _supplement_group_key(row: SupplementStack) -> str:
-    if row.stopped_at:
-        return f"stopped:{row.id}"
-    return _supplement_pkey(row) or str(row.id)
-
-def _merge_supplement_entries(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+def _merge_tracked_entries(kind: str, existing: dict[str, Any], incoming: dict[str, Any], domain: dict) -> dict[str, Any]:
     merge_entity_meta(existing, incoming)
-    fill_missing(existing, incoming, tracker_merge_fill_columns("supplements"))
-    merge_supply_fields(existing, incoming, supply_fn=_supplement_supply)
+    fill_missing(existing, incoming, tracker_merge_fill_columns(kind))
+    if domain["supply"]:
+        merge_supply_fields(existing, incoming, supply_fn=lambda e: _tracked_supply(e, domain))
+    else:
+        take_earliest(existing, incoming, "diagnosed_at")
     merge_research_preview(existing, incoming)
     merge_notes(existing, incoming)
     return existing
 
-async def _supplement_output(rows: list[SupplementStack], db: AsyncSession) -> list[dict[str, Any]]:
-    previews = await research_preview_map(db, SupplementResearch, {_supplement_pkey(r) for r in rows})
+async def _tracked_output(kind: str, rows: list, db: AsyncSession) -> list[dict[str, Any]]:
+    domain = TRACKED_DOMAINS[kind]
+    name_field = domain["name_field"]
+    research_model = domain["research"]["model"]
+    previews = await research_preview_map(db, research_model, {_tracked_pkey(r, name_field) for r in rows})
     return group_and_output(
         rows,
-        row_dict_fn=_supplement_row_dict,
-        group_key_fn=_supplement_group_key,
-        merge_fn=_merge_supplement_entries,
+        row_dict_fn=lambda r, p: _tracked_row_dict(r, domain, p),
+        group_key_fn=lambda r: _tracked_group_key(r, name_field, domain),
+        merge_fn=lambda e, i: _merge_tracked_entries(kind, e, i, domain),
         preview_map=previews,
-        preview_key_fn=_supplement_pkey,
+        preview_key_fn=lambda r: _tracked_pkey(r, name_field),
     )
 
 @router.post("/supplements", response_model=SupplementOut, status_code=201)
@@ -481,29 +493,31 @@ async def create_supplement(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    identity = await resolve_entity_identity(data.supplement_name, "supplements", db, find_canonical)
-    await _reject_active_duplicate(db, SupplementStack, current_user.id, identity, "supplement_name")
+    kind = "supplements"
+    domain = TRACKED_DOMAINS[kind]
+    identity = await resolve_entity_identity(data.supplement_name, kind, db, domain["find_fn"])
+    await _reject_active_duplicate(db, domain["model"], current_user.id, identity, domain["name_field"])
 
     recorded_at = data.started_at or data.purchase_date or datetime.now(timezone.utc)
-    values = collect_values("supplements", "create", data)
+    values = collect_values(kind, "create", data)
     supp = await create_tracked_record(
         db,
         user_id=current_user.id,
         name=data.supplement_name,
-        category="supplement",
-        array_key="supplements",
-        model_cls=SupplementStack,
-        find_fn=find_canonical,
+        category=domain["category"],
+        array_key=kind,
+        model_cls=domain["model"],
+        find_fn=domain["find_fn"],
         identity=identity,
-        item=manual_create_item("supplements", values),
-        field_values=tracker_field_values("supplements", values),
+        item=manual_create_item(kind, values),
+        field_values=tracker_field_values(kind, values),
         recorded_at=recorded_at,
-        title_prefix="Manual Supplement",
-        raw_summary=f"Manual supplement: {data.supplement_name}",
-        content_md=f"# Manual Supplement: {data.supplement_name}\n\n{data.notes or ''}".strip(),
+        title_prefix=f"Manual {domain['title_prefix']}",
+        raw_summary=f"Manual {domain['noun']}: {data.supplement_name}",
+        content_md=f"# Manual {domain['title_prefix']}: {data.supplement_name}\n\n{data.notes or ''}".strip(),
         raw_notes=data.notes,
     )
-    out = await _supplement_output([supp], db)
+    out = await _tracked_output(kind, [supp], db)
     return out[0]
 
 @router.get("/supplements", response_model=list[SupplementOut])
@@ -511,12 +525,13 @@ async def list_supplements(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    domain = TRACKED_DOMAINS["supplements"]
     result = await db.execute(
-        select(SupplementStack)
-        .where(SupplementStack.user_id == current_user.id)
-        .order_by(SupplementStack.created_at.desc())
+        select(domain["model"])
+        .where(domain["model"].user_id == current_user.id)
+        .order_by(domain["model"].created_at.desc())
     )
-    return await _supplement_output(list(result.scalars().all()), db)
+    return await _tracked_output("supplements", list(result.scalars().all()), db)
 
 class SupplementUpdate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -541,10 +556,12 @@ async def update_supplement(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    kind = "supplements"
+    domain = TRACKED_DOMAINS[kind]
     result = await db.execute(
-        select(SupplementStack).where(
-            SupplementStack.id == supplement_id,
-            SupplementStack.user_id == current_user.id,
+        select(domain["model"]).where(
+            domain["model"].id == supplement_id,
+            domain["model"].user_id == current_user.id,
         )
     )
     supp = result.scalar_one_or_none()
@@ -558,16 +575,13 @@ async def update_supplement(
         supp.stopped_at = data.stopped_at
         mark_user(supp, "stopped_at")
     if data.supplement_name is not None:
-        await set_entity_identity(db, supp, name=data.supplement_name, name_attr="supplement_name", category="supplements", find_fn=find_canonical)
-    apply_field_updates(
-        supp, data,
-        direct_fields=("dose_mg", "quantity", "purchase_date", "started_at", "notes", "ingredients"),
-        blankable_fields=("brand", "form", "delivery_format", "frequency"),
-    )
+        await set_entity_identity(db, supp, name=data.supplement_name, name_attr=domain["name_field"], category=kind, find_fn=domain["find_fn"])
+    direct_fields, blankable_fields = update_field_split(kind, blankable=domain["update_blankable"], skip={domain["name_field"], "stopped_at", "restart"})
+    apply_field_updates(supp, data, direct_fields=direct_fields, blankable_fields=blankable_fields)
 
     await db.commit()
     await db.refresh(supp)
-    out = await _supplement_output([supp], db)
+    out = await _tracked_output(kind, [supp], db)
     return out[0]
 
 @router.delete("/supplements/{supplement_id}")
@@ -576,10 +590,11 @@ async def delete_supplement(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    domain = TRACKED_DOMAINS["supplements"]
     result = await db.execute(
-        select(SupplementStack).where(
-            SupplementStack.id == supplement_id,
-            SupplementStack.user_id == current_user.id,
+        select(domain["model"]).where(
+            domain["model"].id == supplement_id,
+            domain["model"].user_id == current_user.id,
         )
     )
     supp = result.scalar_one_or_none()
@@ -686,101 +701,37 @@ class MedicationUpdate(BaseModel):
     stopped_at: Optional[datetime] = None
     restart: Optional[bool] = None
 
-def _medication_supply(entry: dict[str, Any]) -> dict[str, Any]:
-    return compute_supply_status(
-        quantity=entry.get("quantity"),
-        purchase_date=entry.get("purchase_date"),
-        started_at=entry.get("started_at"),
-        frequency=entry.get("frequency"),
-        provenance=entry.get("field_provenance"),
-    )
-
-def _medication_pkey(row: MedicationStack) -> str:
-    return row.canonical_key or normalise_name(row.medication_name)
-
-def _medication_row_dict(row: MedicationStack, preview: dict[str, Any] | None) -> dict[str, Any]:
-    entry = {
-        "id": row.id,
-        "medication_name": row.medication_name,
-        "canonical_name": row.canonical_name or row.medication_name,
-        "canonical_key": _medication_pkey(row),
-        "field_provenance": row.field_provenance or {},
-        "source_document_id": row.source_document_id,
-        "source_document_ids": row_source_document_ids(row),
-        "brand": row.brand,
-        "form": row.form,
-        "delivery_format": row.delivery_format,
-        "dose_mg": float(row.dose_mg) if row.dose_mg is not None else None,
-        "frequency": row.frequency,
-        "quantity": row.quantity,
-        "purchase_date": row.purchase_date,
-        "prescriber": row.prescriber,
-        "prescribed_dose": row.prescribed_dose,
-        "reason": row.reason,
-        "research_preview": preview,
-        "source_count": 1,
-        "original_names": [row.medication_name],
-        "started_at": row.started_at,
-        "stopped_at": row.stopped_at,
-        "notes": row.notes,
-        "_created_at": row.created_at,
-    }
-    entry["supply"] = _medication_supply(entry)
-    return entry
-
-def _medication_group_key(row: MedicationStack) -> str:
-    if row.stopped_at:
-        return f"stopped:{row.id}"
-    return _medication_pkey(row) or str(row.id)
-
-def _merge_medication_entries(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
-    merge_entity_meta(existing, incoming)
-    fill_missing(existing, incoming, tracker_merge_fill_columns("medications"))
-    merge_supply_fields(existing, incoming, supply_fn=_medication_supply)
-    merge_research_preview(existing, incoming)
-    merge_notes(existing, incoming)
-    return existing
-
-async def _medication_output(rows: list[MedicationStack], db: AsyncSession) -> list[dict[str, Any]]:
-    previews = await research_preview_map(db, MedicationResearch, {_medication_pkey(r) for r in rows})
-    return group_and_output(
-        rows,
-        row_dict_fn=_medication_row_dict,
-        group_key_fn=_medication_group_key,
-        merge_fn=_merge_medication_entries,
-        preview_map=previews,
-        preview_key_fn=_medication_pkey,
-    )
-
 @router.post("/medications", response_model=MedicationOut, status_code=201)
 async def create_medication(
     data: MedicationCreate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    identity = await resolve_entity_identity(data.medication_name, "medications", db, find_canonical_medication)
-    await _reject_active_duplicate(db, MedicationStack, current_user.id, identity, "medication_name")
+    kind = "medications"
+    domain = TRACKED_DOMAINS[kind]
+    identity = await resolve_entity_identity(data.medication_name, kind, db, domain["find_fn"])
+    await _reject_active_duplicate(db, domain["model"], current_user.id, identity, domain["name_field"])
 
     recorded_at = data.started_at or data.purchase_date or datetime.now(timezone.utc)
-    values = collect_values("medications", "create", data)
+    values = collect_values(kind, "create", data)
     med = await create_tracked_record(
         db,
         user_id=current_user.id,
         name=data.medication_name,
-        category="medication",
-        array_key="medications",
-        model_cls=MedicationStack,
-        find_fn=find_canonical_medication,
+        category=domain["category"],
+        array_key=kind,
+        model_cls=domain["model"],
+        find_fn=domain["find_fn"],
         identity=identity,
-        item=manual_create_item("medications", values),
-        field_values=tracker_field_values("medications", values),
+        item=manual_create_item(kind, values),
+        field_values=tracker_field_values(kind, values),
         recorded_at=recorded_at,
-        title_prefix="Manual Medication",
-        raw_summary=f"Manual medication: {data.medication_name}",
-        content_md=f"# Manual Medication: {data.medication_name}\n\n{data.notes or ''}".strip(),
+        title_prefix=f"Manual {domain['title_prefix']}",
+        raw_summary=f"Manual {domain['noun']}: {data.medication_name}",
+        content_md=f"# Manual {domain['title_prefix']}: {data.medication_name}\n\n{data.notes or ''}".strip(),
         raw_notes=data.notes,
     )
-    out = await _medication_output([med], db)
+    out = await _tracked_output(kind, [med], db)
     return out[0]
 
 @router.get("/medications", response_model=list[MedicationOut])
@@ -788,12 +739,13 @@ async def list_medications(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    domain = TRACKED_DOMAINS["medications"]
     result = await db.execute(
-        select(MedicationStack)
-        .where(MedicationStack.user_id == current_user.id)
-        .order_by(MedicationStack.created_at.desc())
+        select(domain["model"])
+        .where(domain["model"].user_id == current_user.id)
+        .order_by(domain["model"].created_at.desc())
     )
-    return await _medication_output(list(result.scalars().all()), db)
+    return await _tracked_output("medications", list(result.scalars().all()), db)
 
 @router.put("/medications/{medication_id}", response_model=MedicationOut)
 async def update_medication(
@@ -802,10 +754,12 @@ async def update_medication(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    kind = "medications"
+    domain = TRACKED_DOMAINS[kind]
     result = await db.execute(
-        select(MedicationStack).where(
-            MedicationStack.id == medication_id,
-            MedicationStack.user_id == current_user.id,
+        select(domain["model"]).where(
+            domain["model"].id == medication_id,
+            domain["model"].user_id == current_user.id,
         )
     )
     med = result.scalar_one_or_none()
@@ -819,16 +773,13 @@ async def update_medication(
         med.stopped_at = data.stopped_at
         mark_user(med, "stopped_at")
     if data.medication_name is not None:
-        await set_entity_identity(db, med, name=data.medication_name, name_attr="medication_name", category="medications", find_fn=find_canonical_medication)
-    apply_field_updates(
-        med, data,
-        direct_fields=("dose_mg", "frequency", "quantity", "purchase_date", "started_at", "notes", "ingredients"),
-        blankable_fields=("brand", "form", "delivery_format", "prescriber", "prescribed_dose", "reason"),
-    )
+        await set_entity_identity(db, med, name=data.medication_name, name_attr=domain["name_field"], category=kind, find_fn=domain["find_fn"])
+    direct_fields, blankable_fields = update_field_split(kind, blankable=domain["update_blankable"], skip={domain["name_field"], "stopped_at", "restart"})
+    apply_field_updates(med, data, direct_fields=direct_fields, blankable_fields=blankable_fields)
 
     await db.commit()
     await db.refresh(med)
-    out = await _medication_output([med], db)
+    out = await _tracked_output(kind, [med], db)
     return out[0]
 
 @router.delete("/medications/{medication_id}")
@@ -837,10 +788,11 @@ async def delete_medication(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    domain = TRACKED_DOMAINS["medications"]
     result = await db.execute(
-        select(MedicationStack).where(
-            MedicationStack.id == medication_id,
-            MedicationStack.user_id == current_user.id,
+        select(domain["model"]).where(
+            domain["model"].id == medication_id,
+            domain["model"].user_id == current_user.id,
         )
     )
     med = result.scalar_one_or_none()
@@ -901,84 +853,39 @@ class DiagnosisUpdate(BaseModel):
     severity: Optional[str] = None
     notes: Optional[str] = None
 
-def _diagnosis_pkey(row: DiagnosisList) -> str:
-    return row.canonical_key or normalise_name(row.diagnosis_name)
-
-def _diagnosis_row_dict(row: DiagnosisList, preview: dict[str, Any] | None) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "diagnosis_name": row.diagnosis_name,
-        "canonical_name": row.canonical_name or row.diagnosis_name,
-        "canonical_key": _diagnosis_pkey(row),
-        "field_provenance": row.field_provenance or {},
-        "source_document_id": row.source_document_id,
-        "source_document_ids": row_source_document_ids(row),
-        "diagnosed_at": row.diagnosed_at,
-        "resolved_at": row.resolved_at,
-        "status": row.status,
-        "severity": row.severity,
-        "research_preview": preview,
-        "source_count": 1,
-        "original_names": [row.diagnosis_name],
-        "notes": row.notes,
-        "_created_at": row.created_at,
-    }
-
-def _diagnosis_group_key(row: DiagnosisList) -> str:
-    if row.status == "resolved":
-        return f"resolved:{row.id}"
-    return _diagnosis_pkey(row) or str(row.id)
-
-def _merge_diagnosis_entries(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
-    merge_entity_meta(existing, incoming)
-    fill_missing(existing, incoming, tracker_merge_fill_columns("diagnoses"))
-    take_earliest(existing, incoming, "diagnosed_at")
-    merge_research_preview(existing, incoming)
-    merge_notes(existing, incoming)
-    return existing
-
-async def _diagnosis_output(rows: list[DiagnosisList], db: AsyncSession) -> list[dict[str, Any]]:
-    previews = await research_preview_map(db, DiagnosisResearch, {_diagnosis_pkey(r) for r in rows})
-    return group_and_output(
-        rows,
-        row_dict_fn=_diagnosis_row_dict,
-        group_key_fn=_diagnosis_group_key,
-        merge_fn=_merge_diagnosis_entries,
-        preview_map=previews,
-        preview_key_fn=_diagnosis_pkey,
-    )
-
 @router.post("/diagnoses", response_model=DiagnosisOut, status_code=201)
 async def create_diagnosis(
     data: DiagnosisCreate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    identity = await resolve_entity_identity(data.diagnosis_name, "diagnoses", db, find_canonical_diagnosis)
-    await _reject_active_duplicate(db, DiagnosisList, current_user.id, identity, "diagnosis_name")
+    kind = "diagnoses"
+    domain = TRACKED_DOMAINS[kind]
+    identity = await resolve_entity_identity(data.diagnosis_name, kind, db, domain["find_fn"])
+    await _reject_active_duplicate(db, domain["model"], current_user.id, identity, domain["name_field"])
 
     recorded_at = data.diagnosed_at or datetime.now(timezone.utc)
-    values = collect_values("diagnoses", "create", data)
+    values = collect_values(kind, "create", data)
     values["diagnosed_at"] = recorded_at
     values["status"] = data.status or "active"
     diag = await create_tracked_record(
         db,
         user_id=current_user.id,
         name=data.diagnosis_name,
-        category="diagnosis",
-        array_key="diagnoses",
-        model_cls=DiagnosisList,
-        find_fn=find_canonical_diagnosis,
+        category=domain["category"],
+        array_key=kind,
+        model_cls=domain["model"],
+        find_fn=domain["find_fn"],
         identity=identity,
-        item=manual_create_item("diagnoses", values),
-        field_values=tracker_field_values("diagnoses", values),
+        item=manual_create_item(kind, values),
+        field_values=tracker_field_values(kind, values),
         recorded_at=recorded_at,
-        title_prefix="Manual Diagnosis",
-        raw_summary=f"Manual diagnosis: {data.diagnosis_name}",
-        content_md=f"# Manual Diagnosis: {data.diagnosis_name}\n\n{data.notes or ''}".strip(),
+        title_prefix=f"Manual {domain['title_prefix']}",
+        raw_summary=f"Manual {domain['noun']}: {data.diagnosis_name}",
+        content_md=f"# Manual {domain['title_prefix']}: {data.diagnosis_name}\n\n{data.notes or ''}".strip(),
         raw_notes=data.notes,
     )
-    out = await _diagnosis_output([diag], db)
+    out = await _tracked_output(kind, [diag], db)
     return out[0]
 
 @router.get("/diagnoses", response_model=list[DiagnosisOut])
@@ -986,12 +893,13 @@ async def list_diagnoses(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    domain = TRACKED_DOMAINS["diagnoses"]
     result = await db.execute(
-        select(DiagnosisList)
-        .where(DiagnosisList.user_id == current_user.id)
-        .order_by(DiagnosisList.created_at.desc())
+        select(domain["model"])
+        .where(domain["model"].user_id == current_user.id)
+        .order_by(domain["model"].created_at.desc())
     )
-    return await _diagnosis_output(list(result.scalars().all()), db)
+    return await _tracked_output("diagnoses", list(result.scalars().all()), db)
 
 @router.put("/diagnoses/{diagnosis_id}", response_model=DiagnosisOut)
 async def update_diagnosis(
@@ -1000,10 +908,12 @@ async def update_diagnosis(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    kind = "diagnoses"
+    domain = TRACKED_DOMAINS[kind]
     result = await db.execute(
-        select(DiagnosisList).where(
-            DiagnosisList.id == diagnosis_id,
-            DiagnosisList.user_id == current_user.id,
+        select(domain["model"]).where(
+            domain["model"].id == diagnosis_id,
+            domain["model"].user_id == current_user.id,
         )
     )
     diag = result.scalar_one_or_none()
@@ -1011,16 +921,13 @@ async def update_diagnosis(
         raise HTTPException(status_code=404, detail="Diagnosis not found")
 
     if data.diagnosis_name is not None:
-        await set_entity_identity(db, diag, name=data.diagnosis_name, name_attr="diagnosis_name", category="diagnoses", find_fn=find_canonical_diagnosis)
-    apply_field_updates(
-        diag, data,
-        direct_fields=("diagnosed_at", "resolved_at", "notes"),
-        blankable_fields=("status", "severity"),
-    )
+        await set_entity_identity(db, diag, name=data.diagnosis_name, name_attr=domain["name_field"], category=kind, find_fn=domain["find_fn"])
+    direct_fields, blankable_fields = update_field_split(kind, blankable=domain["update_blankable"], skip={domain["name_field"], "stopped_at", "restart"})
+    apply_field_updates(diag, data, direct_fields=direct_fields, blankable_fields=blankable_fields)
 
     await db.commit()
     await db.refresh(diag)
-    out = await _diagnosis_output([diag], db)
+    out = await _tracked_output(kind, [diag], db)
     return out[0]
 
 @router.delete("/diagnoses/{diagnosis_id}")
@@ -1029,10 +936,11 @@ async def delete_diagnosis(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    domain = TRACKED_DOMAINS["diagnoses"]
     result = await db.execute(
-        select(DiagnosisList).where(
-            DiagnosisList.id == diagnosis_id,
-            DiagnosisList.user_id == current_user.id,
+        select(domain["model"]).where(
+            domain["model"].id == diagnosis_id,
+            domain["model"].user_id == current_user.id,
         )
     )
     diag = result.scalar_one_or_none()

@@ -42,6 +42,7 @@ from services.health_utils import (
     parse_optional_int,
 )
 from services.research_seed import initial_research_service
+from services.tracked_domains import TRACKED_DOMAINS
 from services import logger, thumbnail_service
 settings = get_settings()
 
@@ -468,10 +469,6 @@ def _merge_supply(row, item: dict, effective_date: datetime, source: str) -> boo
         _stamp(row, "quantity", source)
     return True
 
-def _supplement_notes(item: dict) -> str | None:
-    dose = item.get("dosage")
-    return f"Dose: {dose}" if dose else None
-
 def _merge_canonical(row, item: dict, name_attr: str) -> bool:
     canonical_name = item.get("canonical_name") or item.get("name") or getattr(row, name_attr)
     canonical_key = normalise_name(canonical_name)
@@ -508,45 +505,47 @@ def _downgrade_inferred(prov: dict, item: dict) -> None:
         if prov.get(field) == PROVENANCE_EXTRACTED:
             prov[field] = PROVENANCE_ESTIMATED
 
-def _merge_supplement_row(supp: SupplementStack, item: dict, effective_date: datetime) -> bool:
+def _merge_tracked_row(kind: str, row, item: dict, effective_date: datetime) -> bool:
+    """Provenance-aware merge of an extracted item into an existing tracker row.
+    Iterates the schema registry for mergeable fields; each field respects
+    provenance precedence (extracted never clobbers user). Supply fields and
+    stopped_at use newer-wins; diagnoses use earliest-wins diagnosed_at."""
+    domain = TRACKED_DOMAINS[kind]
+    name_field = domain["name_field"]
     prov_in = _incoming_sources(item)
-    changed = _merge_canonical(supp, item, "supplement_name")
-    for attr, key in (("form", "form"), ("delivery_format", "delivery_format"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients")):
-        changed |= _set_attr(supp, attr, item.get(key), prov_in.get(key) or PROVENANCE_EXTRACTED)
-    changed |= _set_attr(supp, "dose_mg", parse_optional_float(item.get("dose_mg")), prov_in.get("dose_mg") or PROVENANCE_EXTRACTED)
-    changed |= _merge_supply(supp, item, effective_date, PROVENANCE_EXTRACTED)
-    changed |= _merge_stopped(supp, item)
-    changed |= _merge_notes_into(supp, _supplement_notes(item))
-    return changed
 
-def _merge_medication_row(med: MedicationStack, item: dict, effective_date: datetime) -> bool:
-    changed = _merge_canonical(med, item, "medication_name")
-    for attr, key in (("form", "form"), ("delivery_format", "delivery_format"), ("brand", "brand"), ("frequency", "frequency"), ("ingredients", "ingredients"),
-                      ("prescriber", "prescriber"), ("prescribed_dose", "dosage"), ("reason", "reason")):
-        changed |= _set_attr(med, attr, item.get(key), PROVENANCE_EXTRACTED)
-    changed |= _set_attr(med, "dose_mg", parse_optional_float(item.get("dose_mg")), PROVENANCE_EXTRACTED)
-    changed |= _merge_supply(med, item, effective_date, PROVENANCE_EXTRACTED)
-    changed |= _merge_stopped(med, item)
-    changed |= _merge_notes_into(med, item.get("notes"))
-    return changed
+    changed = _merge_canonical(row, item, name_field)
 
-def _merge_diagnosis_row(diag: DiagnosisList, item: dict, _effective_date: datetime) -> bool:
-    changed = _merge_canonical(diag, item, "diagnosis_name")
-    for attr, key in (("status", "status"), ("severity", "severity")):
-        changed |= _set_attr(diag, attr, item.get(key), PROVENANCE_EXTRACTED)
-    if not _owns_field(diag, "diagnosed_at"):
-        diagnosed_at = _date_or_none(item.get("date"))
-        if diagnosed_at and (not diag.diagnosed_at or diagnosed_at < diag.diagnosed_at):
-            diag.diagnosed_at = diagnosed_at
-            _stamp(diag, "diagnosed_at", PROVENANCE_EXTRACTED)
-            changed = True
-    if not _owns_field(diag, "resolved_at"):
-        resolved_at = _date_or_none(item.get("resolved_at"))
-        if resolved_at and diag.resolved_at != resolved_at:
-            diag.resolved_at = resolved_at
-            _stamp(diag, "resolved_at", PROVENANCE_EXTRACTED)
-            changed = True
-    changed |= _merge_notes_into(diag, item.get("notes"))
+    for extract_key, column, fkind in tracker_field_plan(kind):
+        if column in (name_field, "notes", "quantity"):
+            continue
+        if fkind == "date":
+            continue
+        value = item.get(extract_key)
+        if fkind == "number":
+            value = parse_optional_float(value)
+        elif fkind == "integer":
+            value = parse_optional_int(value)
+        changed |= _set_attr(row, column, value, prov_in.get(extract_key) or PROVENANCE_EXTRACTED)
+
+    if domain["supply"]:
+        changed |= _merge_supply(row, item, effective_date, PROVENANCE_EXTRACTED)
+        changed |= _merge_stopped(row, item)
+    else:
+        if not _owns_field(row, "diagnosed_at"):
+            diagnosed_at = _date_or_none(item.get("date"))
+            if diagnosed_at and (not row.diagnosed_at or diagnosed_at < row.diagnosed_at):
+                row.diagnosed_at = diagnosed_at
+                _stamp(row, "diagnosed_at", PROVENANCE_EXTRACTED)
+                changed = True
+        if not _owns_field(row, "resolved_at"):
+            resolved_at = _date_or_none(item.get("resolved_at"))
+            if resolved_at and row.resolved_at != resolved_at:
+                row.resolved_at = resolved_at
+                _stamp(row, "resolved_at", PROVENANCE_EXTRACTED)
+                changed = True
+
+    changed |= _merge_notes_into(row, item.get("notes"))
     return changed
 
 async def create_health_document(
@@ -665,82 +664,53 @@ async def _promote_tracked(
         logger.document("promote %s: created '%s' (%s)", array_key, name, row.id)
     return created
 
-def _build_supplement_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> SupplementStack:
-    cols = _registry_row_values("supplements", item)
+_PROV_MAP = {
+    "estimated": PROVENANCE_ESTIMATED,
+    "default": PROVENANCE_DEFAULT,
+}
+
+def _build_tracked_row(kind: str, user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime):
+    """Build a new tracker row from an extracted item. Columns derive from the schema
+    registry; defaults and provenance come from the domain config. All three domains
+    (supplements/medications/diagnoses) flow through this one function."""
+    domain = TRACKED_DOMAINS[kind]
+    name_field = domain["name_field"]
+
+    cols = _registry_row_values(kind, item)
     prov = stamp_provenance(cols, PROVENANCE_EXTRACTED)
     prov.update({k: v for k, v in _incoming_sources(item).items() if k in cols})
-    cols["supplement_name"] = name
-    prov["supplement_name"] = PROVENANCE_EXTRACTED
-    if cols.get("purchase_date") is None:
-        cols["purchase_date"] = effective_date
-        prov["purchase_date"] = PROVENANCE_ESTIMATED
-    if cols.get("started_at") is None:
-        cols["started_at"] = cols["purchase_date"]
-        prov["started_at"] = PROVENANCE_ESTIMATED
-    _downgrade_inferred(prov, item)
-    cols["notes"] = _supplement_notes(item)
-    return SupplementStack(user_id=user_id, source_document_id=doc.id,
-                           canonical_name=name, canonical_key=normalise_name(name),
-                           field_provenance=prov, **cols)
+    cols[name_field] = name
+    prov[name_field] = PROVENANCE_EXTRACTED
 
-def _build_medication_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> MedicationStack:
-    cols = _registry_row_values("medications", item)
-    prov = stamp_provenance(cols, PROVENANCE_EXTRACTED)
-    cols["medication_name"] = name
-    prov["medication_name"] = PROVENANCE_EXTRACTED
-    if cols.get("purchase_date") is None:
-        cols["purchase_date"] = effective_date
-        prov["purchase_date"] = PROVENANCE_ESTIMATED
-    if cols.get("started_at") is None:
-        cols["started_at"] = cols["purchase_date"]
-        prov["started_at"] = PROVENANCE_ESTIMATED
-    if cols.get("frequency") is None:
-        cols["frequency"] = "daily"
-        prov["frequency"] = PROVENANCE_DEFAULT
+    for col, value_source, prov_str in domain.get("build_defaults", []):
+        if cols.get(col) is not None:
+            continue
+        if value_source == "__effective_date__":
+            cols[col] = effective_date
+        elif value_source.startswith("__field:"):
+            ref_col = value_source[len("__field:"):]
+            cols[col] = cols.get(ref_col)
+        else:
+            cols[col] = value_source
+        prov[col] = _PROV_MAP.get(prov_str, PROVENANCE_DEFAULT)
+
     _downgrade_inferred(prov, item)
     cols["notes"] = item.get("notes")
-    return MedicationStack(user_id=user_id, source_document_id=doc.id,
-                           canonical_name=name, canonical_key=normalise_name(name),
-                           field_provenance=prov, **cols)
 
-def _build_diagnosis_row(user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime) -> DiagnosisList:
-    cols = _registry_row_values("diagnoses", item)
-    prov = stamp_provenance(cols, PROVENANCE_EXTRACTED)
-    cols["diagnosis_name"] = name
-    prov["diagnosis_name"] = PROVENANCE_EXTRACTED
-    if cols.get("diagnosed_at") is None:
-        cols["diagnosed_at"] = effective_date
-        prov["diagnosed_at"] = PROVENANCE_ESTIMATED
-    if cols.get("status") is None:
-        cols["status"] = "active"
-        prov["status"] = PROVENANCE_DEFAULT
-    _downgrade_inferred(prov, item)
-    cols["notes"] = item.get("notes")
-    return DiagnosisList(user_id=user_id, source_document_id=doc.id,
-                         canonical_name=name, canonical_key=normalise_name(name),
-                         field_provenance=prov, **cols)
-
-async def _promote_supplements(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[SupplementStack]:
-    return await _promote_tracked(
-        doc, extracted, db,
-        array_key="supplements", model_cls=SupplementStack, name_keys=("name",),
-        build_new=_build_supplement_row, merge_existing=_merge_supplement_row,
-        enrich=_enrich_supplement_item,
+    return domain["model"](
+        user_id=user_id,
+        source_document_id=doc.id,
+        canonical_name=name,
+        canonical_key=normalise_name(name),
+        field_provenance=prov,
+        **cols,
     )
 
-async def _promote_medications(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[MedicationStack]:
-    return await _promote_tracked(
-        doc, extracted, db,
-        array_key="medications", model_cls=MedicationStack, name_keys=("name",),
-        build_new=_build_medication_row, merge_existing=_merge_medication_row,
-    )
-
-async def _promote_diagnoses(doc: HealthDocument, extracted: dict, db: AsyncSession) -> list[DiagnosisList]:
-    return await _promote_tracked(
-        doc, extracted, db,
-        array_key="diagnoses", model_cls=DiagnosisList, name_keys=("name", "condition"),
-        build_new=_build_diagnosis_row, merge_existing=_merge_diagnosis_row,
-    )
+_BUILDERS = {kind: lambda *a, k=kind: _build_tracked_row(k, *a) for kind in TRACKED_DOMAINS}
+_MERGERS = {kind: lambda *a, k=kind: _merge_tracked_row(k, *a) for kind in TRACKED_DOMAINS}
+_ENRICHERS = {
+    "supplements": _enrich_supplement_item,
+}
 
 async def on_document_created(doc: HealthDocument, db: AsyncSession) -> dict:
     if not await _document_exists(db, doc):
@@ -757,18 +727,24 @@ async def on_document_created(doc: HealthDocument, db: AsyncSession) -> dict:
     if "integrations" in categories:
         return _empty_projection()
 
-    supplements = await _promote_supplements(doc, extracted, db)
-    if not await _document_exists(db, doc):
-        return {"supplements": supplements, "medications": [], "diagnoses": [], "metrics": []}
-    medications = await _promote_medications(doc, extracted, db)
-    if not await _document_exists(db, doc):
-        return {"supplements": supplements, "medications": medications, "diagnoses": [], "metrics": []}
-    diagnoses = await _promote_diagnoses(doc, extracted, db)
-    if not await _document_exists(db, doc):
-        return {"supplements": supplements, "medications": medications, "diagnoses": diagnoses, "metrics": []}
+    result = {"supplements": [], "medications": [], "diagnoses": [], "metrics": []}
 
-    metrics: list[HealthMetric] = []
+    for kind, domain in TRACKED_DOMAINS.items():
+        if not await _document_exists(db, doc):
+            return result
+        name_keys = ("name", "condition") if kind == "diagnoses" else ("name",)
+        rows = await _promote_tracked(
+            doc, extracted, db,
+            array_key=kind, model_cls=domain["model"], name_keys=name_keys,
+            build_new=_BUILDERS[kind], merge_existing=_MERGERS[kind],
+            enrich=_ENRICHERS.get(kind),
+        )
+        result[kind] = rows
+
+    if not await _document_exists(db, doc):
+        return result
+
     if "lab_results" in categories:
-        metrics = await _promote_lab_metrics(doc, extracted, db)
+        result["metrics"] = await _promote_lab_metrics(doc, extracted, db)
 
-    return {"supplements": supplements, "medications": medications, "diagnoses": diagnoses, "metrics": metrics}
+    return result

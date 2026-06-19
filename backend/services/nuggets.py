@@ -5,18 +5,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.row_fetch import fetch_all_tuples
 from models.document import HealthDocument
-from models.health_record import (
-    DiagnosisList,
-    HealthMetric,
-    MedicationStack,
-    SupplementResearch,
-    SupplementStack,
-)
+from models.health_record import HealthMetric, SupplementStack
 from models.integration import UserIntegration
 from models.report import HealthReport
 from services.health_utils import normalise_name, parse_iso_date
-from services.research_medication import find_canonical as find_medication_canonical
-from services.research_diagnosis import find_canonical as find_diagnosis_canonical
+from services.tracked_domains import TRACKED_DOMAINS
 
 async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
     now = datetime.now(timezone.utc)
@@ -128,116 +121,69 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
             parts.append(f"{doc_gap_count} document{'s' if doc_gap_count > 1 else ''} with low confidence")
         nuggets.append({"icon": "documents", "key": f"{total_gaps} data gap{'s' if total_gaps > 1 else ''} found", "detail": ", ".join(parts) + "."})
 
-    all_supps = await fetch_all_tuples(
-        await db.execute(
-            select(
-                SupplementStack.canonical_name,
-                SupplementStack.supplement_name,
-                SupplementStack.stopped_at,
-                SupplementStack.started_at,
-            ).where(SupplementStack.user_id == user_id)
-        )
-    )
+    _EMPTY_MESSAGES = {
+        "supplements": ("No supplements tracked.", "Add your stack to see evidence ratings."),
+        "medications": ("No medications tracked.", "Add your prescriptions to check for interactions and evidence quality."),
+        "diagnoses": ("No conditions tracked.", "Add diagnoses to build your complete health picture."),
+    }
+    _LONGEST_ICONS = {"supplements": "stack", "medications": "medications"}
 
-    active_by_key = {}
-    for s in all_supps:
-        if s[2]:
+    # ── Generic tracked-entity nuggets ──
+    for _kind, _domain in TRACKED_DOMAINS.items():
+        _model = _domain["model"]
+        _name_field = _domain["name_field"]
+        _research_model = _domain["research"]["model"]
+        _icon = _kind
+        _empty_key, _empty_detail = _EMPTY_MESSAGES[_kind]
+
+        _all_rows = (await db.execute(select(_model).where(_model.user_id == user_id))).scalars().all()
+        _active = [r for r in _all_rows if _domain["active_py"](r)]
+
+        if not _active:
+            nuggets.append({"icon": _icon, "key": _empty_key, "detail": _empty_detail})
             continue
-        key = normalise_name(s[0] or s[1])
-        active_by_key.setdefault(key, s)
-    active_supps = list(active_by_key.values())
-    all_research = await fetch_all_tuples(
-        await db.execute(select(
-            SupplementResearch.canonical_name,
-            SupplementResearch.aliases,
-            SupplementResearch.scientific_rating,
-        ))
-    )
 
-    strong = 0
-    researched = 0
-    for s in active_supps:
-        rating = None
-        for r in all_research:
-            lookup = normalise_name(s[0] or s[1])
-            if normalise_name(r[0]) == lookup:
-                rating = r[2]
-                break
-            if any(normalise_name(a) == lookup for a in (r[1] or [])):
-                rating = r[2]
-                break
-        if rating:
-            researched += 1
-            if rating == "Strong":
-                strong += 1
+        # Bulk pre-fetch all research for local matching (fast path for all three domains)
+        _all_research = (await db.execute(select(
+            _research_model.canonical_name,
+            _research_model.aliases,
+            _research_model.scientific_rating,
+        ))).all()
 
-    if active_supps:
-        parts = [f"{len(active_supps)} active supplement{'s' if len(active_supps) != 1 else ''}"]
-        extra = []
-        if researched:
-            extra.append(f"{researched} researched")
-        if strong:
-            extra.append(f"{strong} with strong evidence")
-        nuggets.append({"icon": "supplements", "key": parts[0], "detail": ", ".join(extra) + "." if extra else None})
-    else:
-        nuggets.append({"icon": "supplements", "key": "No supplements tracked.", "detail": "Add your stack to see evidence ratings."})
+        _researched = 0
+        _strong = 0
+        _seen: set[str] = set()
+        _unique_active = []
+        for _row in _active:
+            _ckey = _row.canonical_key or normalise_name(getattr(_row, _name_field))
+            if _ckey in _seen:
+                continue
+            _seen.add(_ckey)
+            _unique_active.append(_row)
+            for _r_name, _r_aliases, _r_rating in _all_research:
+                if normalise_name(_r_name) == _ckey or any(normalise_name(a) == _ckey for a in (_r_aliases or [])):
+                    _researched += 1
+                    if _r_rating == "Strong":
+                        _strong += 1
+                    break
 
-    if active_supps:
-        with_dates = [s for s in active_supps if s[3]]
-        if with_dates:
-            longest = max(with_dates, key=lambda s: (now - s[3]).days)
-            months_on = max(1, (now - longest[3]).days // 30)
-            nuggets.append({"icon": "stack", "key": f"Longest in stack: {longest[1]}", "detail": f"{months_on} month{'s' if months_on > 1 else ''} and counting."})
+        _noun = _domain["noun"]
+        _parts = [f"{len(_unique_active)} active {_noun}{'s' if len(_unique_active) != 1 else ''}"]
+        _extra = []
+        if _researched:
+            _extra.append(f"{_researched} researched")
+        if _strong:
+            _extra.append(f"{_strong} with strong evidence")
+        nuggets.append({"icon": _icon, "key": _parts[0], "detail": ", ".join(_extra) + "." if _extra else None})
 
-    all_meds = await fetch_all_tuples(
-        await db.execute(
-            select(
-                MedicationStack.canonical_name,
-                MedicationStack.medication_name,
-                MedicationStack.stopped_at,
-            ).where(MedicationStack.user_id == user_id)
-        )
-    )
-
-    active_meds = [m for m in all_meds if not m[2]]
-    if active_meds:
-        researched_meds = 0
-        for m in active_meds:
-            r = await find_medication_canonical(db, m[0] or m[1])
-            if r and r.scientific_rating:
-                researched_meds += 1
-        parts = [f"{len(active_meds)} active medication{'s' if len(active_meds) != 1 else ''}"]
-        extra = []
-        if researched_meds:
-            extra.append(f"{researched_meds} researched")
-        nuggets.append({"icon": "medications", "key": parts[0], "detail": ", ".join(extra) + "." if extra else None})
-    else:
-        nuggets.append({"icon": "medications", "key": "No medications tracked.", "detail": "Add your prescriptions to check for interactions and evidence quality."})
-
-    all_diags = await fetch_all_tuples(await db.execute(
-        select(
-            DiagnosisList.canonical_name,
-            DiagnosisList.diagnosis_name,
-            DiagnosisList.status,
-        ).where(DiagnosisList.user_id == user_id)
-    ))
-
-    active_diags = [d for d in all_diags if d[2] == "active"]
-    if active_diags:
-        researched_diags = 0
-        for d in all_diags:
-            r = await find_diagnosis_canonical(db, d[0] or d[1])
-            if r:
-                researched_diags += 1
-        parts = [f"{len(all_diags)} tracked condition{'s' if len(all_diags) != 1 else ''}"]
-        extra = []
-        if len(active_diags) and len(active_diags) != len(all_diags):
-            extra.append(f"{len(active_diags)} active")
-        if researched_diags:
-            extra.append(f"{researched_diags} researched")
-        nuggets.append({"icon": "diagnoses", "key": parts[0], "detail": ", ".join(extra) + "." if extra else None})
-    else:
-        nuggets.append({"icon": "diagnoses", "key": "No conditions tracked.", "detail": "Add diagnoses to build your complete health picture."})
+        # Longest-in-stack nugget (supplements and medications)
+        if _icon in _LONGEST_ICONS:
+            _with_dates = [r for r in _unique_active if getattr(r, "started_at", None)]
+            if _with_dates:
+                _longest = max(_with_dates, key=lambda r: (now - r.started_at).days)
+                _months_on = max(1, (now - _longest.started_at).days // 30)
+                _longest_name = getattr(_longest, _name_field)
+                nuggets.append({"icon": _LONGEST_ICONS[_icon], "key": f"Longest in stack: {_longest_name}", "detail": f"{_months_on} month{'s' if _months_on > 1 else ''} and counting."})
 
     reports = await fetch_all_tuples(await db.execute(
         select(HealthReport.title, HealthReport.created_at)
