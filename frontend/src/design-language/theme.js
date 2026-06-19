@@ -7,7 +7,7 @@ import {
   CalendarCheck, UserRound, PillBottle, FileImage, FileSpreadsheet,
   FileType, FileJson, FileCode, FileArchive, Paperclip, CircleAlert,
   Microscope, Archive, Link, Database, ShoppingCart, BookmarkPlus,
-  Wrench, Shield, RefreshCw, HardDrive, FileSearch, Trash2, Plus, Pencil,
+  Wrench, Shield, RefreshCw, HardDrive, FileSearch, Trash2, Plus, Pencil, MessageSquare,
 } from 'lucide-react'
 
 import Lungs from './icons/Lungs'
@@ -26,7 +26,7 @@ const ICONS = {
   FolderOpen, Gem, Heart, HeartPulse, Hospital, Link, Mail, Microscope, Moon,
   NotepadText, Paperclip, Pill, PillBottle, Plug, Scale, SearchCheck,
   ShoppingCart, BookmarkPlus, Sparkles, Stethoscope, Syringe, TestTubes, TriangleAlert, UserRound, Watch,
-  Wrench, Shield, RefreshCw, HardDrive, FileSearch, Trash2, Plus, Pencil,
+  Wrench, Shield, RefreshCw, HardDrive, FileSearch, Trash2, Plus, Pencil, MessageSquare,
   Zap, Kidney, Liver, Lungs, Meditation, Ring, Thyroid, XRay,
 }
 
@@ -344,6 +344,32 @@ const ACTION_META = {
 export function getActionMeta(action) {
   if (!action) return null
   return ACTION_META[action] || null
+}
+
+const GROUP_META = {
+  upload:     { icon: HardDrive,  color: '#10b981' },
+  task:       { icon: Zap,        color: '#8b5cf6' },
+  research:   { icon: Brain,      color: '#a78bfa' },
+  insights:   { icon: Sparkles,   color: '#f59e0b' },
+  report:     { icon: ClipboardList, color: '#64748b' },
+  snapshot:   { icon: ChartNoAxesColumnIncreasing, color: '#3b82f6' },
+  sync:       { icon: RefreshCw,  color: '#06b6d4' },
+  chat:       { icon: MessageSquare, color: '#8b5cf6' },
+  document:   { icon: FileText,   color: '#3b82f6' },
+  mutation:   { icon: Pencil,     color: '#3b82f6' },
+  shopping:   { icon: ShoppingCart, color: '#14b8a6' },
+}
+
+export function getGroupMeta(groupKey) {
+  if (!groupKey) return null
+  const kind = String(groupKey).split(':')[0]
+  if (kind === 'task') {
+    const identifier = String(groupKey).split(':')[1]
+    if (GROUP_META[identifier]) return GROUP_META[identifier]
+  }
+  if (kind === 'mutation' && String(groupKey).includes(':delete')) return { icon: Trash2, color: '#ef4444' }
+  if (kind === 'mutation' && String(groupKey).includes(':create')) return { icon: Plus, color: '#10b981' }
+  return GROUP_META[kind] || null
 }
 
 const NAME_PALETTE = [

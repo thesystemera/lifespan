@@ -1,5 +1,5 @@
 import { statusForAction, sortGroupItems, titleFromGroup, summaryForGroup, getStageLabel, getJobProgress, mutationCopy } from '../utils/processing'
-import { getStageMeta, getActionMeta, createCSSInjector } from '../design-language/theme'
+import { getGroupMeta, getActionMeta, createCSSInjector } from '../design-language/theme'
 
 const CSS = `
 .job-toast-container{position:fixed;bottom:calc(1rem + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);z-index:9998;display:flex;flex-direction:column;gap:.5rem;width:min(460px,calc(100vw - 2rem));max-width:calc(100vw - 2rem);pointer-events:none}
@@ -40,10 +40,10 @@ const CSS = `
 `
 const inject = createCSSInjector(CSS)
 
-function ToastThumb({ stage, action, status, isGroup }) {
+function ToastThumb({ groupKey, action, status, isGroup }) {
+  const groupMeta = getGroupMeta(groupKey)
   const actionMeta = getActionMeta(action)
-  const stageMeta = getStageMeta(stage)
-  let meta = actionMeta || stageMeta
+  let meta = groupMeta || actionMeta
   if (!meta) {
     if (status === 'failed' || status === 'error') meta = getActionMeta('error')
     else if (status === 'done') meta = getActionMeta('done')
@@ -96,7 +96,7 @@ export default function ProcessingStatusBar({ actions, connected: _connected }) 
 
         return (
           <div key={key} className={`job-toast ${status} toast-${variant}${status !== 'active' ? ' toast-flash' : ''}${isGroup ? ' grouped' : ''}`}>
-            <ToastThumb stage={stage} action={primary.action} status={status} isGroup={isGroup} />
+            <ToastThumb groupKey={key} action={primary.action} status={status} isGroup={isGroup} />
             <div className="job-toast-body">
               <div className="job-toast-header">
                 <span className="job-toast-name">{name}</span>
