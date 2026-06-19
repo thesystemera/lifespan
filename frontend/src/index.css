@@ -1096,22 +1096,30 @@ label {
   backdrop-filter: blur(16px);
   border: 1px solid var(--border-visible);
   border-radius: var(--radius);
-  padding: 0.75rem 1rem;
   box-shadow: var(--shadow-lg);
   animation: ls-slide-up 0.25s ease;
   pointer-events: auto;
   transition: transform 0.2s ease, opacity 0.2s ease;
-  overflow: visible;
+  overflow: hidden;
+  display: flex;
+  flex-direction: row;
+  padding: 0;
 }
-.job-toast.done {
-  border-left: 3px solid var(--success);
-  opacity: 0.85;
+.job-toast.done { opacity: 0.85; }
+.job-toast.failed { }
+.job-toast.active { }
+.job-toast-thumb {
+  flex-shrink: 0;
+  width: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
 }
-.job-toast.failed {
-  border-left: 3px solid var(--danger);
-}
-.job-toast.active {
-  border-left: 3px solid var(--accent);
+.job-toast-body {
+  flex: 1;
+  min-width: 0;
+  padding: 0.75rem 1rem 0.75rem 0;
 }
 .job-toast-header {
   display: block;
@@ -1140,8 +1148,6 @@ label {
 }
 .job-toast.done .job-toast-stage { color: var(--success); }
 .job-toast.failed .job-toast-stage { color: var(--danger); }
-.job-stage-icon{flex-shrink:0;margin-right:.3rem;vertical-align:middle}
-.job-toast-row .job-stage-icon{width:12px;height:12px}
 .job-toast-bar {
   height: 3px;
   background: var(--surface-raised);
@@ -1174,7 +1180,7 @@ label {
 .job-toast.toast-flash {
   animation: ls-slide-up 0.25s ease, ls-fade-out 0.5s ease 5.5s forwards;
 }
-.job-toast.grouped {
+.job-toast.grouped .job-toast-body {
   padding-bottom: 0.65rem;
 }
 .job-toast-children {

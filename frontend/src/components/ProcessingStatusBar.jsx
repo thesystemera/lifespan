@@ -1,11 +1,15 @@
 import { statusForAction, sortGroupItems, titleFromGroup, summaryForGroup, getStageLabel, getJobProgress } from '../utils/processing'
 import { getStageMeta } from '../design-language/theme'
 
-function StageIcon({ stage }) {
+function ToastThumb({ stage, isGroup }) {
   const meta = getStageMeta(stage)
   if (!meta) return null
   const Icon = meta.icon
-  return <Icon size={14} className="job-stage-icon" style={{ color: meta.color }} />
+  return (
+    <div className="job-toast-thumb" style={{ background: meta.color }}>
+      <Icon size={isGroup ? 22 : 26} strokeWidth={1.8} />
+    </div>
+  )
 }
 
 export default function ProcessingStatusBar({ actions, connected: _connected }) {
@@ -42,34 +46,37 @@ export default function ProcessingStatusBar({ actions, connected: _connected }) 
           ? Math.round(items.reduce((sum, j) => sum + getJobProgress(j), 0) / items.length)
           : getJobProgress(primary)
         const rows = items.slice(0, 6)
-        const overflow = items.length - rows.length
+        const overflow = items.length - rows
 
         return (
           <div key={key} className={`job-toast ${status} toast-${variant}${status !== 'active' ? ' toast-flash' : ''}${isGroup ? ' grouped' : ''}`}>
-            <div className="job-toast-header">
-              <span className="job-toast-name">{name}</span>
-            </div>
-            {stage && <div className="job-toast-stage"><StageIcon stage={stage} />{stage}</div>}
-            <div className="job-toast-bar">
-              <div
-                className={`job-toast-fill ${status}`}
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-            {isGroup && (
-              <div className="job-toast-children">
-                {rows.map((j) => {
-                  const rowStage = j._status === 'failed' ? j.error || 'Failed' : getStageLabel(j)
-                  return (
-                    <div className={`job-toast-row ${j._status}`} key={j.id}>
-                      <span className="job-toast-row-name">{j.title || j.filename}</span>
-                      {rowStage && <span className="job-toast-row-stage"><StageIcon stage={rowStage} />{rowStage}</span>}
-                    </div>
-                  )
-                })}
-                {overflow > 0 && <div className="job-toast-row overflow">+{overflow} more</div>}
+            <ToastThumb stage={stage} isGroup={isGroup} />
+            <div className="job-toast-body">
+              <div className="job-toast-header">
+                <span className="job-toast-name">{name}</span>
               </div>
-            )}
+              {stage && <div className="job-toast-stage">{stage}</div>}
+              <div className="job-toast-bar">
+                <div
+                  className={`job-toast-fill ${status}`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              {isGroup && (
+                <div className="job-toast-children">
+                  {rows.map((j) => {
+                    const rowStage = j._status === 'failed' ? j.error || 'Failed' : getStageLabel(j)
+                    return (
+                      <div className={`job-toast-row ${j._status}`} key={j.id}>
+                        <span className="job-toast-row-name">{j.title || j.filename}</span>
+                        {rowStage && <span className="job-toast-row-stage">{rowStage}</span>}
+                      </div>
+                    )
+                  })}
+                  {overflow > 0 && <div className="job-toast-row overflow">+{overflow} more</div>}
+                </div>
+              )}
+            </div>
           </div>
         )
       })}
