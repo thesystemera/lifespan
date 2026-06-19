@@ -19,7 +19,7 @@ from services.procurement import (
     save_recommendation,
     search_products,
 )
-from services.research_supplement import find_canonical
+from services.research_service import find_canonical
 from services.tracked_entity import resolve_entity_identity
 
 PROCUREMENT_SCHEMAS = [

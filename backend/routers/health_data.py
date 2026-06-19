@@ -39,9 +39,7 @@ from services.document_schemas import (
     tracker_merge_fill_columns,
     update_field_split,
 )
-from services.research_supplement import find_canonical, get_or_research
-from services.research_medication import find_canonical as find_canonical_medication, get_or_research as get_or_research_medication
-from services.research_diagnosis import find_canonical as find_canonical_diagnosis, get_or_research as get_or_research_diagnosis
+from services.research_service import find_canonical, get_or_research, find_canonical_medication, get_or_research_medication, find_canonical_diagnosis, get_or_research_diagnosis
 from services.document_sync import find_active_tracked
 from services.tracked_entity import (
     apply_field_updates,

@@ -30,9 +30,7 @@ import services.document_sync  # noqa: F401
 import services.gmail.sync_gmail  # noqa: F401
 import services.processing_hub as processing_hub  # noqa: F401
 import services.metric_anomaly_service as anomaly_service  # noqa: F401
-import services.research_supplement  # noqa: F401
-import services.research_medication  # noqa: F401
-import services.research_diagnosis  # noqa: F401
+import services.research_service  # noqa: F401  registers ORM watchers for all three domains
 import models.procurement  # noqa: F401
 
 from services.voice import set_instance, get_instance
@@ -253,19 +251,21 @@ async def lifespan(_app: FastAPI):
     except (OSError, ValueError, RuntimeError) as e:
         logger.service("ContextCache embed model registration failed: %s", e)
 
-    _SWEEP_MODULES = {
-        "supplements": "services.research_supplement",
-        "medications": "services.research_medication",
-        "diagnoses": "services.research_diagnosis",
-    }
-    for _sweep_kind, _sweep_module in _SWEEP_MODULES.items():
-        async def _sweep_safe(_kind=_sweep_kind, _mod=_sweep_module):
+    from services.research_service import (
+        sweep_unresearched_supplements,
+        sweep_unresearched_medications,
+        sweep_unresearched_diagnoses,
+    )
+    for _sweep_label, _sweep_fn in [
+        ("supplements", sweep_unresearched_supplements),
+        ("medications", sweep_unresearched_medications),
+        ("diagnoses", sweep_unresearched_diagnoses),
+    ]:
+        async def _sweep_safe(_label=_sweep_label, _fn=_sweep_fn):
             try:
-                import importlib
-                mod = importlib.import_module(_mod)
-                await getattr(mod, f"sweep_unresearched_{_kind}")()
+                await _fn()
             except (OSError, ValueError, RuntimeError) as _e_sweep:
-                logger.warning("%s research sweep failed: %s", _kind.title(), _e_sweep)
+                logger.warning("%s research sweep failed: %s", _label.title(), _e_sweep)
         spawn(_sweep_safe())
 
     try:

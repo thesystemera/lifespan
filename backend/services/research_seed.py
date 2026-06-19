@@ -78,94 +78,89 @@ class EntitySuggestion(BaseModel):
 class InitialResearchResult(BaseModel):
     suggestions: list[EntitySuggestion] = Field(description="Ordered by likelihood, most likely first")
 
-SUPPLEMENT_PROMPT = (
-    "You are a supplement name initial-research engine. "
-    "Given a partial or complete supplement name (possibly misspelled), "
-    "return the most likely supplement matches.\n\n"
+_AUTOCOMPLETE_PROMPT = (
+    "You are a {label} name initial-research engine. "
+    "Given a partial or complete {label} name (possibly misspelled), "
+    "return the most likely {label} matches.\n\n"
     "Rules:\n"
-    "- Complete partial names intelligently (e.g. \"gly\" -> Glycine, GlyNAC)\n"
-    "- Correct obvious misspellings (e.g. \"glisin\" -> Glycine)\n"
-    "- Include common alternative forms and brand names\n"
-    "- Return the canonical scientific name in the canonical field\n"
-    "- Include common alternative names and spellings in the aliases field "
-    "(e.g. for Glycine include [\"Glicina\", \"Aminoacetic acid\"])\n"
-    "- Provide a brief one-line description of what the supplement is used for\n"
+    "- Complete partial names intelligently ({examples})\n"
+    "- Correct obvious misspellings ({misspelling_example})\n"
+    "{extra_rules}"
+    "- Return the canonical name in the canonical field\n"
+    "- Include common alternative names in the aliases field ({alias_examples})\n"
+    "- Provide a brief one-line description of what the {label} is used for\n"
     "- suggested_rating: rough evidence quality — one of 'Strong', 'Moderate', 'Limited', 'Insufficient'. "
-    "Base this on your knowledge of clinical research. Strong = multiple large RCTs/meta-analyses confirm benefit. "
-    "Moderate = some RCT evidence but mixed or small studies. Limited = mostly in vitro, animal, or observational data. "
-    "Insufficient = anecdotal or no meaningful clinical evidence. Use null if genuinely unsure.\n"
-    "- suggested_form: the most common formulation (e.g. 'Softgel', 'glycinate', 'MK-7', 'citrate'). Use null if unknown.\n"
-    "- suggested_dose_mg: the most common single dose in milligrams as a number (e.g. 500, 1000). Use null if unknown.\n"
-    "- suggested_frequency: typical use frequency when there is a common practical default "
-    "such as daily, twice_daily, weekly, or as_needed. Use null only if frequency genuinely varies too much.\n"
+    "{rating_description}\n"
+    "{form_instruction}"
+    "{dose_freq_instruction}"
     "- Order by likelihood, most likely first\n"
-    "- If the input does not match any known supplement, return an empty list"
+    "- If the input does not match any known {notfound_label}, return an empty list"
 )
 
-MEDICATION_PROMPT = (
-    "You are a medication name initial-research engine. "
-    "Given a partial or complete medication name (possibly misspelled), "
-    "return the most likely medication matches.\n\n"
-    "Rules:\n"
-    "- Complete partial names intelligently (e.g. \"metfor\" -> Metformin, \"atorv\" -> Atorvastatin)\n"
-    "- Correct obvious misspellings (e.g. \"metformine\" -> Metformin)\n"
-    "- Include both generic and common brand names\n"
-    "- Return the generic/canonical name in the canonical field, brand name in name field\n"
-    "- Include common brand names and generic synonyms in the aliases field "
-    "(e.g. for Metformin include [\"Glucophage\", \"Fortamet\", \"Riomet\"])\n"
-    "- Provide a brief one-line description of what the medication is used for\n"
-    "- suggested_rating: rough evidence quality — one of 'Strong', 'Moderate', 'Limited', 'Insufficient'. "
-    "Base this on your knowledge of clinical evidence. Strong = first-line therapy per major guidelines, "
-    "large RCTs/meta-analyses. Moderate = established but not first-line, or some conflicting evidence. "
-    "Limited = narrow indication, mostly observational data. Insufficient = experimental or very limited evidence.\n"
-    "- suggested_form: the most common route/administration (e.g. 'Oral tablet', 'IV', 'Topical', 'Inhaled'). Use null if unknown.\n"
-    "- suggested_dose_mg: the most common starting or typical dose in milligrams as a number (e.g. 500, 10). Use null if unknown.\n"
-    "- suggested_frequency: typical dosing frequency — one of 'daily', 'twice_daily', 'weekly', 'as_needed'. Use null if unknown.\n"
-    "- Order by likelihood, most likely first\n"
-    "- If the input does not match any known medication, return an empty list"
-)
-
-DIAGNOSIS_PROMPT = (
-    "You are a medical diagnosis/condition initial-research engine. "
-    "Given a partial or complete condition name (possibly misspelled), "
-    "return the most likely diagnosis matches.\n\n"
-    "Rules:\n"
-    "- Complete partial names intelligently (e.g. \"type 2 dia\" -> Type 2 Diabetes Mellitus)\n"
-    "- Correct obvious misspellings (e.g. \"diabetees\" -> Diabetes Mellitus)\n"
-    "- Include both common and formal medical names\n"
-    "- Return the canonical medical name in the canonical field\n"
-    "- Include common alternative names, abbreviations, and lay terms in the aliases field "
-    "(e.g. for Type 2 Diabetes include [\"T2DM\", \"Adult-onset diabetes\", \"Non-insulin dependent diabetes\"])\n"
-    "- Provide a brief one-line description of the condition\n"
-    "- suggested_rating: rough evidence strength for current understanding — one of 'Strong', 'Moderate', 'Limited', 'Insufficient'. "
-    "This reflects how well-established the condition's pathophysiology/treatment is, not severity. "
-    "Strong = well-characterized, clear diagnostic criteria, established treatment guidelines. "
-    "Moderate = understood but some areas still debated. Limited = rare disease, limited research. "
-    "Insufficient = poorly understood or newly recognized.\n"
-    "- Leave suggested_form, suggested_dose_mg, and suggested_frequency as null — these don't apply to diagnoses.\n"
-    "- Order by likelihood, most likely first\n"
-    "- If the input does not match any known condition, return an empty list"
-)
-
-CATEGORY_CONFIGS = {
+_CATEGORY_PROMPT_KWARGS = {
     "supplements": {
-        "system_prompt": SUPPLEMENT_PROMPT,
-        "response_schema": InitialResearchResult,
-        "normalizer": normalise_name,
-        "research_model": "SupplementResearch",
+        "label": "supplement",
+        "examples": "e.g. \"gly\" -> Glycine, GlyNAC",
+        "misspelling_example": "e.g. \"glisin\" -> Glycine",
+        "extra_rules": "- Include common alternative forms and brand names\n",
+        "alias_examples": "e.g. for Glycine include [\"Glicina\", \"Aminoacetic acid\"]",
+        "rating_description": (
+            "Base this on your knowledge of clinical research. Strong = multiple large RCTs/meta-analyses confirm benefit. "
+            "Moderate = some RCT evidence but mixed or small studies. Limited = mostly in vitro, animal, or observational data. "
+            "Insufficient = anecdotal or no meaningful clinical evidence. Use null if genuinely unsure."
+        ),
+        "form_instruction": "- suggested_form: the most common formulation (e.g. 'Softgel', 'glycinate', 'MK-7', 'citrate'). Use null if unknown.",
+        "dose_freq_instruction": (
+            "- suggested_dose_mg: the most common single dose in milligrams as a number (e.g. 500, 1000). Use null if unknown.\n"
+            "- suggested_frequency: typical use frequency when there is a common practical default "
+            "such as daily, twice_daily, weekly, or as_needed. Use null only if frequency genuinely varies too much."
+        ),
+        "notfound_label": "supplement",
     },
     "medications": {
-        "system_prompt": MEDICATION_PROMPT,
-        "response_schema": InitialResearchResult,
-        "normalizer": normalise_name,
-        "research_model": "MedicationResearch",
+        "label": "medication",
+        "examples": "e.g. \"metfor\" -> Metformin, \"atorv\" -> Atorvastatin",
+        "misspelling_example": "e.g. \"metformine\" -> Metformin",
+        "extra_rules": "- Include both generic and common brand names\n",
+        "alias_examples": "e.g. for Metformin include [\"Glucophage\", \"Fortamet\", \"Riomet\"]",
+        "rating_description": (
+            "Base this on your knowledge of clinical evidence. Strong = first-line therapy per major guidelines, "
+            "large RCTs/meta-analyses. Moderate = established but not first-line, or some conflicting evidence. "
+            "Limited = narrow indication, mostly observational data. Insufficient = experimental or very limited evidence."
+        ),
+        "form_instruction": "- suggested_form: the most common route/administration (e.g. 'Oral tablet', 'IV', 'Topical', 'Inhaled'). Use null if unknown.",
+        "dose_freq_instruction": (
+            "- suggested_dose_mg: the most common starting or typical dose in milligrams as a number (e.g. 500, 10). Use null if unknown.\n"
+            "- suggested_frequency: typical dosing frequency — one of 'daily', 'twice_daily', 'weekly', 'as_needed'. Use null if unknown."
+        ),
+        "notfound_label": "medication",
     },
     "diagnoses": {
-        "system_prompt": DIAGNOSIS_PROMPT,
+        "label": "medical diagnosis/condition",
+        "examples": "e.g. \"type 2 dia\" -> Type 2 Diabetes Mellitus",
+        "misspelling_example": "e.g. \"diabetees\" -> Diabetes Mellitus",
+        "extra_rules": "- Include both common and formal medical names\n",
+        "alias_examples": "e.g. for Type 2 Diabetes include [\"T2DM\", \"Adult-onset diabetes\", \"Non-insulin dependent diabetes\"]",
+        "rating_description": (
+            "This reflects how well-established the condition's pathophysiology/treatment is, not severity. "
+            "Strong = well-characterized, clear diagnostic criteria, established treatment guidelines. "
+            "Moderate = understood but some areas still debated. Limited = rare disease, limited research. "
+            "Insufficient = poorly understood or newly recognized."
+        ),
+        "form_instruction": "- Leave suggested_form as null — this does not apply to diagnoses.",
+        "dose_freq_instruction": "- Leave suggested_dose_mg and suggested_frequency as null — these do not apply to diagnoses.",
+        "notfound_label": "condition",
+    },
+}
+
+CATEGORY_CONFIGS = {
+    category: {
+        "system_prompt": _AUTOCOMPLETE_PROMPT.format(**kwargs),
         "response_schema": InitialResearchResult,
         "normalizer": normalise_name,
-        "research_model": "DiagnosisResearch",
-    },
+        "research_model": f"{category[:-1].title()}Research" if category != "diagnoses" else "DiagnosisResearch",
+    }
+    for category, kwargs in _CATEGORY_PROMPT_KWARGS.items()
 }
 
 class InitialResearchService:

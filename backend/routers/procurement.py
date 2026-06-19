@@ -29,7 +29,7 @@ from services.procurement import (
     search_products_multi,
     set_provider_preference,
 )
-from services.research_supplement import find_canonical
+from services.research_service import find_canonical
 from services.tracked_entity import resolve_entity_identity
 
 router = APIRouter(prefix="/procurement", tags=["procurement"])

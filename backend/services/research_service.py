@@ -281,7 +281,7 @@ def _svc(category: str):
     return _research_services[category]
 
 
-# Supplement exports (used by research_supplement.py shim and direct consumers)
+# Supplement exports
 find_canonical = _svc("supplements")["find_canonical"]
 resolve_name = _svc("supplements")["resolve_name"]
 research_supplement = _svc("supplements")["research"]
