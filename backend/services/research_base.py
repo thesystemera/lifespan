@@ -16,7 +16,7 @@ from models.document import HealthDocument
 from services.document_schemas import PROVENANCE_RESEARCHED
 from services.health_utils import normalise_name
 from services.processing_hub import ProgressTracker, make_group_key, emit_data_changed, make_thinking_callback
-from services.autocomplete_service import autocomplete_service, _parse_dosage_hints
+from services.suggest_service import suggest_service, _parse_dosage_hints
 from services import logger
 
 @dataclass
@@ -44,7 +44,7 @@ def make_find_canonical(domain):
     category = domain.category
 
     async def resolve_name(name: str, db: AsyncSession) -> str | None:
-        ac = await autocomplete_service.suggest(name, category, db, limit=1)
+        ac = await suggest_service.suggest(name, category, db, limit=1)
         for s in ac.get("suggestions", []):
             if s.get("canonical"):
                 n = normalise_name(s["canonical"])
@@ -200,7 +200,7 @@ def make_push_cache(domain):
             form, dose_mg, freq = _parse_dosage_hints(data)
             kwargs = {"form": form, "dose_mg": dose_mg, "frequency": freq}
         try:
-            await autocomplete_service.push_research(
+            await suggest_service.push_research(
                 canonical_name, aliases, rating, quick_summary, category, db, **kwargs)
         except (OSError, RuntimeError, ValueError):
             pass

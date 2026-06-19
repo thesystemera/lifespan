@@ -237,11 +237,11 @@ async def lifespan(_app: FastAPI):
         logger.service("EasyOCR redaction reader unavailable: %s", e)
 
     try:
-        from services.autocomplete_service import autocomplete_service
-        await autocomplete_service.initialize(embed_model=_embed_model)
-        logger.service("AutocompleteService ready")
+        from services.suggest_service import suggest_service
+        await suggest_service.initialize(embed_model=_embed_model)
+        logger.service("SuggestService ready")
     except (OSError, ValueError, RuntimeError) as e:
-        logger.service("AutocompleteService unavailable: %s", e)
+        logger.service("SuggestService unavailable: %s", e)
 
     try:
         from services.context import set_context_embed_model, hydrate_context_cache
