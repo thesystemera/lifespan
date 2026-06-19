@@ -587,12 +587,12 @@ export default function Integrations({ embedded }) {
       {procurementState?.available?.length > 0 && (
         <div style={{ marginTop: '1.75rem' }}>
           <TileGrid minTileWidth="340px">
-            {procurement.available.map((provider) => (
+            {procurementState.available.map((provider) => (
               <ProviderToggleTile
                 key={provider}
                 provider={provider}
-                enabled={procurement.enabled.includes(provider)}
-                recommended={procurement.recommended.includes(provider)}
+                enabled={procurementState.enabled.includes(provider)}
+                recommended={procurementState.recommended.includes(provider)}
                 subtitle={PROCUREMENT_PROVIDER_SUBTITLES[provider]}
                 onToggle={(next) => toggleProvider(provider, next)()}
               />
