@@ -29,7 +29,7 @@ from models.document import HealthDocument
 from models.report import HealthReport
 from models.user import User
 from routers.auth import get_current_user, RateLimiter
-from services.metric_anomaly_service import schedule_metric_import_backfill
+from services.metric_anomaly import schedule_metric_import_backfill
 from services import logger, pdf_export, storage_service, thumbnail_service
 from services.document_processor import process_multimodal
 from services.document_redaction import redact_document

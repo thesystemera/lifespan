@@ -20,7 +20,7 @@ from services.llm_service import (
     set_llm_activity_callback,
     to_gemini_contents,
 )
-from services.llm_usage import record_fallback
+from services.llm_telemetry import record_fallback
 from services.chat_tools import TOOL_SCHEMAS, execute_tool
 from services import logger
 settings = get_settings()

@@ -21,7 +21,7 @@ from core.background import spawn
 from services.llm_service import LLMTask, llm_generate, get_system_cache
 from db.database import async_session_maker
 from models import health_record as health_models
-from models.autocomplete import AutocompleteCache
+from models.suggest import AutocompleteCache
 from services import logger
 from services.health_utils import normalise_name
 from services.semantic_cache import embed_text, match_semantic, md5_hex, trigram_similarity

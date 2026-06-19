@@ -29,7 +29,7 @@ _inflight: dict[int, tuple[str, str, float]] = {}
 import services.document_sync  # noqa: F401
 import services.gmail.sync_gmail  # noqa: F401
 import services.processing_hub as processing_hub  # noqa: F401
-import services.metric_anomaly_service as anomaly_service  # noqa: F401
+import services.metric_anomaly as anomaly_service  # noqa: F401
 import services.research_service  # noqa: F401  registers ORM watchers for all three domains
 import models.procurement  # noqa: F401
 
@@ -244,7 +244,7 @@ async def lifespan(_app: FastAPI):
         logger.service("SuggestService unavailable: %s", e)
 
     try:
-        from services.context import set_context_embed_model, hydrate_context_cache
+        from services.brain_context import set_context_embed_model, hydrate_context_cache
         set_context_embed_model(_embed_model)
         await hydrate_context_cache()
         logger.service("ContextCache embed model registered + Annoy index hydrated")

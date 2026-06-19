@@ -386,7 +386,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `models/procurement.py` | ProcurementProduct, ProcurementSearchCache, ProcurementRecommendation, ProcurementMasterProduct, ProcurementProviderPreference |
 | `models/chat.py` | Conversation, ChatMessage |
 | `models/report.py` | HealthReport |
-| `models/autocomplete.py` | AutocompleteCache (query_hash, embedding, suggestions JSONB) |
+| `models/suggest.py` | AutocompleteCache (query_hash, embedding, suggestions JSONB) |
 
 ### Backend Services — Core
 | File | Purpose |
@@ -394,11 +394,11 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/health_utils.py` | `normalise_name()`, `clean_text()`, `classify_file_ext()`, `parse_iso_date()`, `compute_supply_status()`, `build_research_preview_*()` |
 | `services/logger.py` | Structured logger — all categories, toggleable flags |
 | `services/llm_service.py` | LLM provider abstraction — `parse_llm_json()`, `llm_json()`, `llm_generate()`, `get_system_cache()`, `resolve_llm()`, retry/circuit logic |
-| `services/llm_usage.py` | Per-task LLM usage telemetry |
+| `services/llm_telemetry.py` | Per-task LLM usage telemetry |
 | `services/http_client.py` | `RetryingHttpClient` (shared httpx retry/backoff/timeout) + `GoogleApiClient` base |
-| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade. Used by `context.py` (Brain) and `suggest_service.py` (autocomplete) |
+| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade. Used by `brain_context.py` (Brain) and `suggest_service.py` (autocomplete) |
 | `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
-| `services/context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
+| `services/brain_context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
 
 ### Backend Services — Documents & Ingestion
 | File | Purpose |
@@ -434,14 +434,14 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/analysis_insights.py` | `INSIGHT_TYPES` SSOT. `generate_insights_with_tools()`, `_create_insight()` |
 | `services/analysis_reports.py` | `REPORT_TYPES` SSOT. `generate_report()` |
 | `services/analysis_common.py` | Shared analysis utilities |
-| `services/scorecard.py` | Composite health scoring — `_entity_score()` (generic over TRACKED_DOMAINS for supp/med), `_diagnoses_score()`, `_vitals_score()`, `_labs_score()` |
-| `services/nuggets.py` | `build_nuggets()` — generic loop over TRACKED_DOMAINS for dashboard nuggets |
+| `services/health_scorecard.py` | Composite health scoring — `_entity_score()` (generic over TRACKED_DOMAINS for supp/med), `_diagnoses_score()`, `_vitals_score()`, `_labs_score()` |
+| `services/dashboard_nuggets.py` | `build_nuggets()` — generic loop over TRACKED_DOMAINS for dashboard nuggets |
 | `services/dashboard_cpu.py` | `build_sources_from_rows()`, `vitals_score_from_rows()`, `labs_score_from_rows()` — CPU-bound metric processing |
 | `services/metric_normalizer.py` | `normalize_metrics_data()`, `METRIC_ROW_COLUMNS` |
 | `services/metric_rows.py` | Metric row processing and formatting |
 | `services/metric_lens.py` | Metric lens/aggregation views |
 | `services/metric_unit_normalizer.py` | Unit standardization and conversion |
-| `services/metric_anomaly_service.py` | Anomaly detection on metric time series |
+| `services/metric_anomaly.py` | Anomaly detection on metric time series |
 
 ### Backend Services — Chat & Tool Loop
 | File | Purpose |

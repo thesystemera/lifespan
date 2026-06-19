@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from core.config import get_settings
 from models.user import User
 from routers.auth import get_current_user
-from services.llm_usage import get_snapshot, get_user_snapshot, reset as reset_usage
+from services.llm_telemetry import get_snapshot, get_user_snapshot, reset as reset_usage
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 

@@ -20,7 +20,7 @@ from models.user import User
 from services.chat_tools import TOOL_SCHEMAS
 from services.suggest_service import suggest_service
 from services.tool_loop import build_gemini_tools, run_tool_loop, _make_history_summary
-from services.context import extract_context, get_context_intelligence
+from services.brain_context import extract_context, get_context_intelligence
 from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback
 from services.voice.text_utils import (
     extract_complete_spoken_stream_text,

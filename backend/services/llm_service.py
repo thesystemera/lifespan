@@ -15,7 +15,7 @@ from google.genai.types import HttpOptions
 from core.config import get_settings
 from core.background import spawn
 from services import logger
-from services.llm_usage import (
+from services.llm_telemetry import (
     record_deepseek_usage,
     record_error,
     record_fallback,

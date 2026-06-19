@@ -27,8 +27,8 @@ from services.health_utils import (
 from services.metric_lens import primary_series_key, series_keys_for
 from services.dashboard_cpu import metric_rows_to_output
 from services.metric_normalizer import METRIC_ROW_COLUMNS, normalize_metrics_data
-from services.nuggets import build_nuggets
-from services.scorecard import compute_scorecard
+from services.dashboard_nuggets import build_nuggets
+from services.health_scorecard import compute_scorecard
 from services.document_schemas import (
     EXTRACTED_ITEM_SCHEMAS,
     assert_registry_matches_model,
