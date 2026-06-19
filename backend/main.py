@@ -146,9 +146,9 @@ async def lifespan(_app: FastAPI):
     for _d in _voice_dirs:
         await asyncio.to_thread(os.makedirs, _d, exist_ok=True)
 
-    _autocomplete_dir = settings.AUTOCOMPLETE_DATA_DIR
-    _autocomplete_cache_dir = os.path.join(_autocomplete_dir, "cache")
-    for _d in [_autocomplete_dir, _autocomplete_cache_dir]:
+    _suggest_dir = settings.SUGGEST_DATA_DIR
+    _suggest_cache_dir = os.path.join(_suggest_dir, "cache")
+    for _d in [_suggest_dir, _suggest_cache_dir]:
         await asyncio.to_thread(os.makedirs, _d, exist_ok=True)
 
     async def _init_voice_services():

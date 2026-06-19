@@ -7,8 +7,8 @@ from services.suggest_service import suggest_service
 
 router = APIRouter(prefix="/search", tags=["search"])
 
-@router.get("/autocomplete")
-async def autocomplete(
+@router.get("/suggest")
+async def suggest_lookup(
     q: str = Query(..., min_length=1, description="Partial query text"),
     category: str = Query("supplements", description="Search category"),
     limit: int = Query(5, ge=1, le=10),
@@ -19,6 +19,6 @@ async def autocomplete(
     result = await suggest_service.suggest(q, category, db, limit=limit)
     return result
 
-@router.get("/autocomplete/stats")
-async def autocomplete_stats():
+@router.get("/suggest/stats")
+async def suggest_stats():
     return suggest_service.get_stats()

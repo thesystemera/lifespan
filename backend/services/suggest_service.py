@@ -75,10 +75,10 @@ class EntitySuggestion(BaseModel):
     suggested_dose_mg: float | None = Field(default=None, description="Most common single dose in mg, if applicable")
     suggested_frequency: str | None = Field(default=None, description="Typical frequency: daily, twice_daily, weekly, as_needed, if applicable")
 
-class InitialResearchResult(BaseModel):
+class SuggestServiceResult(BaseModel):
     suggestions: list[EntitySuggestion] = Field(description="Ordered by likelihood, most likely first")
 
-_AUTOCOMPLETE_PROMPT = (
+_SUGGEST_PROMPT = (
     "You are a {label} name initial-research engine. "
     "Given a partial or complete {label} name (possibly misspelled), "
     "return the most likely {label} matches.\n\n"
@@ -155,8 +155,8 @@ _CATEGORY_PROMPT_KWARGS = {
 
 CATEGORY_CONFIGS = {
     category: {
-        "system_prompt": _AUTOCOMPLETE_PROMPT.format(**kwargs),
-        "response_schema": InitialResearchResult,
+        "system_prompt": _SUGGEST_PROMPT.format(**kwargs),
+        "response_schema": SuggestServiceResult,
         "normalizer": normalise_name,
         "research_model": f"{category[:-1].title()}Research" if category != "diagnoses" else "DiagnosisResearch",
     }
@@ -179,8 +179,8 @@ class SuggestService:
         idx = self.indices.get(category)
         if idx is None:
             idx = AnnoyVectorIndex(
-                name=f"autocomplete:{category}",
-                dim=get_settings().AUTOCOMPLETE_EMBED_DIM,
+                name=f"suggest:{category}",
+                dim=get_settings().SUGGEST_EMBED_DIM,
             )
             self.indices[category] = idx
         return idx
@@ -202,19 +202,19 @@ class SuggestService:
             return
 
         _settings = get_settings()
-        data_dir = _settings.AUTOCOMPLETE_DATA_DIR
+        data_dir = _settings.SUGGEST_DATA_DIR
         cache_dir = os.path.join(data_dir, "cache")
         for d in [data_dir, cache_dir]:
             await asyncio.to_thread(os.makedirs, d, exist_ok=True)
 
         if embed_model is not None:
             self.model = embed_model
-            logger.cache("InitialResearch: using shared embed model")
+            logger.cache("SuggestService: using shared embed model")
         else:
             device = str(torch.device('cuda'))
-            logger.cache("InitialResearch: loading %s on %s...", _settings.AUTOCOMPLETE_EMBED_MODEL, device)
+            logger.cache("SuggestService: loading %s on %s...", _settings.SUGGEST_EMBED_MODEL, device)
             self.model = await asyncio.to_thread(
-                SentenceTransformer, _settings.AUTOCOMPLETE_EMBED_MODEL, device=device
+                SentenceTransformer, _settings.SUGGEST_EMBED_MODEL, device=device
             )
             self.model.eval()
 
@@ -223,7 +223,7 @@ class SuggestService:
         await self._hydrate_indices()
 
         logger.cache(
-            "InitialResearch ready - %d cached queries (%d exact / %d semantic / %d trigram / %d LLM)",
+            "SuggestService ready - %d cached queries (%d exact / %d semantic / %d trigram / %d LLM)",
             len(self.cache), self.exact_hits, self.semantic_hits, self.trigram_hits, self.llm_calls,
         )
         self._initialized = True
@@ -245,9 +245,9 @@ class SuggestService:
                         "times_reused": row.times_reused,
                         "last_used": row.last_used,
                     }
-            logger.cache("InitialResearch: loaded %d entries from PostgreSQL", len(rows))
+            logger.cache("SuggestService: loaded %d entries from PostgreSQL", len(rows))
         except (OSError, ValueError, RuntimeError) as e:
-            logger.error("InitialResearch DB load failed: %s", e)
+            logger.error("SuggestService DB load failed: %s", e)
 
     async def _import_json_backups(self, cache_dir: str):
         try:
@@ -293,7 +293,7 @@ class SuggestService:
             imported += 1
 
         if imported:
-            logger.cache("InitialResearch: imported %d entries from JSON backups", imported)
+            logger.cache("SuggestService: imported %d entries from JSON backups", imported)
 
     async def _embed(self, text: str) -> np.ndarray | None:
         return await embed_text(self.model, text)
@@ -310,7 +310,7 @@ class SuggestService:
     ) -> dict:
         _settings = get_settings()
         query = query.strip()
-        if not query or len(query) < _settings.AUTOCOMPLETE_MIN_QUERY_LENGTH:
+        if not query or len(query) < _settings.SUGGEST_MIN_QUERY_LENGTH:
             return {"suggestions": [], "meta": {"source": "too_short"}}
 
         cfg = CATEGORY_CONFIGS.get(category)
@@ -323,7 +323,7 @@ class SuggestService:
 
         t0 = time.perf_counter()
 
-        if _settings.AUTOCOMPLETE_ENABLE_DB_PREFIX:
+        if _settings.SUGGEST_ENABLE_DB_PREFIX:
             db_results = await self._db_prefix_search(norm, category, db, limit)
             if db_results:
                 enriched = await self._enrich_with_research(db_results, category, db)
@@ -358,11 +358,11 @@ class SuggestService:
         if self.model and self.cache:
             query_embedding = await self._embed(norm)
 
-            is_short = len(norm) <= _settings.AUTOCOMPLETE_SHORT_QUERY_LENGTH
+            is_short = len(norm) <= _settings.SUGGEST_SHORT_QUERY_LENGTH
             threshold = (
-                _settings.AUTOCOMPLETE_CACHE_SHORT_SIMILARITY_THRESHOLD
+                _settings.SUGGEST_CACHE_SHORT_SIMILARITY_THRESHOLD
                 if is_short
-                else _settings.AUTOCOMPLETE_CACHE_SIMILARITY_THRESHOLD
+                else _settings.SUGGEST_CACHE_SIMILARITY_THRESHOLD
             )
 
             def _resolve(keys: list[str]) -> dict:
@@ -455,10 +455,10 @@ class SuggestService:
 
     async def _llm_generate(self, query: str, category: str, cfg: dict, limit: int) -> tuple[list[dict], str]:
         _settings = get_settings()
-        suggestions = await self._run_autocomplete_research(query, category, cfg, limit)
-        return suggestions, "llm_autocomplete"
+        suggestions = await self._run_suggest_research(query, category, cfg, limit)
+        return suggestions, "llm_suggest"
 
-    async def _run_autocomplete_research(self, query: str, category: str, cfg: dict, limit: int) -> list[dict]:
+    async def _run_suggest_research(self, query: str, category: str, cfg: dict, limit: int) -> list[dict]:
         _settings = get_settings()
         system_prompt = cfg["system_prompt"]
         category_label = {
@@ -467,17 +467,17 @@ class SuggestService:
             "diagnoses": "diagnosis or condition",
         }.get(category, "health entity")
         user_prompt = f'The user typed "{query}" in a {category_label} search. What {category_label}(s) are they looking for?'
-        cached = await get_system_cache("LLM_AUTOCOMPLETE", system_prompt, task=f"{LLMTask.AUTOCOMPLETE.value}.{category}")
+        cached = await get_system_cache("LLM_SUGGEST", system_prompt, task=f"{LLMTask.SUGGEST.value}.{category}")
 
         try:
             raw = await llm_generate(
-                spec="LLM_AUTOCOMPLETE",
+                spec="LLM_SUGGEST",
                 system=system_prompt,
                 cached_content=cached,
                 prompt=user_prompt,
                 json_mode=True,
-                response_schema=InitialResearchResult,
-                task=f"{LLMTask.AUTOCOMPLETE.value}.{category}",
+                response_schema=SuggestServiceResult,
+                task=f"{LLMTask.SUGGEST.value}.{category}",
             )
 
             text = raw.strip() if raw else ""
@@ -501,7 +501,7 @@ class SuggestService:
             ]
 
         except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as e:
-            logger.error("InitialResearch LLM failed: %s", e)
+            logger.error("SuggestService LLM failed: %s", e)
             return []
 
     async def _save_to_cache(
@@ -560,12 +560,12 @@ class SuggestService:
                 await db.rollback()
             except (OSError, RuntimeError):
                 pass
-            logger.error("InitialResearch cache save failed for %s: %s", logger.preview(query, limit=60), e)
+            logger.error("SuggestService cache save failed for %s: %s", logger.preview(query, limit=60), e)
 
-        if _settings.AUTOCOMPLETE_JSON_BACKUPS_ENABLED:
+        if _settings.SUGGEST_JSON_BACKUPS_ENABLED:
             await self._save_json_backup(query_hash, query, category, suggestions, current_time)
 
-        logger.cache("InitialResearch: cached %s -> %d suggestions", logger.preview(query, limit=60), len(suggestions))
+        logger.cache("SuggestService: cached %s -> %d suggestions", logger.preview(query, limit=60), len(suggestions))
 
     async def _save_json_backup(
         self, query_hash: str, query: str, category: str,
@@ -574,7 +574,7 @@ class SuggestService:
         _settings = get_settings()
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         filename = f"{timestamp}_{query_hash[:8]}.json"
-        filepath = os.path.join(_settings.AUTOCOMPLETE_DATA_DIR, "cache", filename)
+        filepath = os.path.join(_settings.SUGGEST_DATA_DIR, "cache", filename)
 
         data = {
             "query_hash": query_hash,
@@ -655,7 +655,7 @@ class SuggestService:
                 if research.scientific_rating:
                     rating_source = "research"
                 elif llm_rating:
-                    rating_source = "autocomplete"
+                    rating_source = "suggest"
                 else:
                     rating_source = None
                 enriched.append({
@@ -678,7 +678,7 @@ class SuggestService:
                     "aliases": llm_aliases,
                     "description": s.get("description", ""),
                     "scientific_rating": llm_rating,
-                    "rating_source": "autocomplete" if llm_rating else None,
+                    "rating_source": "suggest" if llm_rating else None,
                     "quick_summary": None,
                     "suggested_form": llm_form,
                     "suggested_dose_mg": llm_dose,
@@ -708,12 +708,12 @@ class SuggestService:
 
     def _log_stats(self):
         total = self.exact_hits + self.semantic_hits + self.trigram_hits + self.llm_calls
-        if total > 0 and total % get_settings().AUTOCOMPLETE_STATS_LOG_INTERVAL == 0:
+        if total > 0 and total % get_settings().SUGGEST_STATS_LOG_INTERVAL == 0:
             hit_rate = (
                 (self.exact_hits + self.semantic_hits + self.trigram_hits) / total
             ) * 100
             logger.cache(
-                f"InitialResearch stats: {hit_rate:.1f}% hit rate "
+                f"SuggestService stats: {hit_rate:.1f}% hit rate "
                 f"(exact={self.exact_hits} semantic={self.semantic_hits} "
                 f"trigram={self.trigram_hits} LLM={self.llm_calls})"
             )
@@ -802,7 +802,7 @@ class SuggestService:
             parts.append(f"dose={dose_mg}mg")
         if frequency:
             parts.append(f"freq={frequency}")
-        logger.cache("InitialResearch: research push name=%s %s", canonical_name, ", ".join(parts))
+        logger.cache("SuggestService: research push name=%s %s", canonical_name, ", ".join(parts))
 
     def get_stats(self) -> dict:
         total = self.exact_hits + self.semantic_hits + self.trigram_hits + self.llm_calls

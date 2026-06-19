@@ -128,7 +128,7 @@ export default function AutocompleteInput({
     setLoading(true)
 
     try {
-      const res = await api.get('/search/autocomplete', {
+      const res = await api.get('/search/suggest', {
         params: { q, category, limit: 5 },
       })
       if (id !== queryIdRef.current) return

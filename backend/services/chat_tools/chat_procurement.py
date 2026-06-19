@@ -26,7 +26,7 @@ PROCUREMENT_SCHEMAS = [
     {
         "name": "query_procurement",
         "cost": "medium",
-        "description": "Read Lifespan's cached iHerb product/value layer. Use this for best-value supplement purchases, replacement products for stack items, low-supply next purchases, a single product's full detail, and listing saved purchase picks. The tool returns parsed/cached product facts and ranked candidates; never invent products, prices, doses, serving counts, stock, ratings, or availability beyond this output. For supplement identity, it uses the existing supplement research/autocomplete cascade and stack canonical keys rather than a separate canonical system. To add or remove a saved purchase pick, use manage_procurement.",
+        "description": "Read Lifespan's cached iHerb product/value layer. Use this for best-value supplement purchases, replacement products for stack items, low-supply next purchases, a single product's full detail, and listing saved purchase picks. The tool returns parsed/cached product facts and ranked candidates; never invent products, prices, doses, serving counts, stock, ratings, or availability beyond this output. For supplement identity, it uses the existing supplement research/suggest cascade and stack canonical keys rather than a separate canonical system. To add or remove a saved purchase pick, use manage_procurement.",
         "parameters": {
             "type": "object",
             "properties": {

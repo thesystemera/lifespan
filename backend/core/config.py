@@ -33,9 +33,9 @@ class Settings(BaseSettings):
     LLM_RESEARCH_TEMPERATURE:  float = 0.2
     LLM_RESEARCH_MAX_TOKENS:   int   = 32768
 
-    LLM_AUTOCOMPLETE:              str   = "gemini:gemini-2.5-flash-lite,deepseek:deepseek-v4-flash"
-    LLM_AUTOCOMPLETE_TEMPERATURE:  float = 0.3
-    LLM_AUTOCOMPLETE_MAX_TOKENS:   int   = 8192
+    LLM_SUGGEST:              str   = "gemini:gemini-2.5-flash-lite,deepseek:deepseek-v4-flash"
+    LLM_SUGGEST_TEMPERATURE:  float = 0.3
+    LLM_SUGGEST_MAX_TOKENS:   int   = 8192
 
     LLM_CONTEXT:              str   = "gemini:gemini-3.5-flash,deepseek:deepseek-v4-pro"
     LLM_CONTEXT_TEMPERATURE:  float = 0.2
@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     LLM_DOMAIN_LABELS: dict[str, str] = {
         "LLM_EXTRACTION": "Extraction model",
         "LLM_RESEARCH": "Research model",
-        "LLM_AUTOCOMPLETE": "Autocomplete model",
+        "LLM_SUGGEST": "Suggest model",
         "LLM_CONTEXT": "Context model",
         "LLM_CONTEXT_ENRICH": "Context enrich model",
         "LLM_ANALYSIS": "Analysis model",
@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     LLM_ACTIVITY_DOMAINS: list[str] = [
         "LLM_EXTRACTION",
         "LLM_RESEARCH",
-        "LLM_AUTOCOMPLETE",
+        "LLM_SUGGEST",
         "LLM_CONTEXT",
         "LLM_CONTEXT_ENRICH",
         "LLM_ANALYSIS",
@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     LLM_THINKING_DOMAINS: list[str] = [
         "LLM_EXTRACTION",
         "LLM_RESEARCH",
-        "LLM_AUTOCOMPLETE",
+        "LLM_SUGGEST",
         "LLM_CONTEXT",
         "LLM_ANALYSIS",
         "LLM_CHAT",
@@ -363,17 +363,17 @@ class Settings(BaseSettings):
     INTEGRATION_HTTP_RETRY_DELAY: float = 1.0
     OAUTH_HTTP_TIMEOUT: float = 15.0
 
-    AUTOCOMPLETE_DATA_DIR: str = "data/autocomplete"
-    AUTOCOMPLETE_EMBED_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
-    AUTOCOMPLETE_EMBED_DIM: int = 384
-    AUTOCOMPLETE_MIN_QUERY_LENGTH: int = 3
-    AUTOCOMPLETE_MAX_SUGGESTIONS: int = 5
-    AUTOCOMPLETE_CACHE_SIMILARITY_THRESHOLD: float = 0.95
-    AUTOCOMPLETE_CACHE_SHORT_SIMILARITY_THRESHOLD: float = 0.88
-    AUTOCOMPLETE_SHORT_QUERY_LENGTH: int = 3
-    AUTOCOMPLETE_ENABLE_DB_PREFIX: bool = False
-    AUTOCOMPLETE_JSON_BACKUPS_ENABLED: bool = True
-    AUTOCOMPLETE_STATS_LOG_INTERVAL: int = 10
+    SUGGEST_DATA_DIR: str = "data/suggest"
+    SUGGEST_EMBED_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
+    SUGGEST_EMBED_DIM: int = 384
+    SUGGEST_MIN_QUERY_LENGTH: int = 3
+    SUGGEST_MAX_SUGGESTIONS: int = 5
+    SUGGEST_CACHE_SIMILARITY_THRESHOLD: float = 0.95
+    SUGGEST_CACHE_SHORT_SIMILARITY_THRESHOLD: float = 0.88
+    SUGGEST_SHORT_QUERY_LENGTH: int = 3
+    SUGGEST_ENABLE_DB_PREFIX: bool = False
+    SUGGEST_JSON_BACKUPS_ENABLED: bool = True
+    SUGGEST_STATS_LOG_INTERVAL: int = 10
 
     CONTEXT_CACHE_ENABLED: bool = True
     CONTEXT_CACHE_SIMILARITY_THRESHOLD: float = 0.85

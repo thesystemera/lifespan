@@ -66,7 +66,7 @@ async def resolve_entity_identity(
             "canonical_name": canonical_name,
             "canonical_key": normalise_name(canonical_name),
             "research_preview": preview,
-            "identity_source": "autocomplete_cache",
+            "identity_source": "suggest_cache",
         }
 
     return {
@@ -101,11 +101,11 @@ async def entity_research_cascade(
         canonical = top.get("canonical", "")
         ac_result = await find_fn(db, canonical)
         if ac_result:
-            return record_formatter(ac_result, source="autocomplete_cache",
+            return record_formatter(ac_result, source="suggest_cache",
                                     matched_query=name, matched_canonical=canonical)
         return {
             "found": True,
-            "source": "autocomplete_cache",
+            "source": "suggest_cache",
             "canonical_name": top.get("canonical"),
             "aliases": top.get("aliases", []),
             "scientific_rating": top.get("scientific_rating"),
@@ -204,7 +204,7 @@ def merge_notes(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
 
 async def research_preview_map(db: AsyncSession, research_model, canonical_keys) -> dict[str, dict[str, Any]]:
     """Batch quick-data lookup: stored canonical_key -> cached research preview. DB-only (no fuzzy
-    resolution, no autocomplete LLM) so read paths trust the identity already on each row."""
+    resolution, no suggest LLM) so read paths trust the identity already on each row."""
     keys = {k for k in canonical_keys if k}
     if not keys:
         return {}

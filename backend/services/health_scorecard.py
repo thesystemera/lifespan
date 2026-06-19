@@ -44,7 +44,7 @@ async def _labs_score(user_id: str, db: AsyncSession) -> dict[str, Any]:
 
 async def _entity_score(kind: str, user_id: str, db: AsyncSession) -> dict[str, Any]:
     """Generic evidence-rating score for supplements and medications.
-    Queries active rows, resolves research via find_fn + autocomplete fallback,
+    Queries active rows, resolves research via find_fn + suggest fallback,
     computes a weighted score from scientific_rating tiers."""
     domain = TRACKED_DOMAINS[kind]
     model = domain["model"]
@@ -78,7 +78,7 @@ async def _entity_score(kind: str, user_id: str, db: AsyncSession) -> dict[str, 
             if top and top.get("scientific_rating"):
                 canonical_name = top.get("canonical") or top.get("name") or lookup_name
                 rating = top["scientific_rating"]
-                rating_source = top.get("rating_source") or "autocomplete"
+                rating_source = top.get("rating_source") or "suggest"
         canonical_key = normalise_name(canonical_name)
         if canonical_key in seen_keys:
             continue

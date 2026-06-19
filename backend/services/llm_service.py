@@ -31,7 +31,7 @@ _llm_activity_callback: ContextVar[Callable[[dict], Any] | None] = ContextVar("l
 _LLM_DOMAIN_FIELDS = (
     "LLM_EXTRACTION",
     "LLM_RESEARCH",
-    "LLM_AUTOCOMPLETE",
+    "LLM_SUGGEST",
     "LLM_CONTEXT",
     "LLM_ANALYSIS",
     "LLM_VOICE",
@@ -67,7 +67,7 @@ class LLMTask(str, Enum):
 
     CONTEXT_BRAIN = "context.brain"
     NORMS_LOOKUP = "norms.lookup"
-    AUTOCOMPLETE = "autocomplete.suggest"
+    SUGGEST = "suggest.lookup"
 
     META_EDITOR = "tool.meta_editor"
     SEED_PARALANGUAGE = "script.seed_paralanguage"

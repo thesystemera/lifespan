@@ -123,7 +123,7 @@ Vulture caveats: always scan the whole tree at once (scanning `services/` alone 
 
 ### 14. Quick Data First, Deep Research Later
 
-Always show the quick cached summary (rating + one-liner from autocomplete cache) immediately, upgrade to full research when it arrives. Never show a spinner when cached data is sitting in memory. Applies to cards, chat, and search.
+Always show the quick cached summary (rating + one-liner from suggest cache) immediately, upgrade to full research when it arrives. Never show a spinner when cached data is sitting in memory. Applies to cards, chat, and search.
 
 ### 15. Cache Everything, Including Negatives
 
@@ -274,8 +274,8 @@ Supplements, medications, and diagnoses share a common shape via `services/track
 - `create_tracked_record()` — SSOT manual create: resolve canonical identity → write backing document → construct the tracker row → commit. **Both the router and the chat tool call this** (Rule 31); never hand-roll the create flow.
 - `set_entity_identity()` — SSOT name-change on update: resolve identity and apply name + `canonical_*`.
 - `create_metric_record()` — SSOT manual `HealthMetric` + its backing generated document.
-- `entity_research_cascade()` — SSOT chat research lookup: DB canonical → autocomplete suggestion → on-demand research, in Rule 16 order (do not use `lookup_research()` for this — its research-first order serves a different caller).
-- `resolve_entity_identity()` — research → autocomplete → raw fallback
+- `entity_research_cascade()` — SSOT chat research lookup: DB canonical → suggest suggestion → on-demand research, in Rule 16 order (do not use `lookup_research()` for this — its research-first order serves a different caller).
+- `resolve_entity_identity()` — research → suggest → raw fallback
 - `lookup_research()` — returns `(kind, result)` where `kind` is `"research" | "suggestion" | None`
 - `group_and_output()` — generic group-by-canonical-key + merge + sort
 - `build_manual_extracted_data()` — SSOT for the manual-create document shape
@@ -304,7 +304,7 @@ Procurement is a stack-aware product/value layer, not tracker state. Supplement 
 - Scraping goes through `core/scraper_transport.py`. Rendered Chromium work runs on the scraper worker loop/thread; CPU parsing/ranking uses `asyncio.to_thread()` so the FastAPI event loop stays responsive.
 - Provider search queries carry supplement identity only: canonical name plus chemical form (MK-7, glycinate, HCl) when not already in the name. Delivery formats (capsule/powder/tablet/softgel) are product metadata and ranking-neutral - never query terms. Form normalisation uses raw lowercase-alphanumeric, never `normalise_name()` (its noise-word list strips the very words being tested).
 - Ranking uses Lifespan modes (`overall`, `best_value`, `best_reviewed`, `lowest_price`, `relevance`) from price per active amount/gram, Bayesian review confidence, relevance, dose fit, and availability. iHerb ordering is source data, never authority.
-- Frontend Shopping is stack-aware: canonical autocomplete input, one best row per stack item, expandable alternatives, and a saved purchase shortlist.
+- Frontend Shopping is stack-aware: canonical suggest input, one best row per stack item, expandable alternatives, and a saved purchase shortlist.
 
 ### 30. Calendar Integration
 
@@ -348,7 +348,7 @@ Provider routing in `.env` (`LLM_PROVIDER_* = "gemini" | "deepseek"`):
 | Research | deepseek | `deepseek-chat` |
 | Context brain | deepseek | `deepseek-chat` |
 | Voice brain | gemini | `gemini-2.5-flash-lite` |
-| Autocomplete | gemini | `gemini-2.5-flash-lite` |
+| Suggest | gemini | `gemini-2.5-flash-lite` |
 
 LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACTION"`), never the `provider:model` value - `resolve_llm()` looks the value up from settings. Multiple domains may share one model string, so value-keyed identity is forbidden (it caused a token-budget collision). Per-domain `_TEMPERATURE`/`_MAX_TOKENS`/`_THINKING_BUDGET` resolve by field name.
 
@@ -386,7 +386,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `models/procurement.py` | ProcurementProduct, ProcurementSearchCache, ProcurementRecommendation, ProcurementMasterProduct, ProcurementProviderPreference |
 | `models/chat.py` | Conversation, ChatMessage |
 | `models/report.py` | HealthReport |
-| `models/suggest.py` | AutocompleteCache (query_hash, embedding, suggestions JSONB) |
+| `models/suggest.py` | SuggestCache (query_hash, embedding, suggestions JSONB) |
 
 ### Backend Services — Core
 | File | Purpose |
@@ -396,7 +396,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/llm_service.py` | LLM provider abstraction — `parse_llm_json()`, `llm_json()`, `llm_generate()`, `get_system_cache()`, `resolve_llm()`, retry/circuit logic |
 | `services/llm_telemetry.py` | Per-task LLM usage telemetry |
 | `services/http_client.py` | `RetryingHttpClient` (shared httpx retry/backoff/timeout) + `GoogleApiClient` base |
-| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade. Used by `brain_context.py` (Brain) and `suggest_service.py` (autocomplete) |
+| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade. Used by `brain_context.py` (Brain) and `suggest_service.py` (suggest) |
 | `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
 | `services/brain_context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
 
@@ -421,12 +421,12 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/tracked_entity.py` | Shared helpers + manual CRUD SSOT: `create_tracked_record()`, `set_entity_identity()`, `create_metric_record()`, `entity_research_cascade()`, `resolve_entity_identity()`, `lookup_research()`, `group_and_output()`, `apply_field_updates()`, `mark_user()`, `build_manual_extracted_data()`, plus composable merge primitives (`merge_entity_meta`, `fill_missing`, `take_earliest`, `merge_supply_fields`, `merge_research_preview`, `merge_notes`). |
 | `services/document_schemas.py` | `ITEM_REGISTRY` — field definitions; every surface DERIVES from here. See above. |
 
-### Backend Services — Research & Autocomplete
+### Backend Services — Research & Suggest
 | File | Purpose |
 |------|---------|
 | `services/research_service.py` | **Unified research engine** — all three domains driven by `_RESEARCH_DOMAIN_CONFIGS` + factory call chain from `research_base.py`. Exports `find_canonical`, `get_or_research`, `find_canonical_medication`, `get_or_research_medication`, `find_canonical_diagnosis`, `get_or_research_diagnosis`, plus `sweep_unresearched_*` and `research_*` for each domain. Replaces the three deleted per-domain files. |
 | `services/research_base.py` | `ResearchDomain` dataclass + 10 factory functions (`make_find_canonical`, `make_research`, `make_get_or_research`, `make_sweep`, `make_watchers`, `make_link_research_identity`, etc.) — shared across all three domains. |
-| `services/suggest_service.py` | `SuggestService` singleton — autocomplete cache, LLM suggest via single parameterized prompt, DB hydration |
+| `services/suggest_service.py` | `SuggestService` singleton — suggest cache, LLM suggest via single parameterized prompt, DB hydration |
 
 ### Backend Services — Analysis & Scoring
 | File | Purpose |
@@ -516,7 +516,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `routers/chat.py` | `/chat` — send, stream, conversations, messages |
 | `routers/voice.py` | `/ws/voice` + `/ws/voice/audio` — WebSocket voice streaming (dual socket by design) |
 | `routers/ws.py` | `/ws/processing` — WebSocket progress notifications |
-| `routers/search.py` | `/search/autocomplete` — universal autocomplete endpoint |
+| `routers/search.py` | `/search/suggest` — universal suggest endpoint |
 | `routers/legal.py` | `/legal` — terms, privacy |
 | `routers/stripe.py` | `/stripe` — payments |
 | `routers/admin.py` | `/admin` — admin utilities |
@@ -625,7 +625,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `design-language/UploadProgressList.jsx` | Upload progress list |
 | `design-language/UploadResultTile.jsx` | Upload result card |
 | `design-language/UploadResultsTray.jsx` | Upload results tray |
-| `design-language/AutocompleteInput.jsx` | Debounced autocomplete with mini info cards |
+| `design-language/SuggestInput.jsx` | Debounced suggest with mini info cards |
 | `design-language/MetaStrip.jsx` | Metadata strip display |
 | `design-language/ProviderToggleTile.jsx` | Provider toggle for procurement |
 | `design-language/RotatingWords.jsx` | Rotating word animation |
@@ -724,9 +724,9 @@ Dashboard (primary) and Chat panel (secondary) share the same `useFileUpload` ho
 
 `async def _tool_name(args: dict, user_id: str, db: AsyncSession) -> dict | list:` — unused params use `_` prefix. Never remove them, they're called positionally.
 
-### Universal Autocomplete Cache
+### Universal Suggest Cache
 
-Three-tier lookup: exact hash (MD5, <1ms) → semantic (cosine ≥0.95, ~5ms) → trigram (n-gram ≥0.80, ~2ms) → Gemini flash-lite on miss. Persisted in PostgreSQL + JSON backups. Survives DB wipes. `GET /api/search/autocomplete?q=&category=&limit=`.
+Three-tier lookup: exact hash (MD5, <1ms) → semantic (cosine ≥0.95, ~5ms) → trigram (n-gram ≥0.80, ~2ms) → Gemini flash-lite on miss. Persisted in PostgreSQL + JSON backups. Survives DB wipes. `GET /api/search/suggest?q=&category=&limit=`.
 
 ## Frontend Conventions
 

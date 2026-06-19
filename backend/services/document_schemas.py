@@ -783,7 +783,7 @@ def empty_extracted() -> dict[str, Any]:
 # research can improve a guess but never clobber a user edit or a printed fact.
 PROVENANCE_DEFAULT = "default"        # blunt fallback (e.g. frequency = "daily")
 PROVENANCE_INFERRED = "inferred"      # AI guessed it, listed in inferred[] by the extractor
-PROVENANCE_RESEARCHED = "researched"  # autocomplete / research filled it
+PROVENANCE_RESEARCHED = "researched"  # suggest / research filled it
 PROVENANCE_EXTRACTED = "extracted"    # read off the document (a real fact)
 PROVENANCE_USER = "user"              # the human confirmed / edited it
 

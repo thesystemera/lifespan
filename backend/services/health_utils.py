@@ -358,7 +358,7 @@ def build_research_preview_from_suggestion(suggestion: dict, fallback: str) -> d
         "canonical_name": suggestion.get("canonical") or suggestion.get("name") or fallback,
         "aliases": suggestion.get("aliases") or [],
         "scientific_rating": suggestion.get("scientific_rating"),
-        "rating_source": suggestion.get("rating_source") or ("autocomplete" if suggestion.get("scientific_rating") else None),
+        "rating_source": suggestion.get("rating_source") or ("suggest" if suggestion.get("scientific_rating") else None),
         "quick_summary": suggestion.get("quick_summary") or suggestion.get("description") or "",
         "in_research_db": suggestion.get("in_research_db", False),
     }

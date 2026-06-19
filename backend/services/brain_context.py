@@ -25,7 +25,7 @@ def _get_context_index() -> AnnoyVectorIndex:
     if _context_index is None:
         _context_index = AnnoyVectorIndex(
             name="context_cache",
-            dim=settings.AUTOCOMPLETE_EMBED_DIM,
+            dim=settings.SUGGEST_EMBED_DIM,
         )
     return _context_index
 

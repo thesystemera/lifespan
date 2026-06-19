@@ -93,7 +93,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
     }
     setResearching((r) => ({ ...r, [key]: true }))
 
-    api.get('/search/autocomplete', { params: { q: name, category: domain.autocompleteCategory, limit: 1 } })
+    api.get('/search/suggest', { params: { q: name, category: domain.autocompleteCategory, limit: 1 } })
       .then((res) => {
         const suggestions = res.data.suggestions || []
         if (suggestions.length > 0) {

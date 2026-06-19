@@ -4,7 +4,7 @@ from sqlalchemy.dialects.postgresql import JSONB, BYTEA
 from db.database import Base
 
 class SuggestCache(Base):
-    __tablename__ = "autocomplete_cache"
+    __tablename__ = "suggest_cache"
 
     query_hash = Column(Text, primary_key=True)
     query_text = Column(Text, nullable=False)
@@ -17,6 +17,6 @@ class SuggestCache(Base):
     last_used = Column(Float, nullable=False)
 
     __table_args__ = (
-        Index("idx_autocomplete_category", "category"),
-        Index("idx_autocomplete_last_used", "category", "last_used"),
+        Index("idx_suggest_category", "category"),
+        Index("idx_suggest_last_used", "category", "last_used"),
     )

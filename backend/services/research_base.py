@@ -85,10 +85,10 @@ def make_find_canonical(domain):
             )
             entry = result.scalar_one_or_none()
             if entry:
-                logger.cache("autocomplete match: %r -> %r in research DB", name, resolved)
+                logger.cache("suggest match: %r -> %r in research DB", name, resolved)
                 return entry
 
-        # No exact / alias / autocomplete-canonical match. Deliberately NOT falling back to a
+        # No exact / alias / suggest-canonical match. Deliberately NOT falling back to a
         # broad substring ilike — it returned wrong entries (e.g. "magnesium" -> any magnesium*).
         return None
 
