@@ -7,7 +7,7 @@ import {
   CalendarCheck, UserRound, PillBottle, FileImage, FileSpreadsheet,
   FileType, FileJson, FileCode, FileArchive, Paperclip, CircleAlert,
   Microscope, Archive, Link, Database, ShoppingCart, BookmarkPlus,
-  Wrench, Shield, RefreshCw, HardDrive, FileSearch,
+  Wrench, Shield, RefreshCw, HardDrive, FileSearch, Trash2, Plus, Pencil,
 } from 'lucide-react'
 
 import Lungs from './icons/Lungs'
@@ -26,7 +26,7 @@ const ICONS = {
   FolderOpen, Gem, Heart, HeartPulse, Hospital, Link, Mail, Microscope, Moon,
   NotepadText, Paperclip, Pill, PillBottle, Plug, Scale, SearchCheck,
   ShoppingCart, BookmarkPlus, Sparkles, Stethoscope, Syringe, TestTubes, TriangleAlert, UserRound, Watch,
-  Wrench, Shield, RefreshCw, HardDrive, FileSearch,
+  Wrench, Shield, RefreshCw, HardDrive, FileSearch, Trash2, Plus, Pencil,
   Zap, Kidney, Liver, Lungs, Meditation, Ring, Thyroid, XRay,
 }
 
@@ -323,6 +323,20 @@ export function getStageMeta(stage) {
   if (s.includes('upload') || s.includes('saving') || s.includes('save')) return STAGE_META.upload
   if (s.includes('sync')) return STAGE_META.sync
   return null
+}
+
+const ACTION_META = {
+  delete:   { icon: Trash2,   label: 'Deleting',  color: '#ef4444' },
+  create:   { icon: Plus,     label: 'Creating',  color: '#10b981' },
+  update:   { icon: Pencil,   label: 'Updating',  color: '#3b82f6' },
+  upload:   { icon: HardDrive, label: 'Uploading', color: '#10b981' },
+  sync:     { icon: RefreshCw, label: 'Syncing',  color: '#06b6d4' },
+  generate: { icon: Sparkles, label: 'Generating', color: '#f59e0b' },
+}
+
+export function getActionMeta(action) {
+  if (!action) return null
+  return ACTION_META[action] || null
 }
 
 const NAME_PALETTE = [

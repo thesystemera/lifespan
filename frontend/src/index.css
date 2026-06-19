@@ -1077,163 +1077,6 @@ label {
 .integrations-embedded h1 { margin-bottom: 1.5rem; }
 /* Category badge + order styles → design-language/DocumentViewer.jsx */
 
-/* Job toast cards — bottom of screen, one per file/job */
-.job-toast-container {
-  position: fixed;
-  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 9998;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  width: min(460px, calc(100vw - 2rem));
-  max-width: calc(100vw - 2rem);
-  pointer-events: none;
-}
-.job-toast {
-  background: rgba(18, 25, 45, 0.8);
-  backdrop-filter: blur(16px);
-  border: 1px solid var(--border-visible);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-lg);
-  animation: ls-slide-up 0.25s ease;
-  pointer-events: auto;
-  transition: transform 0.2s ease, opacity 0.2s ease;
-  overflow: hidden;
-  display: flex;
-  flex-direction: row;
-  padding: 0;
-}
-.job-toast.done { opacity: 0.85; }
-.job-toast.failed { }
-.job-toast.active { }
-.job-toast-thumb {
-  flex-shrink: 0;
-  width: 56px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-}
-.job-toast-body {
-  flex: 1;
-  min-width: 0;
-  padding: 0.75rem 1rem 0.75rem 0;
-}
-.job-toast-header {
-  display: block;
-  margin-bottom: 0.25rem;
-}
-.job-toast-name {
-  display: block;
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-}
-.job-toast-stage {
-  display: block;
-  margin-bottom: 0.45rem;
-  font-size: 0.75rem;
-  line-height: 1.32;
-  color: var(--accent);
-  font-weight: 500;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.job-toast.done .job-toast-stage { color: var(--success); }
-.job-toast.failed .job-toast-stage { color: var(--danger); }
-.job-toast-bar {
-  height: 3px;
-  background: var(--surface-raised);
-  border-radius: 999px;
-  overflow: hidden;
-}
-.job-toast-fill {
-  height: 100%;
-  background: var(--accent);
-  border-radius: 999px;
-  transition: width 0.5s ease;
-}
-.job-toast-fill.done { background: var(--success); }
-.job-toast-fill.failed { background: var(--danger); }
-
-/* Toast colour variants */
-.job-toast.toast-success { border-left-color: var(--success); }
-.job-toast.toast-success .job-toast-stage { color: var(--success); }
-.job-toast.toast-success .job-toast-fill { background: var(--success); }
-.job-toast.toast-error { border-left-color: var(--danger); }
-.job-toast.toast-error .job-toast-stage { color: var(--danger); }
-.job-toast.toast-error .job-toast-fill { background: var(--danger); }
-.job-toast.toast-warning { border-left-color: var(--warning); }
-.job-toast.toast-warning .job-toast-stage { color: var(--warning); }
-.job-toast.toast-warning .job-toast-fill { background: var(--warning); }
-.job-toast.toast-info { border-left-color: var(--accent); }
-.job-toast.toast-info .job-toast-stage { color: var(--accent); }
-.job-toast.toast-info .job-toast-fill { background: var(--accent); }
-
-.job-toast.toast-flash {
-  animation: ls-slide-up 0.25s ease, ls-fade-out 0.5s ease 5.5s forwards;
-}
-.job-toast.grouped .job-toast-body {
-  padding-bottom: 0.65rem;
-}
-.job-toast-children {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  margin-top: 0.65rem;
-  padding-top: 0.6rem;
-  border-top: 1px solid rgba(255,255,255,0.08);
-  overflow: visible;
-}
-.job-toast-row {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0.16rem;
-  min-height: 18px;
-  padding: 0.35rem 0.45rem;
-  border-left: 2px solid transparent;
-  border-radius: 6px;
-}
-.job-toast-row.active {
-  background: rgba(94, 234, 212, 0.06);
-  border-left-color: var(--accent);
-}
-.job-toast-row-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.76rem;
-  color: var(--text-secondary);
-}
-.job-toast-row.active .job-toast-row-name {
-  color: var(--text);
-}
-.job-toast-row-stage {
-  font-size: 0.68rem;
-  line-height: 1.28;
-  color: var(--text-muted);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  padding-left: 0.1rem;
-}
-.job-toast-row.active .job-toast-row-stage { color: var(--accent); }
-.job-toast-row.done .job-toast-row-stage { color: var(--success); }
-.job-toast-row.failed .job-toast-row-stage { color: var(--danger); }
-.job-toast-row.overflow {
-  display: block;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-}
-
 
 /* DocThumbnail styles → design-language/DocThumbnail.jsx */
 
@@ -2444,11 +2287,6 @@ label {
     font-size: clamp(0.8rem, 3vw, 0.95rem);
   }
 
-  /* Job toast container — full width */
-  .job-toast-container {
-    width: calc(100vw - 1rem);
-    max-width: 420px;
-  }
 
   /* Smooth scrolling for iOS */
   .chat-messages,
@@ -2477,7 +2315,6 @@ label {
   .accordion-section,
   .chat-fab,
   .sp-fab,
-  .job-toast-container,
   .page-header,
   .run-selector,
   .alert,
