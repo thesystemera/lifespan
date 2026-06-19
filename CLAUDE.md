@@ -149,7 +149,7 @@ Pass an empty name list to enumerate cached research. No separate `search_` or `
 
 ### 17. Tool Loop — One Loop, One Limit, Full Payloads Live, Summaries Persisted
 
-There is exactly one tool loop: `services/chat_tool_loop.run_chat_tool_loop()`. Chat, insights, and reports all call it with the same signature. There is exactly one round limit: `settings.LLM_TOOL_LOOP_MAX_ROUNDS`. No per-caller `max_rounds` overrides.
+There is exactly one tool loop: `services/chat_tool_loop.run_tool_loop()`. Chat, insights, and reports all call it with the same signature. There is exactly one round limit: `settings.LLM_TOOL_LOOP_MAX_ROUNDS`. No per-caller `max_rounds` overrides.
 
 **During the active runtime turn:** tool results are passed back to the model in full. No trimming, no summarisation, no filtering between `execute_tool()` and the next model call. The model decides when it has enough.
 
@@ -407,7 +407,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
 | `services/document_lifecycle.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers. Unified promotion: `_promote_tracked()` (one path for supp/med/diag — dedup-or-merge then insert, columns from registry), `_build_tracked_row()`, `_merge_tracked_row()`. SSOT dedup: `find_active_tracked()` / `tracked_active_clause()`. |
 | `services/document_processor.py` | `process_multimodal()` — AI extraction with other-document detection |
-| `services/document_extraction_chat_tool_loop.py` | Tool-based extraction recovery loop |
+| `services/document_extraction_tool_loop.py` | Tool-based extraction recovery loop |
 | `services/document_redaction.py` | PII redaction pipeline before AI extraction |
 | `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail_from_storage()`, `generate_filetype_svg()` |
 | `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
@@ -448,7 +448,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `services/chat_service.py` | `send_message_stream()`, prompt assembly (`FORMATTING_GUIDE` + `SYSTEM_PROMPT` + `VOICE_MODE_SUFFIX`), system cache |
 | `services/chat_history.py` | Chat history persistence — interleaved text+tool per round |
-| `services/chat_tool_loop.py` | `run_chat_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
+| `services/chat_tool_loop.py` | `run_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
 | `services/boss_conversations.py` | Boss prompt-driven setup conversations (Gmail, Drive, Population Norms) |
 
 ### Backend Services — Integrations

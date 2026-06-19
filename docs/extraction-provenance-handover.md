@@ -1,8 +1,54 @@
 # Handover — Extraction, Field Provenance, the Research Feedback Loop & the Pigeonholing Problem
 
-**Date:** 2026-06-18
-**Status:** Backend implemented & ruff-clean. Frontend card rendering in progress (separate AI). Not yet stress-tested end-to-end — needs a DB purge + re-upload pass. **Pigeonholing audit started, cross-cutting refactor identified — see Section "The Pigeonholing Problem."**
-**Read alongside:** `CLAUDE.md` Rules 2 (SSOT), 14 (Quick Data First), 16 (Chat Tool Consolidation), 27 (TrackedEntity — three names for one process), 29 (Procurement), 31 (Thin Wrappers), **Rule 32 (Progressive Enhancement + Field Provenance)**, and the memory note `document-schema-registry-ssot.md`.
+**Original date:** 2026-06-18
+**Updated:** 2026-06-19 — **Pigeonholing refactor COMPLETE.** See "Session 2026-06-19" below.
+**Status:** Backend refactored. Frontend provenance rendering added. Ready for DB purge + restart.
+**Read alongside:** `CLAUDE.md` Rules 2, 16, 27, 29, 31, 32, and the memory note `document-schema-registry-ssot.md`.
+
+---
+
+## Session 2026-06-19 — Pigeonholing Refactor Complete
+
+### All pigeonholing items resolved
+
+| # | Item | Status |
+|---|------|--------|
+| 1 | Build/merge forks (`document_lifecycle.py`) | ✅ `_build_tracked_row` + `_merge_tracked_row` (7→2 functions) |
+| 2 | Read/output forks (`health_data.py`) | ✅ 6 generic functions keyed by `TRACKED_DOMAINS` (18→6) |
+| 3 | `direct_fields`/`blankable_fields` tuples | ✅ Registry-derived via `update_field_split()` |
+| 4 | Domain branches (`chat_tracked.py`) | ✅ Already config-driven |
+| 5 | Thin forks (pkey/group_key) | ✅ Collapsed into generic helpers |
+| 6 | Procurement field drilling | ✅ Entity-agnostic: `ProductCriteria.item_name`, `_entity_alias_map`, `kind` param |
+| 7 | Research module boilerplate | ✅ 3 files → `research_service.py` + 3 deleted shims |
+| 8 | Scorecard `_stack_score`/`_medications_score` | ✅ → `_entity_score(kind)` |
+| 9 | Nuggets 3 parallel blocks | ✅ → 1 generic loop over `TRACKED_DOMAINS` |
+| 10 | `chat_completeness` supplement-only | ✅ → all 3 domains get gap checks |
+| 11 | `main.py` `_sweep_*_safe` ×3 | ✅ → 1 dispatch loop |
+| 12 | Autocomplete naming mess | ✅ `research_seed`→`suggest_service`, all `autocomplete`→`suggest` (config/API/DB) |
+| 13 | Provenance naming | ✅ `PROVENANCE_ESTIMATED`→`PROVENANCE_INFERRED` |
+| 14 | File naming cleanup | ✅ `nuggets`→`dashboard_nuggets`, `context`→`brain_context`, `scorecard`→`health_scorecard`, `llm_usage`→`llm_telemetry`, `document_sync`→`document_lifecycle`, `processing_hub`→`progress_hub`, `tool_loop`→`chat_tool_loop`, `system_documents`→`legal_documents` |
+| 15 | Rule 8 simplification | ✅ Guess everything, tag guesses in `inferred[]`, no clinical carve-outs |
+| 16 | Frontend render-by-provenance | ✅ Card-level: dim/italic with `~` for inferred values. `provClass()` utility. |
+
+### New files created
+- `services/tracked_domains.py` — shared SSOT config for all 3 tracked domains
+- `services/research_service.py` — unified research engine (replaces 3 per-domain files)
+- `services/suggest_service.py` — renamed from `research_seed.py`
+
+### Files deleted
+- `services/research_supplement.py`, `research_medication.py`, `research_diagnosis.py` — replaced by `research_service.py`
+
+### Remaining (future work)
+- **Universalize provenance to metrics and document `extracted_data`** — helpers are domain-agnostic, just need applying at those write paths
+- **Document-level provenance rendering in DocumentViewer** — currently only card-level
+- **`METRIC_ROW_COLUMNS`** — still a hand-tuple in `metric_normalizer.py`, could be registry-derived
+- **Back-of-bottle procurement extraction** — iHerb product pages as ground truth
+
+### Breaking changes (needs DB purge + .env update)
+- `autocomplete_cache` table → `suggest_cache`
+- `LLM_AUTOCOMPLETE` config → `LLM_SUGGEST`, `AUTOCOMPLETE_*` → `SUGGEST_*`
+- `/autocomplete` API route → `/suggest`
+- `PROVENANCE_ESTIMATED` → `PROVENANCE_INFERRED` (DB values changed from `"estimated"` to `"inferred"`)
 
 ---
 
