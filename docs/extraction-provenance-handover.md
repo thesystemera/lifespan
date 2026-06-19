@@ -1,12 +1,24 @@
-# Handover — Extraction, Field Provenance & the Research Feedback Loop
+# Handover — Extraction, Field Provenance, the Research Feedback Loop & the Pigeonholing Problem
 
 **Date:** 2026-06-18
-**Status:** Backend implemented & ruff-clean. Frontend card rendering in progress (separate AI). Not yet stress-tested end-to-end — needs a DB purge + re-upload pass.
-**Read alongside:** `CLAUDE.md` Rules 14 (Quick Data First), 16 (Chat Tool Consolidation), 27 (TrackedEntity), 29 (Procurement), 31 (Thin Wrappers), and the new **Rule 32 (Progressive Enhancement + Field Provenance)**, plus the memory note `document-schema-registry-ssot.md`.
+**Status:** Backend implemented & ruff-clean. Frontend card rendering in progress (separate AI). Not yet stress-tested end-to-end — needs a DB purge + re-upload pass. **Pigeonholing audit started, cross-cutting refactor identified — see Section "The Pigeonholing Problem."**
+**Read alongside:** `CLAUDE.md` Rules 2 (SSOT), 14 (Quick Data First), 16 (Chat Tool Consolidation), 27 (TrackedEntity — three names for one process), 29 (Procurement), 31 (Thin Wrappers), **Rule 32 (Progressive Enhancement + Field Provenance)**, and the memory note `document-schema-registry-ssot.md`.
 
 ---
 
-## The premise (the thing to preserve)
+## CRITICAL — The Architect's Ethos (the thing to preserve, stated plainly)
+
+> We are not writing a thousand different rules for a bunch of different JSON files. We are building an architecture that is robust enough to throw it messy data and have it essentially repair itself and improve where it feels it may be missing something. Everything is metadata. One engine iterates the registry. Per-field/per-domain differences are **data**, never branches.
+
+Key corollaries:
+
+- **Document is SSOT.** Every health event → HealthDocument. Append-only. User/AI "edits" of a tracked entity are *new facts written onto the document* (with provenance), not direct mutations of a separate record. The tracker is a **materialized projection** folded from documents by provenance precedence — it is a cache, rebuildable by design, never independent truth.
+- **Everything has provenance OR nothing has it.** `field_provenance` is the universal per-field confidence layer. No special-cased `started_at_confident` or per-field confidence knobs. If a value exists, it carries its source; consumers derive confidence by reading the provenance map.
+- **The AI fills the fields, not hardcoded constants.** No `SUPPLEMENT_DELIVERY_LAG_DAYS`. The extractor infers what it can (Rule 8), marks guesses in `inferred`, and provenance downgrades those to `estimated`. The system doesn't write per-field/per-domain estimation math — the registry defines the fields, the AI populates them, provenance records trust.
+- **Separate fields, never downstream filters.** When two concepts share a field (chemical form vs delivery format vs route), split them in the registry so the AI sorts them at extraction. Consumers pick the column they need — no hardcoded regex/keyword filters to strip things.
+- **Three names for one process.** Supplements/medications/diagnoses are one engine with per-domain metadata. A function named `_supplement_*` is a red flag — it should be `_tracked_*` keyed by kind.
+
+### The premise (the thing to preserve)
 
 The system is **optimistic / progressive enhancement**: extract the best guess now, let research/autocorrect and the user improve it later. Extraction is *allowed* to be incomplete or wrong because two feedback loops fix it:
 
@@ -91,6 +103,73 @@ Every stored value on the three tracker types now records its source.
    - Clinical values (med prescribed dose, diagnosis severity, metric value) stay conservative — never guessed.
 4. **Universalize provenance + estimation to metrics and document-level fields** (see item 2) — apply the same generic helpers, no per-field special-casing.
 5. **Future: back-of-bottle procurement extraction** — iHerb product pages expose the supplement-facts panel and "take N daily". That's *ground truth* that could replace guesses for stack items (dose, frequency) via the same feedback-loop premise. Separate, larger effort.
+
+---
+
+## The Pigeonholing Problem — Full Audit (2026-06-18)
+
+The registry unified **field definitions** (descriptions, types, surfaces), but **field behavior** (build, merge, output, supply, grouping) is still forked per-domain hand-written code. This session we even *added* to those forks. The following is a complete inventory of every soft-roof pigeonhole in the backend, with counts, locations, and the target architecture that collapses them.
+
+### 🔢 Quantified Forking (the numbers)
+
+| Fork type | File | Count | Description |
+|-----------|------|-------|-------------|
+| Build/merge forks | `document_sync.py` | 7 | `_build_{supplement,medication,diagnosis}_row` + `_merge_{supplement,medication,diagnosis}_row` + `_merge_supply` |
+| Read/output forks | `routers/health_data.py` | 14 | `_{supplement,medication,diagnosis}_{pkey,row_dict,supply,group_key}` + `_merge_{supplement,medication,diagnosis}_entries` |
+| Domain branches | `chat_tools/chat_tracked.py` | 4 | `if domain["supply"]`, `if domain["has_active"]`, `if domain["date_mode"] == "supply"/"event"`, `if domain["stop_creates_doc"]` |
+| Hand-listed field tuples | `routers/health_data.py` | 3 sets | `direct_fields`/`blankable_fields` tuples in the three update functions — these map directly to update-surface registry fields but are hand-copied |
+| Hardcoded field-name branches in logic paths | `document_sync.py` | ~208 refs | Field names in attribute, merge, and builder logic |
+| `stopped_at`-specific logic | across 3 files | ~40 refs | Hardcoded active/supply/stopped semantics |
+| Procurement field-specific refs | `procurement/service.py`, `ranking.py` | ~85 refs | `.supplement_name`, `.canonical_key`, `.form`, `.dose_mg` drilled into procurement criteria/states |
+| Thin forks (pkey/group\_key) | `routers/health_data.py` | 3 per domain | Trivially generic — one engine over the config's name field + active\_py |
+| Metric columns | `metric_normalizer.py` | 1 hand-tuple | `METRIC_ROW_COLUMNS` — would benefit from the same registry treatment |
+
+### 🧠 Analysis — why forking happened (and why it's the wrong abstraction)
+
+The tracker tables (`SupplementStack`, `MedicationStack`, `DiagnosisList`) became **independent stores** instead of materialized projections. Promotion writes directly to them via per-domain builders; edits mutate them directly via per-domain update handlers. Because the tracker lives alongside the document instead of *being derived from* all documents, every behavior (build, merge, group, output) needs a separate fork.
+
+**What makes this the right abstraction:**
+
+- Document is the SSOT. Every health event → HealthDocument. Append-only.
+- Tracked entity "edits" (a user correcting a dose, the AI setting a start date) are **new facts written onto a document** — `create_health_document(extracted_data={dose_mg:..., provenance: user})` — not mutations of a separate table.
+- The "current value" of any field for a tracked entity = **fold all documents that mention that entity by canonical_key, take the highest-trust provenance value per field**.
+- The tracker table survives as a **materialized cache** rebuileable from documents — never independent truth. Read paths project from it; writes go through the document.
+
+### 🎯 Target Architecture — One Engine, Behavior as Registry Metadata
+
+Extend `FieldSpec` with behavior metadata. Don't worry about the exact schema yet — the point is the principle:
+
+- **merge** strategy: `fill` (first non-blank wins) | `newest` (supply fields) | `earliest` (diagnosis date) | `append` (notes) | `identity` (canonical — not provenance-tracked) | `computed` (supply/run-out — read-time only, never stored)
+- **default** value: e.g. `frequency="daily"`, `status="active"`
+
+Then the ~27 forked functions become **four generic, registry-driven functions:**
+
+1. `build_tracked_row(kind, item, provenance)` → iterates the registry, applies defaults, stamps provenance. One call for supplements/medication/diagnosis/metrics/anything.
+2. `merge_tracked_row(kind, existing_row, incoming_item)` → iterates the registry, applies merge strategy + provenance precedence. One call.
+3. `tracked_row_dict(kind, row, preview)` → iterates the registry's output-surface fields, serializes. One call.
+4. `resolve_computed_fields(kind, values, provenance)` → supply/run-out computed at read-time from the folded values.
+
+`TRACKED_DOMAINS` config already encapsulates per-domain differences (name_field, active_py, supply, date_mode, frequency_default). The builder/merger/output-functions become one engine that reads *both* the registry field specs *and* the domain config — zero per-domain code.
+
+**Feed the supply/nuggets/scorecard layer from the folded projection, not from raw tracker table queries.** Because the tracker becomes a cache, read-time computed fields (supply status via `compute_supply_status`) continue as-is — they just read the folded values.
+
+**Procurement** already reads the stack directly (not the router's grouped output), so it's aligned with the target — it just hard-compiles supplement field names. Those should become keyed accessors.
+
+### 🛑 Known Soft-Roof Pigeonholes (not yet fixed — prioritized)
+
+1. **🔴 Build/merge forks** (`document_sync.py` — 7 functions, ~3 per domain × 2): the most egregious. Every new field or default change needs 3 edits. Fix: one `build_tracked_row` + one `merge_tracked_row` over the registry + domain config.
+2. **🔴 Read/output forks** (`routers/health_data.py` — 14 functions): every field added needs 3 `_*_row_dict` updates + 3 `_merge_*_entries` updates. Fix: one `tracked_row_dict` + `group_and_output` (already generic).
+3. **Orange — `direct_fields`/`blankable_fields` tuples** (`health_data.py` update handlers): these map directly to registry update-surface fields. Drift caught at boot (startup asserts), but they're hand-maintained. Should derive from `surface_field_names("update")`.
+4. **Orange — Domain branches in `chat_tracked.py`** (4 branches): each branch is a config flag (`supply`, `has_active`, `date_mode`, `stop_creates_doc`), which is already *data in TRACKED_DOMAINS*. The branching is legitimate — keep the flags, deduplicate the execution paths.
+5. **Yellow — Thin forks** (pkey, group\_key): one generic `_tracked_pkey` + `_tracked_group_key` over the config's `name_field` and `active_py`.
+6. **Yellow — Procurement supplement field drilling** (~85 refs): supplement-specific field accessors scattered in procurement. Should use a typed config or keyed dict access pattern so procuring a medication works by swapping the config, not copying the module.
+7. **Yellow — `METRIC_ROW_COLUMNS`** hand-tuple in `metric_normalizer.py`: same registry-derivation treatment.
+8. **Green — Thin-chat domain config branches** (`_finalize_create_dates`, `_stop_document`): the domain config flags already differentiate these; the branching is legitimate. Low priority, already clean.
+9. **✅ Resolved — `find_canonical` substring fallback, `chat_completeness` hand-list, `delivery_format` leak, boss-prose mojibake, AGENTS.md.**
+
+### Key design decision already made (2026-06-18)
+
+**`SUPPLEMENT_DELIVERY_LAG_DAYS` was added then immediately removed.** This is the textbook pigeonholing we're fighting — a hardcoded config constant for one field on one domain, redundant with the AI's best-effort inference (Rule 8) and provenance layer. **The rule going forward: the registry defines the fields, the AI populates them, provenance records trust. No per-field estimation math in code.**
 
 ---
 
