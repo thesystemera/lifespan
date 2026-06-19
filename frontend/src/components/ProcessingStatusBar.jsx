@@ -6,7 +6,7 @@ const CSS = `
 .job-toast{background:rgba(18,25,45,.8);backdrop-filter:blur(16px);border:1px solid var(--border-visible);border-radius:var(--radius);box-shadow:var(--shadow-lg);animation:ls-slide-up .25s ease;pointer-events:auto;transition:transform .2s ease,opacity .2s ease;overflow:hidden;display:flex;flex-direction:row;padding:0}
 .job-toast.done{opacity:.85}
 .job-toast-thumb{flex-shrink:0;width:56px;display:flex;align-items:center;justify-content:center;color:#fff}
-.job-toast-body{flex:1;min-width:0;padding:.75rem 1rem .75rem 0}
+.job-toast-body{flex:1;min-width:0;padding:.75rem 1rem .75rem .85rem}
 .job-toast-header{display:block;margin-bottom:.25rem}
 .job-toast-name{font-size:.85rem;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .job-toast-stage{font-size:.73rem;color:var(--text-secondary);line-height:1.4;margin-bottom:.25rem;overflow:hidden;text-overflow:ellipsis}
