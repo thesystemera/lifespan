@@ -182,13 +182,23 @@ async def ingest_document_bytes(
             "pdfs": len(pdfs),
             "text_length": len(text or ""),
         })
-    extracted = await process_multimodal(
-        text=text, images=images, pdfs=pdfs,
-        user_id=user_id, db=db,
-        on_llm_activity=on_llm_activity,
-        on_tool_start=on_tool_start,
-        on_tool_end=on_tool_end,
-    )
+    try:
+        extracted = await process_multimodal(
+            text=text, images=images, pdfs=pdfs,
+            user_id=user_id, db=db,
+            on_llm_activity=on_llm_activity,
+            on_tool_start=on_tool_start,
+            on_tool_end=on_tool_end,
+        )
+    except (ValueError, RuntimeError, OSError, TimeoutError) as e:
+        logger.exception("Extraction failed for document — saving without AI extraction")
+        extracted = {
+            "document_category": "other",
+            "confidence": 0.0,
+            "raw_summary": f"AI extraction unavailable: {e}",
+            "_error": str(e),
+            "_meta": {"extraction_failed": True},
+        }
     if emit:
         await emit("extraction_completed", {})
 
