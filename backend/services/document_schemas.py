@@ -95,9 +95,11 @@ CATEGORY_REGISTRY: dict[str, dict[str, Any]] = {
         "label": "GP Notes", "icon": "NotepadText", "color": "#64748b", "tier": "base",
         "arrays": ("diagnoses", "recommendations", "appointments"),
         "guidance": (
-            "GP consultation notes. Fill `diagnoses` for conditions discussed, "
-            "`recommendations` for any plan items, and `appointments` for follow-ups. "
-            "Symptoms and examination findings go in `raw_summary`."
+            "GP consultation notes. Fill `diagnoses` for EVERY condition discussed or "
+            "referenced — capture the diagnosis name even if status/severity aren't stated "
+            "(leave those null). Fill `recommendations` for any plan items, and "
+            "`appointments` for follow-ups. Symptoms and examination findings go in "
+            "`raw_summary`."
         ),
     },
     "discharge_summary": {
@@ -124,9 +126,12 @@ CATEGORY_REGISTRY: dict[str, dict[str, Any]] = {
         "arrays": ("diagnoses", "medications", "contacts", "appointments"),
         "guidance": (
             "Health-related emails, letters, messages. Fill `raw_summary` with the "
-            "key content. Fill `diagnoses` for any conditions mentioned, `medications` "
-            "for any prescriptions referenced. Fill `contacts` if a healthcare provider "
-            "is identified. Fill `appointments` if scheduling is involved."
+            "key content. Fill `diagnoses` for EVERY condition referenced — even in passing, "
+            "even if it's not the main topic. A GP letter saying 'X has MCAS due to mould "
+            "exposure' IS mentioning MCAS — capture it. Set status='active' if ongoing, "
+            "'suspected' if uncertain, or null if unknown. Fill `medications` for any "
+            "prescriptions referenced. Fill `contacts` if a healthcare provider is "
+            "identified. Fill `appointments` if scheduling is involved."
         ),
     },
     "other": {
@@ -696,7 +701,8 @@ If the content is NOT clearly health-related (personal photos, selfies, memes, r
 1. Pick the BEST primary category for `document_category`.
 2. ALSO populate `document_categories` with EVERY category this document touches. A discharge summary commonly has labs + meds + diagnoses + a follow-up appointment, so document_categories should include `discharge_summary`, `lab_results`, `medication`, and `appointment`. Use ONLY values from the Base Categories list above.
 3. Set confidence based on how clearly it matches (0.6-1.0 for obvious matches, 0.3-0.6 for ambiguous).
-4. Extract ALL health-relevant information into the `extracted` arrays — fill multiple arrays when the document warrants it. Extract EVERY distinct item/line — never skip, merge, or omit one, even if some fields are unknown; the array counts must match what the document shows. Only extract what is explicitly stated — never infer diagnoses, conditions, or medications from other data points like lab values or vital signs. Abnormal values belong in `metrics.flag`, not in inferred diagnoses.
+4. Extract ALL health-relevant information into the `extracted` arrays. Fill multiple arrays when the document warrants it. Extract EVERY distinct item/line — never skip, merge, or omit one, even if some fields are unknown; the array counts must match what the document shows. If the document mentions a condition, medication, or supplement — capture it. Set unknown fields to null rather than skipping the item.
+4b. Do NOT invent diagnoses from lab values or vital signs alone. High blood sugar is a `metrics.flag`, not an invented diabetes diagnosis. But when the document TEXT discusses a condition — a GP letter stating 'MCAS', a discharge summary listing 'Type 2 Diabetes', a medication prescribed for a specific reason — that IS explicitly stated and MUST be captured.
 5. Use ISO 8601 dates (YYYY-MM-DD). Infer when possible — never omit dates entirely.
 6. Use null for missing values — never omit keys.
 7. Medical shorthand: `?Condition` or `Condition/?Condition` means suspected/query. Extract the base condition name and set status to "suspected" to capture uncertainty.
