@@ -2,6 +2,7 @@ import { memo, useMemo } from 'react'
 import { Mic, Keyboard, Check, X, Upload, UserCog, Brain, Zap, Sparkles, Bookmark, Wrench, Archive } from 'lucide-react'
 import MarkdownRenderer from '../design-language/MarkdownRenderer'
 import DocThumbnail from '../design-language/DocThumbnail'
+import { getStageMeta } from '../design-language/theme'
 
 const EXAMPLES = [
   { label: '"How were my steps in 2024 vs 2025?"', text: 'How were my steps in 2024 vs 2025?' },
@@ -320,10 +321,12 @@ function StreamingEvents({ events }) {
         }
         if (event.type === 'thinking') {
           const title = thinkingTitle(event.text)
+          const thinkingMeta = getStageMeta('thinking')
+          const ThinkIcon = thinkingMeta?.icon
           return (
             <div key={event.id} className="stream-event-row thinking">
               <details className="stream-event-bubble stream-thinking-segment thinking-block">
-                <summary><span>Thinking</span><strong key={title}>{title}</strong></summary>
+                <summary>{ThinkIcon && <ThinkIcon size={14} className="stream-event-icon" style={{ color: thinkingMeta?.color }} />}<span>Thinking</span><strong key={title}>{title}</strong></summary>
                 <div className="thinking-content"><MarkdownRenderer content={event.text} /></div>
               </details>
             </div>

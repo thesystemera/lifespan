@@ -1,4 +1,12 @@
 import { statusForAction, sortGroupItems, titleFromGroup, summaryForGroup, getStageLabel, getJobProgress } from '../utils/processing'
+import { getStageMeta } from '../design-language/theme'
+
+function StageIcon({ stage }) {
+  const meta = getStageMeta(stage)
+  if (!meta) return null
+  const Icon = meta.icon
+  return <Icon size={14} className="job-stage-icon" style={{ color: meta.color }} />
+}
 
 export default function ProcessingStatusBar({ actions, connected: _connected }) {
   const visible = actions
@@ -41,7 +49,7 @@ export default function ProcessingStatusBar({ actions, connected: _connected }) 
             <div className="job-toast-header">
               <span className="job-toast-name">{name}</span>
             </div>
-            {stage && <div className="job-toast-stage">{stage}</div>}
+            {stage && <div className="job-toast-stage"><StageIcon stage={stage} />{stage}</div>}
             <div className="job-toast-bar">
               <div
                 className={`job-toast-fill ${status}`}
@@ -55,7 +63,7 @@ export default function ProcessingStatusBar({ actions, connected: _connected }) 
                   return (
                     <div className={`job-toast-row ${j._status}`} key={j.id}>
                       <span className="job-toast-row-name">{j.title || j.filename}</span>
-                      {rowStage && <span className="job-toast-row-stage">{rowStage}</span>}
+                      {rowStage && <span className="job-toast-row-stage"><StageIcon stage={rowStage} />{rowStage}</span>}
                     </div>
                   )
                 })}

@@ -7,6 +7,7 @@ import {
   CalendarCheck, UserRound, PillBottle, FileImage, FileSpreadsheet,
   FileType, FileJson, FileCode, FileArchive, Paperclip, CircleAlert,
   Microscope, Archive, Link, Database, ShoppingCart, BookmarkPlus,
+  Wrench, Shield, RefreshCw, HardDrive, FileSearch,
 } from 'lucide-react'
 
 import Lungs from './icons/Lungs'
@@ -25,6 +26,7 @@ const ICONS = {
   FolderOpen, Gem, Heart, HeartPulse, Hospital, Link, Mail, Microscope, Moon,
   NotepadText, Paperclip, Pill, PillBottle, Plug, Scale, SearchCheck,
   ShoppingCart, BookmarkPlus, Sparkles, Stethoscope, Syringe, TestTubes, TriangleAlert, UserRound, Watch,
+  Wrench, Shield, RefreshCw, HardDrive, FileSearch,
   Zap, Kidney, Liver, Lungs, Meditation, Ring, Thyroid, XRay,
 }
 
@@ -300,6 +302,27 @@ export function getCategoryIcon(id) {
 
 export function getCategoryColor(id) {
   return getCategory(id).color
+}
+
+const STAGE_META = {
+  thinking:   { icon: Brain,       label: 'Thinking',   color: '#a78bfa' },
+  tools:      { icon: Wrench,      label: 'Tool use',   color: '#f59e0b' },
+  redaction:  { icon: Shield,      label: 'Redacting',  color: '#64748b' },
+  extraction: { icon: FileSearch,  label: 'Extracting', color: '#3b82f6' },
+  upload:     { icon: HardDrive,   label: 'Saving',     color: '#10b981' },
+  sync:       { icon: RefreshCw,   label: 'Syncing',    color: '#06b6d4' },
+}
+
+export function getStageMeta(stage) {
+  if (!stage) return null
+  const s = String(stage).toLowerCase()
+  if (s.startsWith('thinking')) return STAGE_META.thinking
+  if (s.includes('tool') || s.includes('using tools')) return STAGE_META.tools
+  if (s.includes('redact')) return STAGE_META.redaction
+  if (s.includes('extract')) return STAGE_META.extraction
+  if (s.includes('upload') || s.includes('saving') || s.includes('save')) return STAGE_META.upload
+  if (s.includes('sync')) return STAGE_META.sync
+  return null
 }
 
 const NAME_PALETTE = [

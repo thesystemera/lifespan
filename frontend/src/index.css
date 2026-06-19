@@ -1140,6 +1140,8 @@ label {
 }
 .job-toast.done .job-toast-stage { color: var(--success); }
 .job-toast.failed .job-toast-stage { color: var(--danger); }
+.job-stage-icon{flex-shrink:0;margin-right:.3rem;vertical-align:middle}
+.job-toast-row .job-stage-icon{width:12px;height:12px}
 .job-toast-bar {
   height: 3px;
   background: var(--surface-raised);
