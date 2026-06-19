@@ -326,12 +326,19 @@ export function getStageMeta(stage) {
 }
 
 const ACTION_META = {
-  delete:   { icon: Trash2,   label: 'Deleting',  color: '#ef4444' },
-  create:   { icon: Plus,     label: 'Creating',  color: '#10b981' },
-  update:   { icon: Pencil,   label: 'Updating',  color: '#3b82f6' },
-  upload:   { icon: HardDrive, label: 'Uploading', color: '#10b981' },
-  sync:     { icon: RefreshCw, label: 'Syncing',  color: '#06b6d4' },
-  generate: { icon: Sparkles, label: 'Generating', color: '#f59e0b' },
+  delete:     { icon: Trash2,    label: 'Deleting',     color: '#ef4444' },
+  remove:     { icon: Trash2,    label: 'Removing',     color: '#ef4444' },
+  create:     { icon: Plus,      label: 'Creating',     color: '#10b981' },
+  update:     { icon: Pencil,    label: 'Updating',     color: '#3b82f6' },
+  save:       { icon: Pencil,    label: 'Saving',       color: '#3b82f6' },
+  toggle:     { icon: Pencil,    label: 'Updating',     color: '#3b82f6' },
+  upload:     { icon: HardDrive, label: 'Uploading',    color: '#10b981' },
+  sync:       { icon: RefreshCw, label: 'Syncing',      color: '#06b6d4' },
+  disconnect: { icon: Plug,      label: 'Disconnecting',color: '#64748b' },
+  generate:   { icon: Sparkles,  label: 'Generating',   color: '#f59e0b' },
+  process:    { icon: Zap,       label: 'Processing',   color: '#8b5cf6' },
+  error:      { icon: TriangleAlert, label: 'Error',    color: '#ef4444' },
+  done:       { icon: CircleCheckBig, label: 'Complete', color: '#10b981' },
 }
 
 export function getActionMeta(action) {

@@ -40,10 +40,14 @@ const CSS = `
 `
 const inject = createCSSInjector(CSS)
 
-function ToastThumb({ stage, action, isGroup }) {
+function ToastThumb({ stage, action, status, isGroup }) {
   const actionMeta = getActionMeta(action)
   const stageMeta = getStageMeta(stage)
-  const meta = actionMeta || stageMeta
+  let meta = actionMeta || stageMeta
+  if (!meta) {
+    if (status === 'failed' || status === 'error') meta = getActionMeta('error')
+    else if (status === 'done') meta = getActionMeta('done')
+  }
   if (!meta) return null
   const Icon = meta.icon
   return (
@@ -92,7 +96,7 @@ export default function ProcessingStatusBar({ actions, connected: _connected }) 
 
         return (
           <div key={key} className={`job-toast ${status} toast-${variant}${status !== 'active' ? ' toast-flash' : ''}${isGroup ? ' grouped' : ''}`}>
-            <ToastThumb stage={stage} action={primary.action} isGroup={isGroup} />
+            <ToastThumb stage={stage} action={primary.action} status={status} isGroup={isGroup} />
             <div className="job-toast-body">
               <div className="job-toast-header">
                 <span className="job-toast-name">{name}</span>
