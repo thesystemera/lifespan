@@ -499,8 +499,6 @@ def _incoming_sources(item: dict) -> dict:
     return item.get("_field_provenance") or {}
 
 def _downgrade_inferred(prov: dict, item: dict) -> None:
-    """Fields the extractor guessed (listed in item['inferred']) are estimates, not read facts —
-    downgrade their provenance from extracted to estimated so research/user can still improve them."""
     for field in (item.get("inferred") or []):
         if prov.get(field) == PROVENANCE_EXTRACTED:
             prov[field] = PROVENANCE_ESTIMATED
