@@ -3,7 +3,7 @@ from sqlalchemy.dialects.postgresql import JSONB, BYTEA
 
 from db.database import Base
 
-class AutocompleteCache(Base):
+class SuggestCache(Base):
     __tablename__ = "autocomplete_cache"
 
     query_hash = Column(Text, primary_key=True)

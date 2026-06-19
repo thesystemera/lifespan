@@ -21,7 +21,7 @@ from core.background import spawn
 from services.llm_service import LLMTask, llm_generate, get_system_cache
 from db.database import async_session_maker
 from models import health_record as health_models
-from models.suggest import AutocompleteCache
+from models.suggest import SuggestCache
 from services import logger
 from services.health_utils import normalise_name
 from services.semantic_cache import embed_text, match_semantic, md5_hex, trigram_similarity
@@ -231,7 +231,7 @@ class SuggestService:
     async def _load_cache_from_db(self):
         try:
             async with async_session_maker() as db:
-                result = await db.execute(select(AutocompleteCache))
+                result = await db.execute(select(SuggestCache))
                 rows = result.scalars().all()
                 for row in rows:
                     self.cache[row.query_hash] = {
@@ -532,7 +532,7 @@ class SuggestService:
             await self._get_index(category).add_async(query_hash, embedding)
 
         try:
-            stmt = pg_insert(AutocompleteCache).values(
+            stmt = pg_insert(SuggestCache).values(
                 query_hash=query_hash,
                 query_text=query,
                 category=category,
@@ -692,8 +692,8 @@ class SuggestService:
             try:
                 async with async_session_maker() as db:
                     result = await db.execute(
-                        select(AutocompleteCache).where(
-                            AutocompleteCache.query_hash == query_hash
+                        select(SuggestCache).where(
+                            SuggestCache.query_hash == query_hash
                         )
                     )
                     row = result.scalar_one_or_none()
@@ -766,7 +766,7 @@ class SuggestService:
             await self._get_index(category).add_async(query_hash, embedding)
 
         try:
-            stmt = pg_insert(AutocompleteCache).values(
+            stmt = pg_insert(SuggestCache).values(
                 query_hash=query_hash,
                 query_text=norm,
                 category=category,
