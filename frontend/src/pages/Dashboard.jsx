@@ -234,7 +234,9 @@ export default function Dashboard() {
   const otherCount = useMemo(() => allDocuments.filter((d) => d.extracted_data?._other_flag).length, [allDocuments])
 
   const deleteAllDocuments = async () => {
-    const ok = await confirm({ message: `Permanently delete ALL ${allDocuments.length} documents? This cannot be undone.` })
+    const deletable = allDocuments.filter((d) => d.document_space !== 'system')
+    if (deletable.length === 0) return
+    const ok = await confirm({ message: `Permanently delete ALL ${deletable.length} document${deletable.length === 1 ? '' : 's'}? This cannot be undone.` })
     if (!ok) return
     try {
       await mutateAction({
@@ -242,11 +244,11 @@ export default function Dashboard() {
         entity: 'document',
         id: 'all',
         action: 'delete',
-        label: `${allDocuments.length} documents`,
+        label: `${deletable.length} documents`,
         scopes: DOCUMENT_MUTATION_SCOPES,
         request: async () => {
           const failures = []
-          for (const doc of allDocuments) {
+          for (const doc of deletable) {
             try {
               await api.delete(`/documents/${doc.id}`)
               removeDocumentCascade(doc.id)
@@ -255,7 +257,7 @@ export default function Dashboard() {
             }
           }
           if (failures.length > 0) throw new Error(`Failed to delete ${failures.length} document${failures.length === 1 ? '' : 's'}`)
-          return { deleted: allDocuments.length }
+          return { deleted: deletable.length }
         },
         onSuccess: () => {
           setAllDocuments([])
