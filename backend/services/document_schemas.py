@@ -688,28 +688,20 @@ def build_extraction_contract() -> str:
     return f"""## Base Categories (choose the closest)
 {cats}
 
-## CRITICAL - Reject Non-Health Content
-If the content is NOT clearly health-related (personal photos, selfies, memes, receipts unrelated to health, random screenshots, landscapes, pets, etc.), you MUST:
-- Set document_category to "other"
-- Set document_categories to []
-- Set document_subcategory to "non_health"
-- Set confidence to 0.0
-- Set ALL extracted fields to empty arrays / nulls
-- Set raw_summary to "This does not appear to be a health-related document."
+If the content is NOT health-related, set document_category to "other", document_categories to [], confidence to 0.0, all extracted arrays to empty, and raw_summary to "This does not appear to be a health-related document."
 
 ## For Health-Related Content
 1. Pick the BEST primary category for `document_category`.
-2. ALSO populate `document_categories` with EVERY category this document touches. A discharge summary commonly has labs + meds + diagnoses + a follow-up appointment, so document_categories should include `discharge_summary`, `lab_results`, `medication`, and `appointment`. Use ONLY values from the Base Categories list above.
-3. Set confidence based on how clearly it matches (0.6-1.0 for obvious matches, 0.3-0.6 for ambiguous).
-4. Extract ALL health-relevant information into the `extracted` arrays. Fill multiple arrays when the document warrants it. Extract EVERY distinct item/line — never skip, merge, or omit one, even if some fields are unknown; the array counts must match what the document shows. If the document mentions a condition, medication, or supplement — capture it. Set unknown fields to null rather than skipping the item.
-4b. Do NOT invent diagnoses from lab values or vital signs alone. High blood sugar is a `metrics.flag`, not an invented diabetes diagnosis. But when the document TEXT discusses a condition — a GP letter stating 'MCAS', a discharge summary listing 'Type 2 Diabetes', a medication prescribed for a specific reason — that IS explicitly stated and MUST be captured.
-5. Use ISO 8601 dates (YYYY-MM-DD). Infer when possible — never omit dates entirely.
+2. ALSO populate `document_categories` with EVERY category this document touches. Use ONLY values from the Base Categories list above.
+3. Set confidence (0.6-1.0 for obvious matches, 0.3-0.6 for ambiguous).
+4. Extract ALL health information into the `extracted` arrays. Fill EVERY array the document touches. Never skip an item because some fields are unknown — set those fields to null. The provenance system tracks where every value came from and lets the user or research correct guesses later.
+5. Use ISO 8601 dates (YYYY-MM-DD). Estimate when possible — never omit dates.
 6. Use null for missing values — never omit keys.
-7. Medical shorthand: `?Condition` or `Condition/?Condition` means suspected/query. Extract the base condition name and set status to "suspected" to capture uncertainty.
-8. When the document doesn't state a value but a sensible person could reasonably estimate it, fill in your best guess rather than leaving it null. List every field you estimated in an `inferred` array on that item, e.g. `"inferred": ["dose_mg", "frequency", "status"]`. The system tracks where every value came from — guesses are clearly marked and can be corrected later. If you genuinely have no idea, leave it null.
+7. Medical shorthand `?Condition` means suspected — extract the condition and set status to "suspected".
+8. When a value isn't stated but a reasonable person could estimate it, fill in your best guess. List guessed fields in an `inferred` array on that item. If you have no idea, leave it null.
 
-Never invent alternate keys for facts that already fit the schema. For visual documents, labels, screenshots, charts, tables, scans, product photos, handwritten notes, and embedded images can contain core facts. If an important field is missing or uncertain from the text layer, inspect the visual evidence before finalising.
-For medications and supplements, `name` is the clean common name the product is sold under — keep well-known abbreviations the product is marketed as (e.g. 'TMG', 'NAC', 'NMN', 'CoQ10'); only expand unclear receipt shorthand or truncations to that common name (e.g. 'Vit C' -> 'Vitamin C'). Do NOT convert a common name to its scientific/chemical name — the system resolves the scientific canonical name separately. For a single-ingredient item `name` is that ingredient's clean common name, never a receipt abbreviation. Put manufacturer/label names in `brand`; put pill/serving/container counts in `quantity`; put route/form words in `form`. Do not pack brand, dose, quantity, or marketing text into `name`. List every active in `ingredients` with its dose and unit exactly as labelled — a combo like Vitamin D3 + K2 gets one entry per active (D3 1000 IU, K2 45 mcg); a single-ingredient item gets one entry mirroring the name.
+For visual documents, inspect images and embedded content — core facts often live there, not in the text layer.
+For medications and supplements, `name` is the common name as sold (keep abbreviations like 'TMG', 'NAC'). Put brand/manufacturer in `brand`, counts in `quantity`, form/route words in `form`.
 
 ## Per-Category Guidance
 {guidance}
