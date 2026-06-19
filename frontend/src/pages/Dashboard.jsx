@@ -316,10 +316,11 @@ export default function Dashboard() {
       apply: (rawDocs) => {
         setAllDocuments(rawDocs)
         setDocuments(rawDocs.filter((d) => !d.extracted_data?._other_flag))
-        dataPresence.current.documents = rawDocs.length > 0
+        const userDocs = rawDocs.filter((d) => d.document_space !== 'system')
+        dataPresence.current.documents = userDocs.length > 0
         notifySectionData('section-documents', rawDocs.length > 0)
-        notifySectionData('section-reports', rawDocs.length > 0)
-        notifySectionData('section-insights', dataPresence.current.metrics || dataPresence.current.documents)
+        notifySectionData('section-reports', userDocs.length > 0)
+        notifySectionData('section-insights', dataPresence.current.metrics || userDocs.length > 0)
       },
     })
   }, [filterDeletedEntities, loadResource, notifySectionData])
@@ -329,10 +330,11 @@ export default function Dashboard() {
     const nextDocs = updateResource?.('documents', (current) => filterDeletedEntities('document', upsertDocument(current || [], doc))) || []
     setAllDocuments(nextDocs)
     setDocuments(nextDocs.filter((d) => !d.extracted_data?._other_flag))
-    dataPresence.current.documents = nextDocs.length > 0
+    const userDocs = nextDocs.filter((d) => d.document_space !== 'system')
+    dataPresence.current.documents = userDocs.length > 0
     notifySectionData('section-documents', nextDocs.length > 0)
-    notifySectionData('section-reports', nextDocs.length > 0)
-    notifySectionData('section-insights', dataPresence.current.metrics || dataPresence.current.documents)
+    notifySectionData('section-reports', userDocs.length > 0)
+    notifySectionData('section-insights', dataPresence.current.metrics || userDocs.length > 0)
   }, [filterDeletedEntities, isEntityDeleted, notifySectionData, updateResource])
 
   const removeDocumentCascade = useCallback((docId) => {
@@ -341,7 +343,8 @@ export default function Dashboard() {
     ) || []
     setAllDocuments(nextDocs)
     setDocuments(nextDocs.filter((d) => !d.extracted_data?._other_flag))
-    dataPresence.current.documents = nextDocs.length > 0
+    const userDocs = nextDocs.filter((d) => d.document_space !== 'system')
+    dataPresence.current.documents = userDocs.length > 0
     const nextMetrics = updateResource?.('metrics', (current) =>
       filterDeletedEntities(
         'document',
@@ -352,7 +355,7 @@ export default function Dashboard() {
     setMetrics(nextMetrics)
     dataPresence.current.metrics = nextMetrics.length > 0
     notifySectionData('section-documents', nextDocs.length > 0)
-    notifySectionData('section-reports', nextDocs.length > 0)
+    notifySectionData('section-reports', userDocs.length > 0)
     notifySectionData('section-metrics', nextMetrics.length > 0)
     notifySectionData('section-correlation', nextMetrics.length > 1)
     notifySectionData('section-insights', dataPresence.current.metrics || dataPresence.current.documents)
@@ -876,7 +879,7 @@ export default function Dashboard() {
         </Suspense>
       </AccordionSection>
 
-      <AccordionSection id="section-procurement" title="Procurement" icon={getCategory('procurement').icon} defaultExpanded={true} muted={false} glowKey={$('section-procurement').glowKey}>
+      <AccordionSection id="section-procurement" title="Procurement" icon={getCategory('procurement').icon} defaultExpanded={$('section-procurement').hasData} muted={!$('section-procurement').hasData} glowKey={$('section-procurement').glowKey}>
         <Suspense fallback={<LoadingState>Loading procurement...</LoadingState>}>
           <Procurement embedded />
         </Suspense>
