@@ -7,6 +7,7 @@ import {
   PRODUCT_FIELD_KEYS,
   buildTrackedFormDefaults,
   makeTrackedKey,
+  provClass,
   renderTrackedFields,
   trackedFormToPayload,
   trackedItemToForm,
@@ -99,11 +100,11 @@ const domain = {
   ),
   renderItemMeta: (m) => (
     <>
-      <span className="tracked-dose">
+      <span className={`tracked-dose ${provClass(m.field_provenance, 'dose_mg')}`}>
         {[m.brand, m.form, m.delivery_format, m.dose_mg ? `${m.dose_mg}mg` : '', m.frequency].filter(Boolean).join(' · ')}
       </span>
-      {m.prescriber && <span className="tracked-dose">{m.prescriber}</span>}
-      {m.reason && <span className="tracked-dose">For: {m.reason}</span>}
+      {m.prescriber && <span className={`tracked-dose ${provClass(m.field_provenance, 'prescriber')}`}>{m.prescriber}</span>}
+      {m.reason && <span className={`tracked-dose ${provClass(m.field_provenance, 'reason')}`}>For: {m.reason}</span>}
       {m.stopped_at && <SignalBadge tone="danger" variant="status" size="sm">Stopped {new Date(m.stopped_at).toLocaleDateString()}</SignalBadge>}
     </>
   ),

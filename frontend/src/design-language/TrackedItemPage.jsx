@@ -26,6 +26,10 @@ const CSS = `
 .tracked-dose{font-size:.78rem;color:var(--text-muted)}
 .tracked-notes{font-size:.75rem;color:var(--text-muted);margin-top:.35rem}
 .tracked-summary{font-size:.78rem;color:var(--text-secondary);margin-top:.4rem;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.prov-inferred{opacity:.6;font-style:italic}
+.prov-inferred::before{content:'~';margin-right:.15rem;font-size:.65rem;vertical-align:middle}
+.prov-default{opacity:.45;font-style:italic}
+.prov-researched{opacity:.85}
 .tracked-card-actions{display:flex;gap:.25rem;align-items:center;flex-shrink:0}
 `
 const injectSupp = createCSSInjector(CSS)

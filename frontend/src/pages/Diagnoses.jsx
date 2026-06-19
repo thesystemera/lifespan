@@ -3,7 +3,7 @@ import SignalBadge from '../design-language/SignalBadge'
 import MetaStrip from '../design-language/MetaStrip'
 import { getCategory } from '../design-language/theme'
 import TrackedItemPage from '../design-language/TrackedItemPage'
-import { makeTrackedKey } from '../design-language/TrackedFields'
+import { makeTrackedKey, provClass } from '../design-language/TrackedFields'
 
 function statusCategory(status) {
   switch (status) {
@@ -124,15 +124,15 @@ const domain = {
     <>
       <MetaStrip>
         {d.status && (
-          <SignalBadge variant="status" category={statusCategory(d.status)} size="sm">
+          <SignalBadge variant="status" category={statusCategory(d.status)} size="sm" className={provClass(d.field_provenance, 'status')}>
             {d.status}
           </SignalBadge>
         )}
         {d.severity && (
-          <SignalBadge tone={severityTone(d.severity)} variant="status" size="sm">{d.severity}</SignalBadge>
+          <SignalBadge tone={severityTone(d.severity)} variant="status" size="sm" className={provClass(d.field_provenance, 'severity')}>{d.severity}</SignalBadge>
         )}
       </MetaStrip>
-      {d.diagnosed_at && <span className="tracked-dose">Diagnosed {new Date(d.diagnosed_at).toLocaleDateString()}</span>}
+      {d.diagnosed_at && <span className={`tracked-dose ${provClass(d.field_provenance, 'diagnosed_at')}`}>Diagnosed {new Date(d.diagnosed_at).toLocaleDateString()}</span>}
     </>
   ),
 }

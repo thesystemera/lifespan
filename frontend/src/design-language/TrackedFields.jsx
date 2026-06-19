@@ -1,3 +1,18 @@
+export function provClass(provenance, field) {
+  const source = (provenance || {})[field]
+  if (!source || source === 'extracted' || source === 'user') return ''
+  if (source === 'inferred') return 'prov-inferred'
+  if (source === 'default') return 'prov-default'
+  if (source === 'researched') return 'prov-researched'
+  return ''
+}
+
+export function provLabel(provenance, field) {
+  const source = (provenance || {})[field]
+  if (source === 'inferred') return '~'
+  return ''
+}
+
 const BASE_FIELDS = {
   brand: { defaultValue: '', input: 'text', placeholder: 'Brand', blank: true },
   form: { defaultValue: '', input: 'text', placeholder: 'Form', blank: true },

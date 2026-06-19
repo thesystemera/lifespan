@@ -8,6 +8,7 @@ import {
   PRODUCT_FIELD_KEYS,
   buildTrackedFormDefaults,
   makeTrackedKey,
+  provClass,
   renderTrackedFields,
   trackedFormToPayload,
   trackedItemToForm,
@@ -104,7 +105,7 @@ const domain = {
   ),
   renderItemMeta: (s) => (
     <>
-      <span className="tracked-dose">
+      <span className={`tracked-dose ${provClass(s.field_provenance, 'dose_mg')}`}>
         {[s.brand, s.form, s.delivery_format, s.dose_mg ? `${s.dose_mg}mg` : '', s.frequency].filter(Boolean).join(' · ')}
       </span>
       {s.supply?.status && s.supply.status !== 'unknown' && (
