@@ -68,10 +68,10 @@ def compact_names(names: list[str], limit: int = 3) -> str:
         return ", ".join(clean)
     return f"{', '.join(clean[:limit])} +{len(clean) - limit}"
 
-def tool_stage(prefix: str, names: list[str]) -> str:
+def tool_stage(_prefix: str, names: list[str]) -> str:
     if not names:
-        return prefix
-    return f"{prefix}: {compact_names(names)}"
+        return "Using tools"
+    return compact_names(names)
 
 _THOUGHT_BOUNDARY_RE = _re.compile(r"(?<=[.!?])(?:\s+|$)|[\r\n]+")
 _THOUGHT_PREFIX_RE = _re.compile(r"^[-*\u2022\d.)\s]+")
@@ -132,7 +132,7 @@ def make_thinking_callback(tracker):
             return
         last_emit = now
         last_thought = thought
-        await tracker.stage(f"Thinking: {thought}", percent=25, detail={"thought": thought})
+        await tracker.stage(thought, percent=25, detail={"thought": thought})
 
     return _on_thinking
 
