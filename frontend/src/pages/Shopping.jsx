@@ -269,7 +269,7 @@ function ShortlistItem({ rec, onRemove, removing, className = '', ...tileRest })
   const snapshot = rec.ranking_snapshot || {}
   const value = snapshot.value || {}
   const match = snapshot.match || { requested_form: rec.requested_form }
-  const fallback = colorFromString(rec.canonical_name || rec.supplement_name || product.title)
+  const fallback = colorFromString(rec.canonical_name || rec.item_name || rec.supplement_name || product.title)
   const palette = useImagePalette(product.image_url, fallback)
   const url = product.canonical_url
 
@@ -286,8 +286,8 @@ function ShortlistItem({ rec, onRemove, removing, className = '', ...tileRest })
       {...tileRest}
     >
       <div className="shopping-saved-body">
-        <h4 className="shopping-saved-title">{product.title || rec.supplement_name}</h4>
-        <div className="shopping-sub">{rec.supplement_name}{product.brand ? ` - ${product.brand}` : ''}</div>
+        <h4 className="shopping-saved-title">{product.title || rec.item_name || rec.supplement_name}</h4>
+        <div className="shopping-sub">{rec.item_name || rec.supplement_name}{product.brand ? ` - ${product.brand}` : ''}</div>
         <ProductFacts product={product} value={value} match={match} />
       </div>
       {url && <ExternalLink className="shopping-open-hint" size={14} />}
@@ -328,13 +328,13 @@ function stackRowLabel(row) {
 }
 
 function rowKey(row) {
-  if (row._search_result) return `search:${row.criteria?.canonical_key || row.query || row.criteria?.supplement_name}`
-  return row.stack_item?.id || row.criteria?.canonical_key || row.query || row.stack_item?.supplement_name
+  if (row._search_result) return `search:${row.criteria?.canonical_key || row.query || row.criteria?.item_name || criteria?.supplement_name}`
+  return row.stack_item?.id || row.criteria?.canonical_key || row.query || row.stack_item?.item_name || stack_item?.supplement_name
 }
 
 function rowTitle(row) {
-  if (row._search_result) return `Search: ${row.criteria?.canonical_name || row.criteria?.supplement_name || row.query || 'Supplement'}`
-  return row.stack_item?.supplement_name || row.criteria?.supplement_name || row.query || 'Supplement'
+  if (row._search_result) return `Search: ${row.criteria?.canonical_name || row.criteria?.item_name || criteria?.supplement_name || row.query || 'Supplement'}`
+  return row.stack_item?.item_name || stack_item?.supplement_name || row.criteria?.item_name || criteria?.supplement_name || row.query || 'Supplement'
 }
 
 function ShoppingRow({ row, expanded, onToggle, onSave, savingId, syncing, savedIds }) {
@@ -348,7 +348,7 @@ function ShoppingRow({ row, expanded, onToggle, onSave, savingId, syncing, saved
   const canExpand = alternatives.length > 0
   const topSaved = !!savedIds?.has(top?.product?.provider_product_id)
   const fallback = colorFromString(
-    item.canonical_name || row.criteria?.canonical_name || item.supplement_name || row.criteria?.supplement_name || row.query,
+    item.canonical_name || row.criteria?.canonical_name || item.item_name || item.supplement_name || row.criteria?.item_name || criteria?.supplement_name || row.query,
   )
   const palette = useImagePalette(top?.product?.image_url, fallback)
   const handleKeyDown = (event) => {
@@ -516,7 +516,7 @@ export default function Shopping({ embedded }) {
         provider_product_id: product.provider_product_id,
         provider: product.provider || 'iherb',
         locale: product.locale || nextData?.locale,
-        supplement_name: stackItem.supplement_name || criteria.supplement_name || match.canonical_name || product.title,
+        supplement_name: stackItem.item_name || stackItem.supplement_name || criteria.item_name || match.canonical_name || product.title,
         canonical_name: criteria.canonical_name || match.canonical_name,
         canonical_key: criteria.canonical_key || match.canonical_key,
         requested_form: match.requested_form || criteria.requested_form,
