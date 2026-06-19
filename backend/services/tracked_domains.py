@@ -46,8 +46,8 @@ TRACKED_DOMAINS: dict[str, dict] = {
         "inactive_prefix": "stopped",
         "active_py": lambda r: r.stopped_at is None,
         "build_defaults": [
-            ("purchase_date", "__effective_date__", "estimated"),
-            ("started_at", "__field:purchase_date__", "estimated"),
+            ("purchase_date", "__effective_date__", "inferred"),
+            ("started_at", "__field:purchase_date__", "inferred"),
         ],
         "update_blankable": {"brand", "form", "delivery_format", "frequency"},
         "gap_fields": ("form", "dose_mg"),
@@ -73,8 +73,8 @@ TRACKED_DOMAINS: dict[str, dict] = {
         "inactive_prefix": "stopped",
         "active_py": lambda r: r.stopped_at is None,
         "build_defaults": [
-            ("purchase_date", "__effective_date__", "estimated"),
-            ("started_at", "__field:purchase_date__", "estimated"),
+            ("purchase_date", "__effective_date__", "inferred"),
+            ("started_at", "__field:purchase_date__", "inferred"),
             ("frequency", "daily", "default"),
         ],
         "update_blankable": {"brand", "form", "delivery_format", "prescriber", "prescribed_dose", "reason"},
@@ -100,7 +100,7 @@ TRACKED_DOMAINS: dict[str, dict] = {
         "inactive_prefix": "resolved",
         "active_py": lambda r: r.status != "resolved",
         "build_defaults": [
-            ("diagnosed_at", "__effective_date__", "estimated"),
+            ("diagnosed_at", "__effective_date__", "inferred"),
             ("status", "active", "default"),
         ],
         "update_blankable": {"status", "severity"},

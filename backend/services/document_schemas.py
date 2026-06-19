@@ -782,13 +782,13 @@ def empty_extracted() -> dict[str, Any]:
 # be overwritten by a source at least as trusted as the one already stored, so
 # research can improve a guess but never clobber a user edit or a printed fact.
 PROVENANCE_DEFAULT = "default"        # blunt fallback (e.g. frequency = "daily")
-PROVENANCE_ESTIMATED = "estimated"    # system inference (e.g. started_at = order + delivery)
+PROVENANCE_INFERRED = "inferred"      # AI guessed it, listed in inferred[] by the extractor
 PROVENANCE_RESEARCHED = "researched"  # autocomplete / research filled it
 PROVENANCE_EXTRACTED = "extracted"    # read off the document (a real fact)
 PROVENANCE_USER = "user"              # the human confirmed / edited it
 
 PROVENANCE_ORDER: tuple[str, ...] = (
-    PROVENANCE_DEFAULT, PROVENANCE_ESTIMATED, PROVENANCE_RESEARCHED, PROVENANCE_EXTRACTED, PROVENANCE_USER,
+    PROVENANCE_DEFAULT, PROVENANCE_INFERRED, PROVENANCE_RESEARCHED, PROVENANCE_EXTRACTED, PROVENANCE_USER,
 )
 _PROVENANCE_RANK = {name: index for index, name in enumerate(PROVENANCE_ORDER)}
 

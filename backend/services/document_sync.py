@@ -26,7 +26,7 @@ from models.health_record import HealthMetric, MetricSnapshot, SupplementStack, 
 from models.document import HealthDocument
 from services.document_schemas import (
     PROVENANCE_DEFAULT,
-    PROVENANCE_ESTIMATED,
+    PROVENANCE_INFERRED,
     PROVENANCE_EXTRACTED,
     PROVENANCE_RESEARCHED,
     PROVENANCE_USER,
@@ -461,8 +461,8 @@ def _merge_supply(row, item: dict, effective_date: datetime, source: str) -> boo
         return False
     row.purchase_date = purchase_date
     row.started_at = started_at
-    _stamp(row, "purchase_date", source if _date_or_none(item.get("purchase_date")) else PROVENANCE_ESTIMATED)
-    _stamp(row, "started_at", source if _date_or_none(item.get("started_at")) else PROVENANCE_ESTIMATED)
+    _stamp(row, "purchase_date", source if _date_or_none(item.get("purchase_date")) else PROVENANCE_INFERRED)
+    _stamp(row, "started_at", source if _date_or_none(item.get("started_at")) else PROVENANCE_INFERRED)
     quantity = parse_optional_int(item.get("quantity"))
     if quantity is not None and not _owns_field(row, "quantity"):
         row.quantity = quantity
@@ -501,7 +501,7 @@ def _incoming_sources(item: dict) -> dict:
 def _downgrade_inferred(prov: dict, item: dict) -> None:
     for field in (item.get("inferred") or []):
         if prov.get(field) == PROVENANCE_EXTRACTED:
-            prov[field] = PROVENANCE_ESTIMATED
+            prov[field] = PROVENANCE_INFERRED
 
 def _merge_tracked_row(kind: str, row, item: dict, effective_date: datetime) -> bool:
     """Provenance-aware merge of an extracted item into an existing tracker row.
@@ -663,7 +663,7 @@ async def _promote_tracked(
     return created
 
 _PROV_MAP = {
-    "estimated": PROVENANCE_ESTIMATED,
+    "inferred": PROVENANCE_INFERRED,
     "default": PROVENANCE_DEFAULT,
 }
 
