@@ -26,11 +26,11 @@ UI_SCHEMAS = [
                 },
                 "route": {
                     "type": "string",
-                    "description": "Route to navigate to when target='route', e.g. '/stack', '/shopping', '/insights', '/'. Valid routes: /, /insights, /stack, /shopping, /reports, /integrations, /correlation, /chat, /settings."
+                    "description": "Route to navigate to when target='route', e.g. '/stack', '/procurement', '/insights', '/'. Valid routes: /, /insights, /stack, /procurement, /reports, /integrations, /correlation, /chat, /settings."
                 },
                 "section": {
                     "type": "string",
-                    "description": "Optional dashboard section ID to scroll to after navigating: section-integrations, section-metrics, section-correlation, section-reports, section-insights, section-stack, section-shopping, section-documents."
+                    "description": "Optional dashboard section ID to scroll to after navigating: section-integrations, section-metrics, section-correlation, section-reports, section-insights, section-stack, section-procurement, section-documents."
                 }
             },
             "required": ["target"]

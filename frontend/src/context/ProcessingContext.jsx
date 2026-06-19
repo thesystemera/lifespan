@@ -326,6 +326,7 @@ export function ProcessingProvider({ children }) {
         stage: activeMessage || copy.active,
         percent: null,
         groupKey: groupKey || `mutation:${entity}`,
+        action,
         _active: true,
       })
     }
@@ -353,6 +354,7 @@ export function ProcessingProvider({ children }) {
           variant: 'success',
           percent: 100,
           groupKey: groupKey || `mutation:${entity}`,
+          action,
         })
       }
       clearMutation(resolvedKey, startedAt, keepStateMs)
@@ -380,6 +382,7 @@ export function ProcessingProvider({ children }) {
           variant: 'error',
           percent: 100,
           groupKey: groupKey || `mutation:${entity}`,
+          action,
         })
       }
       clearMutation(resolvedKey, startedAt, keepStateMs * 2)

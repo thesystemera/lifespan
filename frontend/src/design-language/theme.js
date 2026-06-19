@@ -357,7 +357,7 @@ const GROUP_META = {
   chat:       { icon: MessageSquare, color: '#8b5cf6' },
   document:   { icon: FileText,   color: '#3b82f6' },
   mutation:   { icon: Pencil,     color: '#3b82f6' },
-  shopping:   { icon: ShoppingCart, color: '#14b8a6' },
+  procurement: { icon: ShoppingCart, color: '#14b8a6' },
 }
 
 export function getGroupMeta(groupKey) {

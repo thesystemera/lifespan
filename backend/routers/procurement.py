@@ -54,10 +54,10 @@ def _identity_aliases(identity: dict[str, Any]) -> tuple[str, ...]:
 def _make_procurement_progress(user_id: str, title: str):
     tracker = ProgressTracker(
         user_id,
-        f"shopping-{uuid4()}",
-        "shopping",
+        f"procurement-{uuid4()}",
+        "procurement",
         title,
-        group_key=make_group_key("shopping", "catalog"),
+        group_key=make_group_key("procurement", "catalog"),
     )
     state = {"percent": 0}
 
@@ -70,7 +70,7 @@ def _make_procurement_progress(user_id: str, title: str):
             await tracker.started({"source": "procurement"})
         event_type = event.get("event")
         if event_type == "item_cached":
-            await emit_data_changed(user_id, {"shopping"})
+            await emit_data_changed(user_id, {"procurement"})
             return
         if event_type == "stack_item":
             total = max(1, int(event.get("total") or 1))
@@ -99,7 +99,7 @@ async def _complete_procurement_progress(tracker: ProgressTracker, user_id: str,
         await tracker.failed(result.get("error") or f"Provider returned {status}", detail={"status": status, "cache": result.get("cache")})
         return
     await tracker.completed({"status": status, "cache": result.get("cache")}, stage="Shopping catalog updated")
-    await emit_data_changed(user_id, {"shopping"})
+    await emit_data_changed(user_id, {"procurement"})
 
 _active_catalog_refreshes: set[str] = set()
 
@@ -298,7 +298,7 @@ async def create_saved_recommendation(
         ranking_snapshot=data.ranking_snapshot,
         source="api",
     )
-    await emit_data_changed(str(current_user.id), {"shopping"})
+    await emit_data_changed(str(current_user.id), {"procurement"})
     return saved
 
 @router.delete("/recommendations/{recommendation_id}")
@@ -311,7 +311,7 @@ async def delete_saved_recommendation(
         result = await remove_saved_recommendation(db, str(current_user.id), recommendation_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    await emit_data_changed(str(current_user.id), {"shopping"})
+    await emit_data_changed(str(current_user.id), {"procurement"})
     return result
 
 @router.get("/providers")
@@ -333,5 +333,5 @@ async def update_procurement_provider(
         result = await set_provider_preference(db, current_user.id, provider, data.enabled)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    await emit_data_changed(str(current_user.id), {"shopping"})
+    await emit_data_changed(str(current_user.id), {"procurement"})
     return result

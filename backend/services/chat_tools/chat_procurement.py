@@ -91,7 +91,7 @@ PROCUREMENT_SCHEMAS = [
     {
         "name": "manage_procurement",
         "cost": "low",
-        "description": "Add or remove a saved purchase pick on the user's shopping panel. Use action='save' to add a cached iHerb product to the panel (it must already exist in the procurement cache - find it first with query_procurement). Use action='remove' to delete a saved pick by its recommendation id from query_procurement action='saved_recommendations'. This is the shopping-cart equivalent for the purchase shortlist; saving the same product again updates the existing pick rather than duplicating it.",
+        "description": "Add or remove a saved purchase pick on the user's procurement panel. Use action='save' to add a cached iHerb product to the panel (it must already exist in the procurement cache - find it first with query_procurement). Use action='remove' to delete a saved pick by its recommendation id from query_procurement action='saved_recommendations'. This is the shopping-cart equivalent for the purchase shortlist; saving the same product again updates the existing pick rather than duplicating it.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -218,7 +218,7 @@ async def _manage_procurement(args: dict, user_id: str, db: AsyncSession) -> dic
         if not recommendation_id:
             raise ValueError("recommendation_id is required for remove")
         result = await remove_saved_recommendation(db, user_id, recommendation_id)
-        await emit_data_changed(user_id, {"shopping"})
+        await emit_data_changed(user_id, {"procurement"})
         return result
     raise ValueError("action must be save or remove")
 
@@ -285,7 +285,7 @@ async def _save_top_candidate(result: dict, user_id: str, locale: str, db: Async
         ranking_snapshot=candidate,
         source="chat",
     )
-    await emit_data_changed(user_id, {"shopping"})
+    await emit_data_changed(user_id, {"procurement"})
     return saved
 
 async def _save_top_purchase_recommendations(result: dict, user_id: str, locale: str, db: AsyncSession) -> list[dict]:
@@ -310,7 +310,7 @@ async def _save_top_purchase_recommendations(result: dict, user_id: str, locale:
             source="chat",
         ))
     if saved:
-        await emit_data_changed(user_id, {"shopping"})
+        await emit_data_changed(user_id, {"procurement"})
     return saved
 
 async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, db: AsyncSession) -> dict:
@@ -332,7 +332,7 @@ async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, d
         ranking_snapshot=None,
         source="chat",
     )
-    await emit_data_changed(user_id, {"shopping"})
+    await emit_data_changed(user_id, {"procurement"})
     return saved
 
 def _stack_item_to_dict(item: SupplementStack) -> dict:

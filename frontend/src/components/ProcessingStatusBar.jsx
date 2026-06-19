@@ -41,9 +41,9 @@ const CSS = `
 const inject = createCSSInjector(CSS)
 
 function ToastThumb({ groupKey, action, status, isGroup }) {
-  const groupMeta = getGroupMeta(groupKey)
   const actionMeta = getActionMeta(action)
-  let meta = groupMeta || actionMeta
+  const groupMeta = getGroupMeta(groupKey)
+  let meta = actionMeta || groupMeta
   if (!meta) {
     if (status === 'failed' || status === 'error') meta = getActionMeta('error')
     else if (status === 'done') meta = getActionMeta('done')
