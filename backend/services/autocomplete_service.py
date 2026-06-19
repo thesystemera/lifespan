@@ -163,7 +163,7 @@ CATEGORY_CONFIGS = {
     for category, kwargs in _CATEGORY_PROMPT_KWARGS.items()
 }
 
-class InitialResearchService:
+class AutocompleteService:
     def __init__(self):
         self.model: Optional[SentenceTransformer] = None
         self.cache: dict[str, dict] = {}
@@ -822,4 +822,4 @@ class InitialResearchService:
             )[:10],
         }
 
-initial_research_service = InitialResearchService()
+autocomplete_service = AutocompleteService()

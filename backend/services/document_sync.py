@@ -41,7 +41,7 @@ from services.health_utils import (
     parse_optional_float,
     parse_optional_int,
 )
-from services.research_seed import initial_research_service
+from services.autocomplete_service import autocomplete_service
 from services.tracked_domains import TRACKED_DOMAINS
 from services import logger, thumbnail_service
 settings = get_settings()
@@ -187,7 +187,7 @@ async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
     if item.get("form") and item.get("dose_mg") and item.get("frequency"):
         return item
     prov = dict(item.get("_field_provenance") or {})
-    result = await initial_research_service.suggest(name, "supplements", db, limit=1)
+    result = await autocomplete_service.suggest(name, "supplements", db, limit=1)
     suggestions = result.get("suggestions") or []
     if not suggestions:
         if not item.get("frequency"):

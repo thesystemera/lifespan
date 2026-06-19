@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.database import get_db
 from routers.auth import get_current_user, RateLimiter
-from services.research_seed import initial_research_service
+from services.autocomplete_service import autocomplete_service
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -16,9 +16,9 @@ async def autocomplete(
     _user: None = Depends(get_current_user),
     _rate: None = Depends(RateLimiter("searches")),
 ):
-    result = await initial_research_service.suggest(q, category, db, limit=limit)
+    result = await autocomplete_service.suggest(q, category, db, limit=limit)
     return result
 
 @router.get("/autocomplete/stats")
 async def autocomplete_stats():
-    return initial_research_service.get_stats()
+    return autocomplete_service.get_stats()

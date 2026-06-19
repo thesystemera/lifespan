@@ -18,7 +18,7 @@ from db.database import async_session_maker
 from models.chat import Conversation, ChatMessage
 from models.user import User
 from services.chat_tools import TOOL_SCHEMAS
-from services.research_seed import initial_research_service
+from services.autocomplete_service import autocomplete_service
 from services.tool_loop import build_gemini_tools, run_tool_loop, _make_history_summary
 from services.context import extract_context, get_context_intelligence
 from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback
@@ -56,7 +56,7 @@ def _on_msg_commit(_session):
 
 async def _embed_message(msg_id: str):
     try:
-        model = initial_research_service.model
+        model = autocomplete_service.model
         if model is None:
             return
 

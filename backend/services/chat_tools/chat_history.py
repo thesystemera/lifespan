@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
 from models.chat import ChatMessage, Conversation
-from services.research_seed import initial_research_service
+from services.autocomplete_service import autocomplete_service
 
 from .helpers import SORT_VALUES, apply_sort
 
@@ -106,7 +106,7 @@ async def _search_messages(args: dict, user_id: str, db: AsyncSession) -> list[d
     query = args["search"]
     limit = args.get("limit", 10)
 
-    model = initial_research_service.model
+    model = autocomplete_service.model
     if model is None:
         return [{"error": "Embedding model not available"}]
 

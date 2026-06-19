@@ -13,7 +13,7 @@ from services.health_utils import (
     merge_note_strings,
     normalise_name,
 )
-from services.research_seed import initial_research_service
+from services.autocomplete_service import autocomplete_service
 
 async def lookup_research(
     name: str,
@@ -34,7 +34,7 @@ async def lookup_research(
     if result:
         return ("research", result)
 
-    ac = await initial_research_service.suggest(name, category, db, limit=1)
+    ac = await autocomplete_service.suggest(name, category, db, limit=1)
     suggestions = ac.get("suggestions", [])
     if suggestions:
         return ("suggestion", suggestions[0])
@@ -57,7 +57,7 @@ async def resolve_entity_identity(
             "identity_source": "research",
         }
 
-    ac = await initial_research_service.suggest(name, category, db, limit=1)
+    ac = await autocomplete_service.suggest(name, category, db, limit=1)
     suggestions = ac.get("suggestions", [])
     if suggestions:
         preview = build_research_preview_from_suggestion(suggestions[0], name)
@@ -94,7 +94,7 @@ async def entity_research_cascade(
     if result:
         return record_formatter(result, source="local_db")
 
-    ac = await initial_research_service.suggest(name, category, db, limit=1)
+    ac = await autocomplete_service.suggest(name, category, db, limit=1)
     suggestions = ac.get("suggestions", [])
     if suggestions:
         top = suggestions[0]

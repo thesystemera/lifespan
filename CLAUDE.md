@@ -17,7 +17,7 @@ Lifespan.live is a personal health data platform. Users upload blood results, GP
 | Auth | JWT + OAuth2 (access + refresh tokens) |
 | Containerisation | Docker + Docker Compose |
 | Voice | Orpheus TTS + Whisper STT + Gemini brain. Dual WebSocket: `/ws/voice` (mic/control), `/ws/voice/audio` (TTS bytes). See `docs/voice-system-reference.md` |
-| Name Resolution | `normalise_name()` → `find_canonical()` → `initial_research_service.suggest()` → `get_or_research()`. See `docs/unified-name-resolution.md` |
+| Name Resolution | `normalise_name()` → `find_canonical()` → `autocomplete_service.suggest()` → `get_or_research()`. See `docs/unified-name-resolution.md` |
 
 ## Architecture Principles (non-negotiable)
 
@@ -142,7 +142,7 @@ Never re-split these into per-domain tools/files — per-kind differences live i
 
 `query_entity_research` handles all three tiers internally:
 1. `find_canonical()` — local DB exact match (fast)
-2. `initial_research_service.suggest()` — cached LLM fuzzy match (handles misspellings)
+2. `autocomplete_service.suggest()` — cached LLM fuzzy match (handles misspellings)
 3. `get_or_research()` — full LLM + web search (only when `auto_research=true`)
 
 Pass an empty name list to enumerate cached research. No separate `search_` or `list_researched_` variants — one tool, one cascade.
@@ -396,7 +396,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/llm_service.py` | LLM provider abstraction — `parse_llm_json()`, `llm_json()`, `llm_generate()`, `get_system_cache()`, `resolve_llm()`, retry/circuit logic |
 | `services/llm_usage.py` | Per-task LLM usage telemetry |
 | `services/http_client.py` | `RetryingHttpClient` (shared httpx retry/backoff/timeout) + `GoogleApiClient` base |
-| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade. Used by `context.py` (Brain) and `research_seed.py` (autocomplete) |
+| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade. Used by `context.py` (Brain) and `autocomplete_service.py` (autocomplete) |
 | `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
 | `services/context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
 
@@ -426,7 +426,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `services/research_service.py` | **Unified research engine** — all three domains driven by `_RESEARCH_DOMAIN_CONFIGS` + factory call chain from `research_base.py`. Exports `find_canonical`, `get_or_research`, `find_canonical_medication`, `get_or_research_medication`, `find_canonical_diagnosis`, `get_or_research_diagnosis`, plus `sweep_unresearched_*` and `research_*` for each domain. Replaces the three deleted per-domain files. |
 | `services/research_base.py` | `ResearchDomain` dataclass + 10 factory functions (`make_find_canonical`, `make_research`, `make_get_or_research`, `make_sweep`, `make_watchers`, `make_link_research_identity`, etc.) — shared across all three domains. |
-| `services/research_seed.py` | `InitialResearchService` singleton — autocomplete cache, LLM suggest via single parameterized prompt, DB hydration |
+| `services/autocomplete_service.py` | `AutocompleteService` singleton — autocomplete cache, LLM suggest via single parameterized prompt, DB hydration |
 
 ### Backend Services — Analysis & Scoring
 | File | Purpose |

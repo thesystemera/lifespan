@@ -9,7 +9,7 @@ from models.health_record import HealthMetric, DiagnosisList
 from services.dashboard_cpu import labs_score_from_rows, score_label, vitals_score_from_rows
 from services.health_utils import fetch_user_norms_by_series, normalise_name
 from services.metric_normalizer import METRIC_ROW_COLUMNS
-from services.research_seed import initial_research_service
+from services.autocomplete_service import autocomplete_service
 from services.tracked_domains import TRACKED_DOMAINS
 
 _RATING_POINTS = {
@@ -73,7 +73,7 @@ async def _entity_score(kind: str, user_id: str, db: AsyncSession) -> dict[str, 
             rating = research.scientific_rating
             rating_source = "research"
         else:
-            ac = await initial_research_service.suggest(lookup_name, kind, db, limit=1)
+            ac = await autocomplete_service.suggest(lookup_name, kind, db, limit=1)
             top = (ac.get("suggestions") or [None])[0]
             if top and top.get("scientific_rating"):
                 canonical_name = top.get("canonical") or top.get("name") or lookup_name
