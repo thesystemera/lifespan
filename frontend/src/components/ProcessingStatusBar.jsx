@@ -16,10 +16,14 @@ const CSS = `
 .job-toast-fill{position:absolute;top:0;left:0;height:100%;background:var(--accent);border-radius:2px;transition:width .4s ease}
 .job-toast-fill.done{background:var(--success)}
 .job-toast-fill.failed{background:var(--danger)}
-.job-toast.toast-success .job-toast-fill,.job-toast.toast-success .job-toast-stage{color:var(--success);background:var(--success)}
-.job-toast.toast-error .job-toast-fill,.job-toast.toast-error .job-toast-stage{color:var(--danger);background:var(--danger)}
-.job-toast.toast-warning .job-toast-fill,.job-toast.toast-warning .job-toast-stage{color:var(--warning);background:var(--warning)}
-.job-toast.toast-info .job-toast-fill,.job-toast.toast-info .job-toast-stage{color:var(--accent);background:var(--accent)}
+.job-toast.toast-success .job-toast-fill{background:var(--success)}
+.job-toast.toast-success .job-toast-stage{color:var(--success)}
+.job-toast.toast-error .job-toast-fill{background:var(--danger)}
+.job-toast.toast-error .job-toast-stage{color:var(--danger)}
+.job-toast.toast-warning .job-toast-fill{background:var(--warning)}
+.job-toast.toast-warning .job-toast-stage{color:var(--warning)}
+.job-toast.toast-info .job-toast-fill{background:var(--accent)}
+.job-toast.toast-info .job-toast-stage{color:var(--accent)}
 .job-toast.toast-flash{animation:ls-slide-up .25s ease,ls-fade-out .5s ease 5.5s forwards}
 .job-toast.grouped .job-toast-body{padding-bottom:.65rem}
 .job-toast-children{display:flex;flex-direction:column;gap:.2rem;margin-top:.35rem;padding-top:.35rem;border-top:1px solid var(--border)}
