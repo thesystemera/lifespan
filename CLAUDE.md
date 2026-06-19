@@ -17,7 +17,7 @@ Lifespan.live is a personal health data platform. Users upload blood results, GP
 | Auth | JWT + OAuth2 (access + refresh tokens) |
 | Containerisation | Docker + Docker Compose |
 | Voice | Orpheus TTS + Whisper STT + Gemini brain. Dual WebSocket: `/ws/voice` (mic/control), `/ws/voice/audio` (TTS bytes). See `docs/voice-system-reference.md` |
-| Name Resolution | `normalise_name()` → `find_canonical()` → `autocomplete_service.suggest()` → `get_or_research()`. See `docs/unified-name-resolution.md` |
+| Name Resolution | `normalise_name()` → `find_canonical()` → `initial_research_service.suggest()` → `get_or_research()`. See `docs/unified-name-resolution.md` |
 
 ## Architecture Principles (non-negotiable)
 
@@ -142,7 +142,7 @@ Never re-split these into per-domain tools/files — per-kind differences live i
 
 `query_entity_research` handles all three tiers internally:
 1. `find_canonical()` — local DB exact match (fast)
-2. `autocomplete_service.suggest()` — cached LLM fuzzy match (handles misspellings)
+2. `initial_research_service.suggest()` — cached LLM fuzzy match (handles misspellings)
 3. `get_or_research()` — full LLM + web search (only when `auto_research=true`)
 
 Pass an empty name list to enumerate cached research. No separate `search_` or `list_researched_` variants — one tool, one cascade.
@@ -367,75 +367,128 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `core/scraper_transport.py` | Shared HTTP/rendered scraper transport with rotation, pacing, in-flight dedupe, shared httpx clients, and Chromium worker loop |
 | `core/background.py` | `spawn()` — fire-and-forget asyncio tasks with strong references. Never bare `asyncio.create_task()` for unreferenced tasks |
 | `core/locale.py` | `normalise_country()`, `accept_language()`, `browser_locale()` — the only locale normalizers |
+| `core/process_pool.py` | CPU-bound work offload pool |
+| `core/row_fetch.py` | `fetch_all_tuples()` — async row fetch helper |
+| `core/user_time.py` | User timezone resolution |
+
+### Backend Database
+| File | Purpose |
+|------|---------|
+| `db/database.py` | `async_session_maker`, `get_db`, `auto_migrate()` — schema auto-evolution (adds columns, never drops) |
 
 ### Backend Models
 | File | Purpose |
 |------|---------|
 | `models/user.py` | User |
-| `models/health_record.py` | HealthMetric, SupplementStack, SupplementResearch |
+| `models/health_record.py` | HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList, SupplementResearch, MedicationResearch, DiagnosisResearch |
 | `models/document.py` | HealthDocument — universal event log, JSONB extracted_data |
 | `models/integration.py` | UserIntegration, EmailSearchProfile, EmailArchive, CalendarEventArchive |
-| `models/procurement.py` | ProcurementProduct, ProcurementSearchCache, ProcurementRecommendation |
+| `models/procurement.py` | ProcurementProduct, ProcurementSearchCache, ProcurementRecommendation, ProcurementMasterProduct, ProcurementProviderPreference |
 | `models/chat.py` | Conversation, ChatMessage |
 | `models/report.py` | HealthReport |
 | `models/autocomplete.py` | AutocompleteCache (query_hash, embedding, suggestions JSONB) |
 
-### Backend Services
+### Backend Services — Core
 | File | Purpose |
 |------|---------|
-| `services/health_utils.py` | `normalise_name()`, `clean_text()`, `classify_file_ext()`, `extract_scalar_value()`, `parse_iso_date()`, `validate_upload()` |
-| `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
-| `services/document_sync.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers. Unified upload promotion: `_promote_tracked()` (one path for supplements/medications/diagnoses — dedup-or-merge then insert, columns derived from the registry) + `find_active_tracked()` / `tracked_active_clause()` (SSOT active-duplicate lookup, also used by manual create). |
-| `services/document_redaction.py` | PII redaction pipeline before AI extraction |
-| `services/integration_helpers.py` | Integration lifecycle SSOT — `upsert_integration()`, `active_integration()`/`active_integrations()`, `integration_status()`, `deactivate_provider_integrations()`, `disconnect_integration_for_user()`. Used by Google + wearable routers alike |
-| `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `handle_callback()` (the one shared gmail/drive/calendar callback flow), `refresh_integration_credentials()` (DB-persisting token refresh; clients consume fresh tokens and never self-refresh) |
-| `services/processing_hub.py` | `ProgressTracker`, `stage_to_human()`, `ConnectionManager`, `make_group_key()` |
-| `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail_from_storage()`, `generate_filetype_svg()` |
-| `services/research_supplement.py` | `get_or_research()`, `find_canonical()`, `research_supplement()` |
-| `services/research_medication.py` | Medication research pipeline |
-| `services/research_diagnosis.py` | Diagnosis research pipeline (DeepSeek + web search) |
-| `services/research_base.py` | Shared research pipeline base class |
-| `services/procurement/` | Package: `service.py` orchestration + DB store + provider selection + master-product matching, `ranking.py` criteria/scoring/shaping, `parsing.py` shared HTML/JSON-LD/GTIN parsing, `base.py` `BaseHtmlProvider` for HTML stores, `iherb.py`/`vitacost.py`/`myprotein.py`/`chemistwarehouse.py` providers, `registry.py` provider factories + per-provider TTL, `common.py` provider protocol + coercion, `__init__.py` public API |
-| `services/research_seed.py` | `InitialResearchService` singleton — autocomplete cache, LLM suggest, DB hydration |
-| `services/autocomplete_service.py` | Universal autocomplete — exact hash + semantic + trigram + LLM, JSON backups |
-| `services/chat_service.py` | `send_message_stream()`, prompt assembly, system cache |
-| `services/tool_loop.py` | `run_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
-| `services/llm_service.py` | LLM provider abstraction layer — `parse_llm_json()`, `llm_json()`, `llm_generate()`, `get_system_cache()`, `get_gemini_client()`, retry/circuit logic |
-| `services/http_client.py` | `RetryingHttpClient` (shared httpx retry/backoff/timeout via `INTEGRATION_HTTP_*` config) + `GoogleApiClient` base. Subclassed by Drive/Calendar/wearable clients — they never re-copy retry loops |
+| `services/health_utils.py` | `normalise_name()`, `clean_text()`, `classify_file_ext()`, `parse_iso_date()`, `compute_supply_status()`, `build_research_preview_*()` |
+| `services/logger.py` | Structured logger — all categories, toggleable flags |
+| `services/llm_service.py` | LLM provider abstraction — `parse_llm_json()`, `llm_json()`, `llm_generate()`, `get_system_cache()`, `resolve_llm()`, retry/circuit logic |
 | `services/llm_usage.py` | Per-task LLM usage telemetry |
-| `services/tracked_entity.py` | Shared helpers + manual record CRUD SSOT for supplement/medication/diagnosis (`create_tracked_record`, `set_entity_identity`, `create_metric_record`, `entity_research_cascade`). Called by both routers and chat tools. See Rule 27 + Rule 31. |
+| `services/http_client.py` | `RetryingHttpClient` (shared httpx retry/backoff/timeout) + `GoogleApiClient` base |
+| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade. Used by `context.py` (Brain) and `research_seed.py` (autocomplete) |
+| `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
+| `services/context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
+
+### Backend Services — Documents & Ingestion
+| File | Purpose |
+|------|---------|
+| `services/document_schemas.py` | **Master registry SSOT.** `CATEGORY_REGISTRY` (document types → label/icon/color/tier/arrays/guidance), `ITEM_REGISTRY` (`FieldSpec` per field per item type — every surface DERIVES from here: `build_extraction_contract()`, `chat_tool_properties()`, `collect_values()`, `manual_create_item()`, `tracker_field_values()`, `tracker_field_plan()`, `update_field_plan()`, `document_type_schema()`, `update_field_split()`). Also **field-provenance SSOT** (Rule 32): `PROVENANCE_ORDER`, `provenance_rank`, `provenance_outranks`, `stamp_provenance`. Startup drift guards: `assert_registry_matches_model`, `assert_request_model`. |
+| `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
+| `services/document_sync.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers. Unified promotion: `_promote_tracked()` (one path for supp/med/diag — dedup-or-merge then insert, columns from registry), `_build_tracked_row()`, `_merge_tracked_row()`. SSOT dedup: `find_active_tracked()` / `tracked_active_clause()`. |
+| `services/document_processor.py` | `process_multimodal()` — AI extraction with other-document detection |
+| `services/document_extraction_tool_loop.py` | Tool-based extraction recovery loop |
+| `services/document_redaction.py` | PII redaction pipeline before AI extraction |
+| `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail_from_storage()`, `generate_filetype_svg()` |
+| `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
+| `services/system_documents.py` | Legal document seeding |
+| `services/pdf_export.py` | PDF report generation |
+
+### Backend Services — Tracked Entities (Rule 27)
+| File | Purpose |
+|------|---------|
+| `services/tracked_domains.py` | **`TRACKED_DOMAINS` SSOT** — per-domain config dict for supplements/medications/diagnoses. One entry defines model, name_field, find_fn, supply defaults, build_defaults, gap_fields, update_blankable, active_py, and research config. The 8 generic functions in document_sync, health_data, scorecard, nuggets, and chat_tracked read this config. Adding a domain = one dict entry. |
+| `services/tracked_entity.py` | Shared helpers + manual CRUD SSOT: `create_tracked_record()`, `set_entity_identity()`, `create_metric_record()`, `entity_research_cascade()`, `resolve_entity_identity()`, `lookup_research()`, `group_and_output()`, `apply_field_updates()`, `mark_user()`, `build_manual_extracted_data()`, plus composable merge primitives (`merge_entity_meta`, `fill_missing`, `take_earliest`, `merge_supply_fields`, `merge_research_preview`, `merge_notes`). |
+| `services/document_schemas.py` | `ITEM_REGISTRY` — field definitions; every surface DERIVES from here. See above. |
+
+### Backend Services — Research & Autocomplete
+| File | Purpose |
+|------|---------|
+| `services/research_service.py` | **Unified research engine** — all three domains driven by `_RESEARCH_DOMAIN_CONFIGS` + factory call chain from `research_base.py`. Exports `find_canonical`, `get_or_research`, `find_canonical_medication`, `get_or_research_medication`, `find_canonical_diagnosis`, `get_or_research_diagnosis`, plus `sweep_unresearched_*` and `research_*` for each domain. Replaces the three deleted per-domain files. |
+| `services/research_base.py` | `ResearchDomain` dataclass + 10 factory functions (`make_find_canonical`, `make_research`, `make_get_or_research`, `make_sweep`, `make_watchers`, `make_link_research_identity`, etc.) — shared across all three domains. |
+| `services/research_seed.py` | `InitialResearchService` singleton — autocomplete cache, LLM suggest via single parameterized prompt, DB hydration |
+
+### Backend Services — Analysis & Scoring
+| File | Purpose |
+|------|---------|
 | `services/analysis_insights.py` | `INSIGHT_TYPES` SSOT. `generate_insights_with_tools()`, `_create_insight()` |
 | `services/analysis_reports.py` | `REPORT_TYPES` SSOT. `generate_report()` |
 | `services/analysis_common.py` | Shared analysis utilities |
+| `services/scorecard.py` | Composite health scoring — `_entity_score()` (generic over TRACKED_DOMAINS for supp/med), `_diagnoses_score()`, `_vitals_score()`, `_labs_score()` |
+| `services/nuggets.py` | `build_nuggets()` — generic loop over TRACKED_DOMAINS for dashboard nuggets |
+| `services/dashboard_cpu.py` | `build_sources_from_rows()`, `vitals_score_from_rows()`, `labs_score_from_rows()` — CPU-bound metric processing |
 | `services/metric_normalizer.py` | `normalize_metrics_data()`, `METRIC_ROW_COLUMNS` |
 | `services/metric_rows.py` | Metric row processing and formatting |
 | `services/metric_lens.py` | Metric lens/aggregation views |
 | `services/metric_unit_normalizer.py` | Unit standardization and conversion |
-| `services/nuggets.py` | `build_nuggets()` — 13 dashboard nuggets from PSQL aggregates |
-| `services/scorecard.py` | Composite health scoring |
 | `services/metric_anomaly_service.py` | Anomaly detection on metric time series |
-| `services/context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
+
+### Backend Services — Chat & Tool Loop
+| File | Purpose |
+|------|---------|
+| `services/chat_service.py` | `send_message_stream()`, prompt assembly (`FORMATTING_GUIDE` + `SYSTEM_PROMPT` + `VOICE_MODE_SUFFIX`), system cache |
+| `services/chat_history.py` | Chat history persistence — interleaved text+tool per round |
+| `services/tool_loop.py` | `run_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
 | `services/boss_conversations.py` | Boss prompt-driven setup conversations (Gmail, Drive, Population Norms) |
-| `services/system_documents.py` | Legal document seeding |
-| `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
-| `services/document_processor.py` | `process_multimodal()` extraction with other detection |
-| `services/document_schemas.py` | **Master registry (config file) for every document type AND extracted field.** `CATEGORY_REGISTRY` (one entry per document type → label/icon/color/tier/arrays/guidance; derives `BASE_CATEGORIES`/`DOCUMENT_TYPE_META`/`CATEGORY_GUIDANCE`/`CATEGORY_EXTRACTED_ARRAYS`). `ITEM_REGISTRY` (`FieldSpec` per field per item type → desc/type/enum/nested/`surfaces`/aliases). `DOCUMENT_TYPE_FIELDS` (special types: bug_report, integrations). Consumers DERIVE — never hand-write field lists: `build_extraction_contract()`, `chat_tool_properties()`, `collect_values()`, `manual_create_item()`, `tracker_field_values()`, `tracker_field_plan()`, `update_field_plan()`, `document_type_schema()` (scoped per-type create schema), `assert_*` startup drift guards. Also the **field-provenance SSOT** (Rule 32): `PROVENANCE_ORDER`/`provenance_rank`/`provenance_outranks`/`stamp_provenance`. |
-| `services/pdf_export.py` | PDF report generation |
-| `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
-| `services/semantic_cache.py` | Shared embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `normalise_ws()`, `match_semantic()` two-tier cascade. Used by `context.py` (Brain) and `research_seed.py` (autocomplete) so both caches behave identically. Storage/persistence stays per-domain. |
-| `services/logger.py` | Structured logger — all categories, toggleable flags |
+
+### Backend Services — Integrations
+| File | Purpose |
+|------|---------|
+| `services/integration_helpers.py` | Integration lifecycle SSOT — `upsert_integration()`, `active_integration()`, `integration_status()`, `deactivate_provider_integrations()`, `disconnect_integration_for_user()` |
+| `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `handle_callback()` (shared gmail/drive/calendar callback), `refresh_integration_credentials()` |
+
+### Backend Services — Procurement (Rule 29, entity-agnostic)
+| File | Purpose |
+|------|---------|
+| `services/procurement/__init__.py` | Public API — `search_products`, `find_best_value_product`, `next_best_purchase_options`, `save_recommendation`, `list_saved_recommendations` |
+| `services/procurement/service.py` | Orchestration + DB store + provider selection + master-product matching. `next_best_purchase_options(kind="supplements")` is entity-agnostic. |
+| `services/procurement/ranking.py` | `ProductCriteria` (entity-agnostic `item_name`), `rank_products()`, `build_search_query()`, scoring/weighting |
+| `services/procurement/parsing.py` | Shared HTML/JSON-LD/GTIN parsing, `normalise_gtin`, price/rating extraction |
+| `services/procurement/common.py` | `ProductProvider` protocol, `ProgressCallback`, coercion helpers, stock-word constants |
+| `services/procurement/registry.py` | Provider factories, per-provider TTL, `get_provider()`, `known_providers()` |
+| `services/procurement/base.py` | `BaseHtmlProvider` — shared HTML provider logic (Vitacost, Myprotein, Chemist Warehouse) |
+| `services/procurement/providers/__init__.py` | Provider package |
+| `services/procurement/providers/iherb.py` | iHerb provider (bespoke, Cloudflare markers) |
+| `services/procurement/providers/vitacost.py` | Vitacost provider (BaseHtmlProvider) |
+| `services/procurement/providers/myprotein.py` | Myprotein provider (BaseHtmlProvider) |
+| `services/procurement/providers/chemistwarehouse.py` | Chemist Warehouse provider (BaseHtmlProvider) |
+
+### Backend Services — Processing & Infrastructure
+| File | Purpose |
+|------|---------|
+| `services/processing_hub.py` | `ProgressTracker`, `ConnectionManager`, `stage_to_human()`, `make_group_key()`, `emit_data_changed()`, model scopes for refresh |
 
 ### Chat Tools
 | File | Purpose |
 |------|---------|
 | `chat_tools/__init__.py` | Tool registry. `_TOOL_ORDER` is the SSOT for tool names. `execute_tool()`, `build_gemini_tools()`, `build_openai_tools()`. |
 | `chat_tools/helpers.py` | `TABLE_MODELS`, `_model_to_dict()`, `_sanitize()`, `SORT_VALUES`, `apply_sort` |
-| `chat_tools/chat_documents.py` | `query_documents`, `query_document_schema` (scoped per-type create schema), `create_document`, `refresh_document` |
+| `chat_tools/chat_documents.py` | `query_documents`, `query_document_schema`, `create_document`, `refresh_document` |
 | `chat_tools/chat_integrations.py` | `integrations_gmail`, `integrations_drive`, `integrations_calendar`, `integrations_wearable` |
 | `chat_tools/chat_metrics.py` | `query_metrics`, `query_metric_types`, `create_metric` |
-| `chat_tools/chat_tracked.py` | `query_tracked` + `manage_tracked` — ONE config-driven module (`TRACKED_DOMAINS`) for supplements/medications/diagnoses, keyed by `kind`. Also `tracked_research()` backing `query_entity_research`. Replaced `chat_supplements`/`chat_medications`/`chat_diagnoses`. |
-| `chat_tools/chat_entity_research.py` | `query_entity_research` — unified research lookup across supplement/medication/diagnosis (delegates to `chat_tracked.tracked_research`) |
-| `chat_tools/chat_procurement.py` | `query_procurement` — product search, product detail, best product, next purchases, saved recommendations; `manage_procurement` — save/remove a saved purchase pick |
+| `chat_tools/chat_tracked.py` | `query_tracked` + `manage_tracked` — ONE config-driven module (`TRACKED_DOMAINS`) for supplements/medications/diagnoses, keyed by `kind`. Also `tracked_research()` backing `query_entity_research`. |
+| `chat_tools/chat_entity_research.py` | `query_entity_research` — unified research lookup (delegates to `chat_tracked.tracked_research`) |
+| `chat_tools/chat_procurement.py` | `query_procurement` + `manage_procurement` — product search, best product, next purchases, saved recommendations |
 | `chat_tools/chat_norms.py` | `query_metric_norms` — percentile distributions for age/sex |
 | `chat_tools/chat_anomalies.py` | `query_metric_anomalies` — metric anomaly detection |
 | `chat_tools/chat_system.py` | `admin_records` — describe/get/update/delete records by table |
@@ -445,28 +498,28 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `chat_tools/chat_history.py` | `query_chat_history`, `query_insights`, `query_reports` |
 | `chat_tools/chat_analysis.py` | `generate_insight`, `generate_report` |
 | `chat_tools/chat_boss.py` | `complete_boss_task` |
-| `chat_tools/chat_completeness.py` | `query_profile_gaps` |
+| `chat_tools/chat_completeness.py` | `query_profile_gaps` — generic gap checks for all 3 tracked domains + documents |
 
 ### Backend Routers
 | File | Purpose |
 |------|---------|
 | `routers/auth.py` | `/auth` — login, register, refresh, ws-ticket |
 | `routers/documents.py` | `/documents` — upload, list, thumbnail, delete |
-| `routers/health_data.py` | `/health` — metrics, supplements, medications, diagnoses, scorecard, norms |
+| `routers/health_data.py` | `/health` — metrics, supplements, medications, diagnoses, scorecard, norms. 6 generic read/output functions keyed by `TRACKED_DOMAINS`. |
 | `routers/analysis.py` | `/analysis` — insights, sources, norms setup-chat |
 | `routers/integrations.py` | `/integrations` — status, sync-stale, disconnect |
-| `routers/imports.py` | `/imports` — Samsung Health, Health Connect upload |
 | `routers/gmail.py` | `/integrations/gmail` — OAuth, search, status, setup-chat |
 | `routers/drive.py` | `/integrations/drive` — OAuth, search, status, setup-chat |
 | `routers/calendar.py` | `/integrations/calendar` — OAuth, status, sync, event archive |
 | `routers/procurement.py` | `/procurement` — product search, ranking, next purchases, recommendations |
 | `routers/reports.py` | `/reports` — generate, list, delete |
 | `routers/chat.py` | `/chat` — send, stream, conversations, messages |
-| `routers/voice.py` | `/ws/voice` — WebSocket voice streaming |
+| `routers/voice.py` | `/ws/voice` + `/ws/voice/audio` — WebSocket voice streaming (dual socket by design) |
 | `routers/ws.py` | `/ws/processing` — WebSocket progress notifications |
 | `routers/search.py` | `/search/autocomplete` — universal autocomplete endpoint |
 | `routers/legal.py` | `/legal` — terms, privacy |
 | `routers/stripe.py` | `/stripe` — payments |
+| `routers/admin.py` | `/admin` — admin utilities |
 
 ### Backend — Wearable Integrations
 | File | Purpose |
@@ -485,8 +538,9 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/export_parser/samsung_health.py` | `SamsungHealthParser` + `import_samsung_health_zip()` |
 | `services/export_parser/fitbit.py` | Fitbit export parser |
 | `services/export_parser/health_connect.py` | Health Connect export parser |
+| `services/export_parser/wearable_import.py` | Shared wearable import utilities |
 
-### Backend — Calendar / Gmail / Drive / Voice
+### Backend — Calendar / Gmail / Drive
 | File | Purpose |
 |------|---------|
 | `services/calendar/client_calendar.py` | Google Calendar client — calendars and events |
@@ -496,6 +550,11 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/gmail/sync_gmail.py` | `start_integrations_gmail_sync()`, ORM watcher |
 | `services/drive/client_drive.py` | `DriveClient` — list_health_files, download_file |
 | `services/drive/sync_drive.py` | `start_integrations_drive_sync()` |
+
+### Backend — Voice
+| File | Purpose |
+|------|---------|
+| `services/voice/__init__.py` | DI container — `set_instance`/`get_instance` |
 | `services/voice/orchestrator_service.py` | `VoicePipeline` — sentence split, meta/proximity parse, cache dispatch, gate chain |
 | `services/voice/tts_service.py` | `TTSService` + `AudioJob` — Orpheus HTTP client |
 | `services/voice/tts_normalizer.py` | Text normalisation for TTS |
@@ -507,6 +566,16 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/voice/room_tone_service.py` | Ambiance loop player |
 | `services/voice/playback_gate.py` | `PlaybackGate` — per-file cooldown to prevent repetition |
 | `services/voice/text_utils.py` | Voice text processing utilities |
+
+### Backend — Scripts & Tools
+| File | Purpose |
+|------|---------|
+| `scripts/migrate_cache_to_flac.py` | Cache format migration |
+| `scripts/probe_provider_scrape.py` | Provider scraping diagnostics |
+| `scripts/seed_paralanguage_emojis.py` | Paralamaguage emoji seeding |
+| `tools/generate_pwa_assets.py` | PWA icon/splash generation |
+| `tools/meta_data_editor.py` | Metadata editing utility |
+| `tools/tts_cache_management.py` | TTS cache management |
 
 ### Frontend — Design Language
 | File | Purpose |
@@ -531,6 +600,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `design-language/SettingsModal.jsx` | Settings — profile, storage, plans, audio, danger zone |
 | `design-language/LlmUsageModal.jsx` | LLM usage / token cost modal |
 | `design-language/ChartCard.jsx` | Normalized time-series chart — Recharts, multi-series, annotations |
+| `design-language/ChartShell.jsx` | Chart wrapper shell |
 | `design-language/MarkdownRenderer.jsx` | Markdown→HTML — headings, lists, bold, pipe tables |
 | `design-language/TableRenderer.jsx` | Structured table — columns/rows |
 | `design-language/ChipSelector.jsx` | Chip/filter selector |
@@ -549,12 +619,19 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `design-language/ToggleSwitch.jsx` | Toggle switch component |
 | `design-language/Tooltip.jsx` | Tooltip component |
 | `design-language/TrackedItemPage.jsx` | Unified config-driven page — Stack, Medications, Diagnoses |
+| `design-language/TrackedFields.jsx` | Per-field form fields with provenance display |
 | `design-language/TaskSignal.jsx` | Background task signal indicator |
+| `design-language/SignalBadge.jsx` | Signal strength badge |
 | `design-language/UploadProgressList.jsx` | Upload progress list |
 | `design-language/UploadResultTile.jsx` | Upload result card |
 | `design-language/UploadResultsTray.jsx` | Upload results tray |
 | `design-language/AutocompleteInput.jsx` | Debounced autocomplete with mini info cards |
+| `design-language/MetaStrip.jsx` | Metadata strip display |
+| `design-language/ProviderToggleTile.jsx` | Provider toggle for procurement |
+| `design-language/RotatingWords.jsx` | Rotating word animation |
 | `design-language/motion.js` | Shared animation primitives |
+| `design-language/icons/` | 7 custom SVG icons: Kidney, Liver, Lungs, Meditation, Ring, Thyroid, XRay |
+| `design-language/logos/ProviderLogo.jsx` | Provider logo component |
 
 ### Frontend — Components
 | File | Purpose |
@@ -566,7 +643,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `components/ScorecardCard.jsx` | Composite health scoring gauge card |
 | `components/MetricTile.jsx` | Metric chart tile — value, trend, sparkline, expanded chart |
 | `components/DashboardTiles.jsx` | `NuggetTile`, `DataSourcesSummary`, `DocumentCard`, `LabPanelTile` |
-| `components/UploadResults.jsx` | `UploadResultTile` + `CategoryBadge` + extracted data tables |
+| `components/ProcessingStatusBar.jsx` | Live processing status bar |
 | `components/PageShell.jsx` | Shared embedded/page wrapper |
 | `components/DeviceTester.jsx` | Mic/speaker test bar |
 | `components/ErrorBoundary.jsx` | React error boundary |
@@ -576,13 +653,17 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `hooks/useFileUpload.js` | `uploadFile()`, `uploadFiles()` — FormData, toast progress, 409/413/timeout |
 | `hooks/useChat.js` | Conversations, messages, SSE streaming, transcripts |
+| `hooks/useChatUploads.js` | Chat panel file upload/paste handling |
+| `hooks/useDashboardUploads.js` | Dashboard page file upload/dropzone handling |
 | `hooks/useVoiceStream.js` | WebSocket voice streaming, recording, TTS, mic levels |
 | `hooks/useDeviceSelector.js` | MediaDevice enumeration and selection |
 | `hooks/useLocalStorage.js` | Generic localStorage hook with JSON serialisation |
 | `hooks/useTriggerTile.js` | Insight/report trigger tile logic — load, generate, remove |
+| `hooks/useAnalysis.js` | Analysis/insight state management |
 | `hooks/useIsMobile.js` | Mobile breakpoint detection |
 | `hooks/useOnlineStatus.js` | Online/offline detection |
 | `hooks/useTileHoverExpansion.js` | Tile hover expansion behaviour |
+| `hooks/useImagePalette.js` | Image color palette extraction |
 
 ### Frontend — Pages
 | File | Purpose |
@@ -592,12 +673,12 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `pages/Chat.jsx` | Full-page chat view |
 | `pages/Insights.jsx` | AI insights — generate, list, view |
 | `pages/Stack.jsx` | Supplement stack management |
+| `pages/Medications.jsx` | Medication tracking |
+| `pages/Diagnoses.jsx` | Diagnosis tracking |
 | `pages/Integrations.jsx` | Integration management — Gmail, Drive, Calendar, wearables |
 | `pages/Shopping.jsx` | Stack-aware procurement and product recommendation workspace |
 | `pages/HealthCorrelation.jsx` | Metric correlation explorer |
 | `pages/Reports.jsx` | AI reports — generate, list, view |
-| `pages/Diagnoses.jsx` | Diagnosis tracking |
-| `pages/Medications.jsx` | Medication tracking |
 | `pages/About.jsx` | About / legal pages |
 
 ### Frontend — Infrastructure
@@ -607,14 +688,19 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/authBus.js` | Auth event bus, `performLogout`, `fetchWsTicket` |
 | `services/logger.js` | Console wrapper (`[app]` prefix) |
 | `context/AuthContext.jsx` | Auth state provider |
-| `context/ProcessingContext.jsx` | Pub/sub broker — `notifySectionData()`, `sectionStates`, mutation tracking (`markMutationStarted`/`markMutationFinished`), `mutationKey()` |
+| `context/ProcessingContext.jsx` | Pub/sub broker — `notifySectionData()`, `sectionStates`, mutation tracking |
 | `context/ConfirmContext.jsx` | Confirmation dialog provider |
+| `context/DocumentTypesContext.jsx` | Document type metadata context |
 | `voice/audioEngine.js` | `VoiceAudioEngine` — MediaSource queue, sequential stream playback, FFT |
 | `voice/audioInteractionManager.js` | AudioContext unlock on user gesture |
 | `voice/safeStorage.js` | Try/catch localStorage wrapper |
 | `utils/metrics.js` | `METRIC_LABELS`, `METRIC_CATEGORIES`, `getDisplayValue()`, `smoothSMA()` |
 | `utils/unitConvert.js` | Unit conversion utilities |
 | `utils/clientIds.js` | OAuth client ID configuration |
+| `utils/analysis.js` | Analysis/shared insight utilities |
+| `utils/chartMath.js` | Chart math/computation helpers |
+| `utils/processing.js` | Processing/progress utilities |
+| `utils/userEnvironment.js` | User environment detection |
 
 ## Key Patterns
 
