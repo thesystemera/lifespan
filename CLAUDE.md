@@ -69,7 +69,7 @@ Before writing a new function: does something already do this? Source-agnostic o
 
 ### 8. File Naming
 
-Domain nouns: `document_sync.py` not `supplement_sync.py`.
+Domain nouns: `document_lifecycle.py` not `supplement_sync.py`.
 
 ### 9. Integration Naming
 
@@ -149,7 +149,7 @@ Pass an empty name list to enumerate cached research. No separate `search_` or `
 
 ### 17. Tool Loop — One Loop, One Limit, Full Payloads Live, Summaries Persisted
 
-There is exactly one tool loop: `services/tool_loop.run_tool_loop()`. Chat, insights, and reports all call it with the same signature. There is exactly one round limit: `settings.LLM_TOOL_LOOP_MAX_ROUNDS`. No per-caller `max_rounds` overrides.
+There is exactly one tool loop: `services/chat_tool_loop.run_chat_tool_loop()`. Chat, insights, and reports all call it with the same signature. There is exactly one round limit: `settings.LLM_TOOL_LOOP_MAX_ROUNDS`. No per-caller `max_rounds` overrides.
 
 **During the active runtime turn:** tool results are passed back to the model in full. No trimming, no summarisation, no filtering between `execute_tool()` and the next model call. The model decides when it has enough.
 
@@ -281,9 +281,9 @@ Supplements, medications, and diagnoses share a common shape via `services/track
 - `build_manual_extracted_data()` — SSOT for the manual-create document shape
 - `apply_field_updates()` — replaces long `if data.X is not None:` ladders
 - `merge_entity_meta`, `fill_missing`, `take_earliest`, `merge_supply_fields`, `merge_research_preview`, `merge_notes` — composable merge primitives
-- `find_active_tracked()` (`document_sync`) — SSOT active-duplicate lookup (canonical_key + `tracked_active_clause`). Used by every manual create (chat + router) **and** upload promotion. Never re-inline a `canonical_key` dedup query.
+- `find_active_tracked()` (`document_lifecycle`) — SSOT active-duplicate lookup (canonical_key + `tracked_active_clause`). Used by every manual create (chat + router) **and** upload promotion. Never re-inline a `canonical_key` dedup query.
 
-**One process, three names.** Supplements/medications/diagnoses share ONE chat module (`chat_tracked.py`, `query_tracked`/`manage_tracked` keyed by `kind`), ONE upload-promotion path (`document_sync._promote_tracked`), ONE dedup, and the registry. Per-kind differences (model, name field, output fields, active semantics, stopped-doc, research model, group key `stopped:{id}` vs `resolved:{id}`) live as **data in `TRACKED_DOMAINS`/the registry — never as forks**. If you catch one of the three doing something the other two don't, that's a bug to unify, not a quirk to copy.
+**One process, three names.** Supplements/medications/diagnoses share ONE chat module (`chat_tracked.py`, `query_tracked`/`manage_tracked` keyed by `kind`), ONE upload-promotion path (`document_lifecycle._promote_tracked`), ONE dedup, and the registry. Per-kind differences (model, name field, output fields, active semantics, stopped-doc, research model, group key `stopped:{id}` vs `resolved:{id}`) live as **data in `TRACKED_DOMAINS`/the registry — never as forks**. If you catch one of the three doing something the other two don't, that's a bug to unify, not a quirk to copy.
 
 ### 28. Tool Output Integrity — Never Trim Tool Results Going to the Model
 
@@ -405,19 +405,19 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `services/document_schemas.py` | **Master registry SSOT.** `CATEGORY_REGISTRY` (document types → label/icon/color/tier/arrays/guidance), `ITEM_REGISTRY` (`FieldSpec` per field per item type — every surface DERIVES from here: `build_extraction_contract()`, `chat_tool_properties()`, `collect_values()`, `manual_create_item()`, `tracker_field_values()`, `tracker_field_plan()`, `update_field_plan()`, `document_type_schema()`, `update_field_split()`). Also **field-provenance SSOT** (Rule 32): `PROVENANCE_ORDER`, `provenance_rank`, `provenance_outranks`, `stamp_provenance`. Startup drift guards: `assert_registry_matches_model`, `assert_request_model`. |
 | `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
-| `services/document_sync.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers. Unified promotion: `_promote_tracked()` (one path for supp/med/diag — dedup-or-merge then insert, columns from registry), `_build_tracked_row()`, `_merge_tracked_row()`. SSOT dedup: `find_active_tracked()` / `tracked_active_clause()`. |
+| `services/document_lifecycle.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers. Unified promotion: `_promote_tracked()` (one path for supp/med/diag — dedup-or-merge then insert, columns from registry), `_build_tracked_row()`, `_merge_tracked_row()`. SSOT dedup: `find_active_tracked()` / `tracked_active_clause()`. |
 | `services/document_processor.py` | `process_multimodal()` — AI extraction with other-document detection |
-| `services/document_extraction_tool_loop.py` | Tool-based extraction recovery loop |
+| `services/document_extraction_chat_tool_loop.py` | Tool-based extraction recovery loop |
 | `services/document_redaction.py` | PII redaction pipeline before AI extraction |
 | `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail_from_storage()`, `generate_filetype_svg()` |
 | `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
-| `services/system_documents.py` | Legal document seeding |
+| `services/legal_documents.py` | Legal document seeding |
 | `services/pdf_export.py` | PDF report generation |
 
 ### Backend Services — Tracked Entities (Rule 27)
 | File | Purpose |
 |------|---------|
-| `services/tracked_domains.py` | **`TRACKED_DOMAINS` SSOT** — per-domain config dict for supplements/medications/diagnoses. One entry defines model, name_field, find_fn, supply defaults, build_defaults, gap_fields, update_blankable, active_py, and research config. The 8 generic functions in document_sync, health_data, scorecard, nuggets, and chat_tracked read this config. Adding a domain = one dict entry. |
+| `services/tracked_domains.py` | **`TRACKED_DOMAINS` SSOT** — per-domain config dict for supplements/medications/diagnoses. One entry defines model, name_field, find_fn, supply defaults, build_defaults, gap_fields, update_blankable, active_py, and research config. The 8 generic functions in document_lifecycle, health_data, scorecard, nuggets, and chat_tracked read this config. Adding a domain = one dict entry. |
 | `services/tracked_entity.py` | Shared helpers + manual CRUD SSOT: `create_tracked_record()`, `set_entity_identity()`, `create_metric_record()`, `entity_research_cascade()`, `resolve_entity_identity()`, `lookup_research()`, `group_and_output()`, `apply_field_updates()`, `mark_user()`, `build_manual_extracted_data()`, plus composable merge primitives (`merge_entity_meta`, `fill_missing`, `take_earliest`, `merge_supply_fields`, `merge_research_preview`, `merge_notes`). |
 | `services/document_schemas.py` | `ITEM_REGISTRY` — field definitions; every surface DERIVES from here. See above. |
 
@@ -448,7 +448,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `services/chat_service.py` | `send_message_stream()`, prompt assembly (`FORMATTING_GUIDE` + `SYSTEM_PROMPT` + `VOICE_MODE_SUFFIX`), system cache |
 | `services/chat_history.py` | Chat history persistence — interleaved text+tool per round |
-| `services/tool_loop.py` | `run_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
+| `services/chat_tool_loop.py` | `run_chat_tool_loop()` — multi-turn tool-calling loop (Gemini + DeepSeek) |
 | `services/boss_conversations.py` | Boss prompt-driven setup conversations (Gmail, Drive, Population Norms) |
 
 ### Backend Services — Integrations
@@ -476,7 +476,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 ### Backend Services — Processing & Infrastructure
 | File | Purpose |
 |------|---------|
-| `services/processing_hub.py` | `ProgressTracker`, `ConnectionManager`, `stage_to_human()`, `make_group_key()`, `emit_data_changed()`, model scopes for refresh |
+| `services/progress_hub.py` | `ProgressTracker`, `ConnectionManager`, `stage_to_human()`, `make_group_key()`, `emit_data_changed()`, model scopes for refresh |
 
 ### Chat Tools
 | File | Purpose |
@@ -710,7 +710,7 @@ Generic files (uploads, Gmail, Drive) → `ingest_document_bytes(db, user_id, co
 
 ### Progress / WebSocket
 
-`ProgressTracker(user_id, job_id, "insights", "Full Analysis")` from `services/processing_hub.py`. Call `.started()`, `.stage(msg, percent)`, `.completed(result)`, `.failed(msg)`. Mutation nudges are automatic — never call `hub.emit()` manually.
+`ProgressTracker(user_id, job_id, "insights", "Full Analysis")` from `services/progress_hub.py`. Call `.started()`, `.stage(msg, percent)`, `.completed(result)`, `.failed(msg)`. Mutation nudges are automatic — never call `hub.emit()` manually.
 
 ### Thumbnail Pipeline
 

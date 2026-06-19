@@ -40,7 +40,7 @@ from services.document_schemas import (
     update_field_split,
 )
 from services.research_service import find_canonical, get_or_research, find_canonical_medication, get_or_research_medication, find_canonical_diagnosis, get_or_research_diagnosis
-from services.document_sync import find_active_tracked
+from services.document_lifecycle import find_active_tracked
 from services.tracked_entity import (
     apply_field_updates,
     create_metric_record,

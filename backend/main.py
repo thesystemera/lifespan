@@ -26,9 +26,9 @@ logger.configure()
 
 _inflight: dict[int, tuple[str, str, float]] = {}
 
-import services.document_sync  # noqa: F401
+import services.document_lifecycle  # noqa: F401
 import services.gmail.sync_gmail  # noqa: F401
-import services.processing_hub as processing_hub  # noqa: F401
+import services.progress_hub as progress_hub  # noqa: F401
 import services.metric_anomaly as anomaly_service  # noqa: F401
 import services.research_service  # noqa: F401  registers ORM watchers for all three domains
 import models.procurement  # noqa: F401
@@ -134,10 +134,10 @@ async def lifespan(_app: FastAPI):
     logger.service("Shared embed model ready")
     anomaly_service.set_embedding_model(_embed_model)
     anomaly_service.set_progress_tools(
-        processing_hub.ProgressTracker,
-        processing_hub.make_group_key,
+        progress_hub.ProgressTracker,
+        progress_hub.make_group_key,
     )
-    anomaly_service.set_data_change_emitter(processing_hub.emit_data_changed)
+    anomaly_service.set_data_change_emitter(progress_hub.emit_data_changed)
 
     _voice_dirs = [settings.VOICE_DATA_DIR,
                    os.path.join(settings.VOICE_DATA_DIR, "vector"),
@@ -269,7 +269,7 @@ async def lifespan(_app: FastAPI):
         spawn(_sweep_safe())
 
     try:
-        from services.system_documents import seed_legal_documents
+        from services.legal_documents import seed_legal_documents
         await seed_legal_documents()
         logger.service("System legal documents seeded")
     except (OSError, ValueError, RuntimeError) as e:

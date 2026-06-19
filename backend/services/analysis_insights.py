@@ -9,8 +9,8 @@ from services.analysis_common import check_cooldown
 from services.llm_service import LLMTask, parse_llm_json
 from services.document_ingest import create_generated_document
 from services.health_utils import get_user_demographics
-from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
-from services.tool_loop import run_tool_loop
+from services.progress_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
+from services.chat_tool_loop import run_tool_loop
 
 settings = get_settings()
 

@@ -10,7 +10,7 @@ from core.document_filesystem import document_write_filter
 from models.document import HealthDocument
 from services import logger
 from services.document_ingest import create_generated_document
-from services.processing_hub import hub
+from services.progress_hub import hub
 from services.storage_service import delete_file
 
 _settings = get_settings()

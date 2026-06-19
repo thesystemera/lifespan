@@ -15,7 +15,7 @@ from db.database import async_session_maker
 from models.document import HealthDocument
 from services.document_schemas import PROVENANCE_RESEARCHED
 from services.health_utils import normalise_name
-from services.processing_hub import ProgressTracker, make_group_key, emit_data_changed, make_thinking_callback
+from services.progress_hub import ProgressTracker, make_group_key, emit_data_changed, make_thinking_callback
 from services.suggest_service import suggest_service, _parse_dosage_hints
 from services import logger
 

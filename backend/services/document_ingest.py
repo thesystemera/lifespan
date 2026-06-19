@@ -17,7 +17,7 @@ from services import storage_service
 from services import thumbnail_service
 from services.document_redaction import redact_document
 from services.document_processor import process_multimodal
-from services.document_sync import create_health_document, is_duplicate_file
+from services.document_lifecycle import create_health_document, is_duplicate_file
 from services.export_parser.fitbit import import_fitbit_zip
 from services.export_parser.health_connect import import_health_connect_zip
 from services.export_parser.samsung_health import import_samsung_health_zip

@@ -11,7 +11,7 @@ from db.database import async_session_maker
 from models.health_record import HealthMetric
 from services.document_ingest import create_generated_document
 from services.document_schemas import empty_extracted
-from services.processing_hub import ProgressTracker, make_group_key
+from services.progress_hub import ProgressTracker, make_group_key
 from services.health_utils import parse_iso_date
 from services import logger
 

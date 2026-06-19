@@ -13,7 +13,7 @@ from db.database import AsyncSessionLocal, get_db
 from services import logger
 from models.user import User
 from routers.auth import RateLimiter, get_current_user
-from services.processing_hub import ProgressTracker, emit_data_changed, make_group_key
+from services.progress_hub import ProgressTracker, emit_data_changed, make_group_key
 from services.procurement import (
     ProductCriteria,
     RANKING_MODE_PATTERN,

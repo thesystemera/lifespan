@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.health_record import SupplementStack
 from models.user import User
 from services.health_utils import normalise_name
-from services.processing_hub import emit_data_changed
+from services.progress_hub import emit_data_changed
 from services.procurement import (
     ProductCriteria,
     RANKING_MODES,

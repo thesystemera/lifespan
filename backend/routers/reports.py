@@ -16,7 +16,7 @@ from routers.auth import get_current_user, RateLimiter
 from services.analysis_common import check_cooldown, cooldown_409_payload
 from services.document_ingest import create_generated_document
 from services.analysis_reports import REPORT_TYPES, generate_report
-from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
+from services.progress_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
 from services import logger
 
 router = APIRouter(prefix="/reports", tags=["reports"])

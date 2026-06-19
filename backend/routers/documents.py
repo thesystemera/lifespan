@@ -45,9 +45,9 @@ from services.document_ingest import (
     ingest_preparsed_document_bytes,
     ingest_wearable_export_bytes,
 )
-from services.document_sync import delete_document_projections, on_document_created
+from services.document_lifecycle import delete_document_projections, on_document_created
 from services.health_utils import classify_file_ext
-from services.processing_hub import (
+from services.progress_hub import (
     ProgressTracker,
     upload_started,
     ai_thinking,

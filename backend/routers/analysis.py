@@ -21,7 +21,7 @@ from services.dashboard_cpu import build_sources_from_rows
 from services.document_ingest import create_generated_document
 from services.health_utils import get_user_demographics
 from services.boss_conversations import start_boss_conversation
-from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
+from services.progress_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
 from services import logger
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])

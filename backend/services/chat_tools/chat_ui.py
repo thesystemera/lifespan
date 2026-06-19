@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.document import HealthDocument
-from services.processing_hub import hub
+from services.progress_hub import hub
 
 UI_SCHEMAS = [
     {

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from core.ws_tickets import consume_ticket
-from services.processing_hub import hub
+from services.progress_hub import hub
 
 router = APIRouter(tags=["websocket"])
 

@@ -27,7 +27,7 @@ from services.document_schemas import (
 )
 from services.document_processor import process_multimodal
 from services.document_ingest import ingest_preparsed_document_bytes
-from services.document_sync import delete_document_projections, on_document_created
+from services.document_lifecycle import delete_document_projections, on_document_created
 from services.health_utils import parse_iso_date
 
 from .helpers import HealthDocument, SORT_VALUES, apply_sort

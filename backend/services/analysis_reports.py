@@ -12,9 +12,9 @@ from models.document import HealthDocument
 from models.health_record import SupplementStack, MedicationStack, DiagnosisList
 from models.report import HealthReport
 from services.document_ingest import create_generated_document
-from services.processing_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
+from services.progress_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
 from services.research_service import find_canonical as find_supplement_canonical
-from services.tool_loop import run_tool_loop
+from services.chat_tool_loop import run_tool_loop
 
 settings = get_settings()
 

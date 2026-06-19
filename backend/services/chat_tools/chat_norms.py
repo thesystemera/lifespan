@@ -7,7 +7,7 @@ from models.health_record import HealthMetric, MetricNorm
 from services import logger
 from services.health_utils import clean_metric_type, resolve_age_bracket
 from services.metric_lens import series_keys_for
-from services.processing_hub import emit_data_changed
+from services.progress_hub import emit_data_changed
 
 settings = get_settings()
 _NORM_SCOPES = {"norms", "correlation", "nuggets"}

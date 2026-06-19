@@ -16,7 +16,7 @@ from services.calendar.client_calendar import CalendarClient
 from services.document_ingest import create_generated_document
 from services.document_schemas import empty_extracted
 from services.health_utils import clean_text
-from services.processing_hub import ProgressTracker, make_group_key
+from services.progress_hub import ProgressTracker, make_group_key
 
 settings = get_settings()
 

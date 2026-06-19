@@ -15,7 +15,7 @@ from services.document_schemas import (
     tracker_field_values,
     update_field_plan,
 )
-from services.document_sync import find_active_tracked
+from services.document_lifecycle import find_active_tracked
 from services.health_utils import compute_supply_status, normalise_name, parse_iso_date
 from services.tracked_domains import TRACKED_DOMAINS, _KIND_BY_SINGULAR
 from services.tracked_entity import build_manual_extracted_data, create_tracked_record, entity_research_cascade, resolve_entity_identity

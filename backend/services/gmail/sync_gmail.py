@@ -16,7 +16,7 @@ from models.integration import UserIntegration, EmailSearchProfile, EmailArchive
 from services import google_oauth
 from services.document_ingest import ingest_document_bytes
 from services.gmail import client_gmail, parsers
-from services.processing_hub import batch_progress, upload_completed, upload_failed, make_group_key
+from services.progress_hub import batch_progress, upload_completed, upload_failed, make_group_key
 from services import logger
 
 settings = get_settings()

@@ -11,7 +11,7 @@ from core.background import spawn
 from db.database import async_session_maker
 from models.document import HealthDocument
 from models.integration import DriveSearchProfile, UserIntegration
-from services.processing_hub import ProgressTracker, upload_completed, make_group_key
+from services.progress_hub import ProgressTracker, upload_completed, make_group_key
 from services.drive.client_drive import DriveClient
 from services.document_ingest import ingest_document_bytes
 from services import logger
