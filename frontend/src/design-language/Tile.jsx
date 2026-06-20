@@ -13,7 +13,16 @@ const CSS = `
 .tile[data-category]:hover::before{opacity:1;height:3px}
 .tile[data-category] h4,.tile[data-category] .tile-header h4,.tile[data-category] .trigger-name{color:var(--tile-color)}
 .tile-inner{position:relative;z-index:1;padding-block:var(--tile-chrome-top-space,0) var(--tile-chrome-bottom-space,0)}
-.tile-backdrop{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.tile-backdrop{position:absolute;inset:0;z-index:0;pointer-events:none}
+.tile-backdrop-split{overflow:visible;transform:rotate(var(--bd-rotate,0deg)) scale(1);transition:transform 0.5s cubic-bezier(0.2,0.8,0.2,1),left 0.5s cubic-bezier(0.2,0.8,0.2,1),top 0.5s cubic-bezier(0.2,0.8,0.2,1)}
+.tile-backdrop-split::before{content:'';position:absolute;inset:-35%;background:radial-gradient(circle at center,color-mix(in srgb,var(--tile-color,#5eead4) 20%,transparent) 0%,transparent 65%);opacity:0.6;transition:opacity 0.5s ease}
+.tile-backdrop-back{color:var(--tile-color,#5eead4);opacity:0.12;transition:opacity var(--transition),transform 0.5s cubic-bezier(0.2,0.8,0.2,1)}
+.tile-backdrop-front{color:#fff;opacity:0.05;position:absolute;top:var(--bd-split,-7px);left:var(--bd-split,-7px);transition:opacity var(--transition),top 0.5s cubic-bezier(0.2,0.8,0.2,1),left 0.5s cubic-bezier(0.2,0.8,0.2,1)}
+.tile:hover .tile-backdrop-split{transform:rotate(var(--bd-rotate,0deg)) scale(1.12)}
+.tile:hover .tile-backdrop-split::before{opacity:1}
+.tile:hover .tile-backdrop-back{opacity:0.24;transform:rotate(-3deg)}
+.tile:hover .tile-backdrop-front{opacity:0.09;top:var(--bd-split-hover,-16px);left:var(--bd-split-hover,-16px)}
+@media(prefers-reduced-motion:reduce){.tile-backdrop-split,.tile-backdrop-back,.tile-backdrop-front,.tile-backdrop-split::before{transition:none}.tile:hover .tile-backdrop-split{transform:rotate(var(--bd-rotate,0deg)) scale(1)}}
 .tile-watermark{position:absolute;right:-8px;bottom:-8px;opacity:.09;pointer-events:none;z-index:0;transform:rotate(-8deg);transition:opacity ${DURATION.slow}ms,transform ${DURATION.slow}ms ${EASING.easeSoft}}
 .tile-watermarked:hover .tile-watermark{opacity:.16;transform:rotate(-5deg) scale(1.04)}
 .tile:hover{border-color:var(--border-visible);box-shadow:var(--shadow-lg),inset 0 1px 0 rgba(255,255,255,.045);transform:scale(1.01)}
@@ -94,6 +103,26 @@ export const DeleteButton = memo(function DeleteButton({ className = '', label, 
   return tooltip || title ? <Tooltip content={tooltip || title}>{btn}</Tooltip> : btn
 })
 
+function backdropLayoutFor(width) {
+  const r = () => Math.random()
+  if (width === 'half' || width === 'full') {
+    const size = 160 + Math.floor(r() * 50)
+    const rotate = -14 + Math.floor(r() * 28)
+    const splitRest = -(10 + Math.floor(r() * 8))
+    const splitHover = Math.floor(splitRest * 2)
+    const leftPct = 25 + Math.floor(r() * 30)
+    const topPct = 20 + Math.floor(r() * 30)
+    return { size, rotate, splitRest, splitHover, left: `${leftPct}%`, top: `${topPct}%` }
+  }
+  const size = 100 + Math.floor(r() * 40)
+  const rotate = -22 + Math.floor(r() * 44)
+  const splitRest = -(5 + Math.floor(r() * 6))
+  const splitHover = Math.floor(splitRest * 2.2)
+  const leftPct = 25 + Math.floor(r() * 20)
+  const topPct = 20 + Math.floor(r() * 20)
+  return { size, rotate, splitRest, splitHover, left: `${leftPct}%`, top: `${topPct}%` }
+}
+
 export const Tile = memo(function Tile({
   id,
   width = 'quarter',
@@ -125,6 +154,7 @@ export const Tile = memo(function Tile({
   edgeSpectrum = null,
   spectrumTitle = '',
   backdrop = null,
+  backdropVariant = '',
   className = '',
   style: styleProp,
   children,
@@ -133,6 +163,19 @@ export const Tile = memo(function Tile({
   inject()
   initMotion()
   const catMeta = category ? getCategory(category) : null
+
+  const blSeed = useRef(null)
+  const lastWidth = useRef(null)
+  const bl = useMemo(() => {
+    const variant = backdropVariant || (category && !backdrop ? 'split' : '')
+    if (variant !== 'split' || !category) return null
+    if (!blSeed.current || lastWidth.current !== width) {
+      blSeed.current = backdropLayoutFor(width)
+      lastWidth.current = width
+    }
+    const { size, rotate, splitRest, splitHover, ...position } = blSeed.current
+    return { style: { '--bd-rotate': `${rotate}deg`, '--bd-split': `${splitRest}px`, '--bd-split-hover': `${splitHover}px`, ...position }, size }
+  }, [backdropVariant, category, backdrop, width])
 
   const cls = [
     'tile',
@@ -289,7 +332,13 @@ export const Tile = memo(function Tile({
         </div>
       )}
       {backdrop && <div className="tile-backdrop" aria-hidden="true">{backdrop}</div>}
-      {watermark && catMeta && (
+      {bl && catMeta && (
+        <div className="tile-backdrop tile-backdrop-split" style={bl.style} aria-hidden="true">
+          <catMeta.icon size={bl.size} className="tile-backdrop-back" />
+          <catMeta.icon size={bl.size} className="tile-backdrop-front" />
+        </div>
+      )}
+      {!bl && watermark && catMeta && (
         <div className="tile-watermark" aria-hidden="true">
           <catMeta.icon size={64} />
         </div>
@@ -327,7 +376,7 @@ export const TileGrid = memo(function TileGrid({
   orderKey = '',
   reorderable = false,
   motion = true,
-  flow = false,
+  flow = true,
   style,
   children,
 }) {

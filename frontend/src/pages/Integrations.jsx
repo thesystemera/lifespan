@@ -494,7 +494,7 @@ export default function Integrations({ embedded }) {
       {error && <ErrorState>{error}</ErrorState>}
       {notice && <div className="alert alert-success-msg">{notice}</div>}
 
-      <TileGrid minTileWidth="340px" orderKey="integrations:providers" reorderable>
+      <TileGrid minTileWidth="340px" orderKey="integrations:providers" reorderable flow={false}>
         <IntegrationTile
           provider="gmail"
           subtitle="Health emails, prescriptions, lab results"
@@ -586,7 +586,7 @@ export default function Integrations({ embedded }) {
 
       {procurementState?.available?.length > 0 && (
         <div style={{ marginTop: '1.75rem' }}>
-          <TileGrid minTileWidth="340px">
+          <TileGrid minTileWidth="340px" flow={false}>
             {procurementState.available.map((provider) => (
               <ProviderToggleTile
                 key={provider}

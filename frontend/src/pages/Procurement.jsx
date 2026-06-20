@@ -632,7 +632,7 @@ export default function Procurement({ embedded }) {
             <>
               <h3 className="procurement-section-title"><BookmarkPlus size={16} /> Purchase Shortlist</h3>
               <ProcurementStats saved={saved} total={savedTotal} />
-              <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="procurement:shortlist" reorderable>
+              <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="procurement:shortlist" reorderable flow={false}>
                 {saved.map((rec) => (
                   <ShortlistItem
                     key={rec.id}

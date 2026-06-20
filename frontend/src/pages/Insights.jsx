@@ -151,7 +151,7 @@ export default function Insights({ embedded, sources }) {
         />
       )}
       {runs.length > 0 && !generating && (
-        <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="insights:history" reorderable flow>
+        <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="insights:history" reorderable>
           {runs.map((run) => (
             <TriggerTile
               key={run.id}

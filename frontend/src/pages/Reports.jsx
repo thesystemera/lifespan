@@ -135,7 +135,7 @@ export default function Reports({ embedded, sources }) {
       )}
 
       {reports.length > 0 && !generating && (
-        <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="reports:history" reorderable flow>
+        <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="reports:history" reorderable>
           {reports.map((r) => (
             <TriggerTile
               key={r.id}

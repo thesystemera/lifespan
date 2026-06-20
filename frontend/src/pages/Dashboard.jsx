@@ -645,7 +645,7 @@ export default function Dashboard() {
 
       {uploadResults.length > 0 && (
         <UploadResultsTray exiting={uploadResultsExiting}>
-          <TileGrid minTileWidth="180px" gap="0.5rem" className="tile-grid-compact" orderKey="uploads:results" reorderable>
+          <TileGrid minTileWidth="180px" gap="0.5rem" className="tile-grid-compact" orderKey="uploads:results" reorderable flow={false}>
             {uploadResults.map((result) => (
               <UploadResultTile key={result.id || result.document_id || result._uploadKey || result._fileName} result={result} onView={setSelectedDoc} />
             ))}
@@ -761,7 +761,7 @@ export default function Dashboard() {
                   <CatIcon size={20} /> {getCategory(cat).label}
                 </h3>
                 ) })()}
-                <TileGrid minTileWidth="300px" orderKey={`metrics:${cat}`} reorderable flow>
+                <TileGrid minTileWidth="300px" orderKey={`metrics:${cat}`} reorderable>
                   {catIdx === 0 && scorecard?.vitals && scorecard.vitals.contributors > 0 && (
                     <Tile width="half" category="body" className="metric-tile scorecard-tile" watermark>
                       <ScorecardCard kind="vitals" data={scorecard.vitals} />
@@ -832,7 +832,7 @@ export default function Dashboard() {
           const generalTypes = Object.entries(insightTypes).filter(([, meta]) => meta.dashboard_section === 'metrics' && !meta.dashboard_subsection)
           if (generalTypes.length === 0) return null
           return (
-            <TileGrid minTileWidth="300px" gap="0.875rem" style={{ marginTop: '0.5rem' }} orderKey="metrics:insights" reorderable flow>
+            <TileGrid minTileWidth="300px" gap="0.875rem" style={{ marginTop: '0.5rem' }} orderKey="metrics:insights" reorderable>
               {generalTypes.map(([key, meta]) => (
                 <InsightTriggerTile
                   key={key}
