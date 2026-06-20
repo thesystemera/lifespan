@@ -44,7 +44,6 @@ const CSS = `
 .tile.h-tall{grid-row:span 2}
 .tile-grid-flow{display:flex;flex-wrap:wrap;align-items:stretch}
 .tile-grid-flow>.tile{flex:1 1 var(--tile-min,280px);min-width:0;transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut},flex-grow ${DURATION.slow}ms ${EASING.easeSoft},flex-basis ${DURATION.slow}ms ${EASING.easeSoft}}
-.tile-grid-flow>.tile.w-half{flex-grow:2.4}
 .tile-grid-flow>.tile.w-full{flex-basis:100%}
 .tile-grid-flow>.tile:hover{flex-grow:5}
 .tile-grid-flow>.tile:hover~.tile{flex-basis:calc(var(--tile-min,280px) * .5)}
