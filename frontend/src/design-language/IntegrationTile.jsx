@@ -78,13 +78,17 @@ const CSS = `
 .int-pitch-tagline { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.4; max-width: 230px; min-height: 2.8em; display: flex; align-items: center; justify-content: center; }
 .int-pitch-words { display: flex; flex-direction: column; align-items: center; gap: 0.12rem; font-size: 0.84rem; font-weight: 650; color: var(--tile-color, var(--accent)); }
 .int-pitch-words-label { font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); font-weight: 600; }
-.int-backdrop { position: absolute; z-index: 0; pointer-events: none; transform: rotate(var(--bd-rotate, 0deg)); }
+.int-backdrop { position: absolute; z-index: 0; pointer-events: none; transform: rotate(var(--bd-rotate, 0deg)) scale(1); transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .integration-tile .int-preview, .integration-tile .int-tile-top, .integration-tile .int-tile-expand { position: relative; z-index: 1; }
-.int-backdrop::before { content: ''; position: absolute; inset: -35%; background: radial-gradient(circle at center, color-mix(in srgb, var(--tile-color, #5eead4) 20%, transparent) 0%, transparent 65%); }
+.int-backdrop::before { content: ''; position: absolute; inset: -35%; background: radial-gradient(circle at center, color-mix(in srgb, var(--tile-color, #5eead4) 20%, transparent) 0%, transparent 65%); opacity: 0.6; transition: opacity 0.5s ease; }
 .int-backdrop svg { display: block; }
-.int-backdrop-back { color: var(--tile-color, #5eead4); opacity: 0.12; }
-.int-backdrop-front { color: #fff; opacity: 0.05; position: absolute; top: -7px; left: -7px; }
-.integration-tile:hover .int-backdrop-back { opacity: 0.18; transition: opacity var(--transition); }
+.int-backdrop-back { color: var(--tile-color, #5eead4); opacity: 0.12; transition: opacity var(--transition), transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.int-backdrop-front { color: #fff; opacity: 0.05; position: absolute; top: -7px; left: -7px; transition: opacity var(--transition), top 0.5s cubic-bezier(0.2, 0.8, 0.2, 1), left 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.integration-tile:hover .int-backdrop { transform: rotate(var(--bd-rotate, 0deg)) scale(1.12); }
+.integration-tile:hover .int-backdrop::before { opacity: 1; }
+.integration-tile:hover .int-backdrop-back { opacity: 0.24; transform: rotate(-3deg); }
+.integration-tile:hover .int-backdrop-front { opacity: 0.09; top: -16px; left: -16px; }
+@media (prefers-reduced-motion: reduce) { .int-backdrop, .int-backdrop-back, .int-backdrop-front, .int-backdrop::before { transition: none; } .integration-tile:hover .int-backdrop { transform: rotate(var(--bd-rotate, 0deg)) scale(1); } }
 .int-connect { background: color-mix(in srgb, var(--tile-color, var(--accent)) 20%, transparent); border: 1px solid color-mix(in srgb, var(--tile-color, var(--accent)) 55%, transparent); color: var(--tile-color, var(--accent)); font-weight: 650; transition: transform 0.15s ease, box-shadow var(--transition), background var(--transition); }
 .int-connect:hover { transform: translateY(-1px); background: color-mix(in srgb, var(--tile-color, var(--accent)) 30%, transparent); box-shadow: 0 4px 18px color-mix(in srgb, var(--tile-color, var(--accent)) 32%, transparent); }
 .int-connect:disabled { opacity: 0.5; transform: none; box-shadow: none; }

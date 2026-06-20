@@ -1,8 +1,8 @@
 # Handover — Extraction, Field Provenance, the Research Feedback Loop & the Pigeonholing Problem
 
 **Original date:** 2026-06-18
-**Updated:** 2026-06-19 — **Pigeonholing refactor COMPLETE.** See "Session 2026-06-19" below.
-**Status:** Backend refactored. Frontend provenance rendering added. Ready for DB purge + restart.
+**Updated:** 2026-06-20 — **Extraction prompt stripped, frontend provenance rendering, toast icon system, naming cleanup.** See sessions below.
+**Status:** Backend refactored. Frontend provenance rendering added. Toast icon system built. Ready for DB purge + restart.
 **Read alongside:** `CLAUDE.md` Rules 2, 16, 27, 29, 31, 32, and the memory note `document-schema-registry-ssot.md`.
 
 ---
@@ -245,3 +245,53 @@ Verification is run by the user (CLAUDE.md Rule 13). The repo's own static check
 | `backend/services/chat_tools/chat_tracked.py` | Chat create/update stamps; `_tracked_output` exposes provenance |
 | `backend/services/procurement/` | `ranking.build_search_query` (readable name, no filter), `service._supplement_alias_map`, `providers/iherb.py` markers |
 | `frontend/src/design-language/TrackedFields.jsx`, `pages/Stack.jsx`, `design-language/TrackedItemPage.jsx` | Form field + card meta + scientific subtitle (frontend AI extending) |
+
+---
+
+## Session 2026-06-20 — Extraction Prompt & Frontend Polish
+
+### Extraction prompt stripped to essentials
+Removed contradictory rules, specific-condition mentions, and the massive name-formatting paragraph. Prompt went from ~25 lines of guardrails to 8 permissive rules. Key change: Rule 4 no longer says "never infer diagnoses" — instead "extract everything, null unknowns, provenance handles trust."
+
+### Frontend render-by-provenance
+Added `provClass()` and `provLabel()` utilities to `TrackedFields.jsx`. Inferred fields render dim/italic with `~` prefix on tracker item cards in Stack, Medications, and Diagnoses pages. CSS lives in `TrackedItemPage.jsx`.
+
+### Toast icon system (SSOT in theme.js)
+- `STAGE_META` — process stages (Brain/Thinking, Wrench/Tools, Shield/Redaction, FileSearch/Extraction)
+- `ACTION_META` — user actions (Trash2/Delete, Plus/Create, Pencil/Update, HardDrive/Upload, RefreshCw/Sync, Sparkles/Generate)
+- `GROUP_META` — backend group_key → icon mapping (task:research→Brain, upload:*→HardDrive, sync:*→RefreshCw, etc.)
+- Priority: action → stage → group_key → error/done fallback
+- Toast CSS moved from `index.css` into `ProcessingStatusBar.jsx` (design-language pattern)
+- Design doc: `docs/design-toast-system.md`
+
+### Naming cleanup
+- `research_seed.py` → `suggest_service.py` (`AutocompleteService` → `SuggestService`)
+- `autocomplete` → `suggest` everywhere (config keys, API route, DB table, LLM task)
+- `PROVENANCE_ESTIMATED` → `PROVENANCE_INFERRED`
+- `nuggets.py` → `dashboard_nuggets.py`
+- `context.py` → `brain_context.py`
+- `scorecard.py` → `health_scorecard.py`
+- `llm_usage.py` → `llm_telemetry.py`
+- `document_sync.py` → `document_lifecycle.py`
+- `processing_hub.py` → `progress_hub.py`
+- `tool_loop.py` → `chat_tool_loop.py`
+- `system_documents.py` → `legal_documents.py`
+- `metric_anomaly_service.py` → `metric_anomaly.py`
+- `models/autocomplete.py` → `models/suggest.py` (`AutocompleteCache` → `SuggestCache`)
+- Shopping → Procurement everywhere (frontend + backend)
+
+### Frontend fixes
+- Empty panels (Procurement/Insights/Reports) no longer show on new accounts — system documents excluded from data presence
+- Delete-all-documents skips read-only system documents
+- `Shopping.jsx` → `Procurement.jsx` with all API keys updated
+
+### Backend fixes
+- 503 LLM crashes during upload now return 502 with toast notification instead of 500
+- `upload_failed()` called before re-raise so toast shows error state
+- Procurement entity-agnostic: `ProductCriteria.item_name`, `_entity_alias_map`, `kind` param
+- All `shopping` references → `procurement` (group_keys, data scopes, job_type)
+
+### Still remaining
+- Universalize provenance to metrics and document-level fields
+- Toast dual-icon system for group+activity display (see `docs/design-toast-system.md`)
+- Back-of-bottle procurement extraction
