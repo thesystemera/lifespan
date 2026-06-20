@@ -8,6 +8,7 @@ export const DURATION = {
 }
 
 export const EASING = {
+  ease: 'ease',
   easeOut: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
   easeIn: 'cubic-bezier(0.55, 0, 1, 0.45)',
   easeSoft: 'cubic-bezier(0.35, 0, 0.2, 1)',

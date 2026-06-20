@@ -14,10 +14,10 @@ const CSS = `
 .tile[data-category] h4,.tile[data-category] .tile-header h4,.tile[data-category] .trigger-name{color:var(--tile-color)}
 .tile-inner{position:relative;z-index:1;padding-block:var(--tile-chrome-top-space,0) var(--tile-chrome-bottom-space,0)}
 .tile-backdrop{position:absolute;inset:0;z-index:0;pointer-events:none}
-.tile-backdrop-split{overflow:visible;transform:rotate(var(--bd-rotate,0deg)) scale(1);transition:transform 0.5s cubic-bezier(0.2,0.8,0.2,1),left 0.5s cubic-bezier(0.2,0.8,0.2,1),top 0.5s cubic-bezier(0.2,0.8,0.2,1)}
-.tile-backdrop-split::before{content:'';position:absolute;inset:-35%;background:radial-gradient(circle at center,color-mix(in srgb,var(--tile-color,#5eead4) 20%,transparent) 0%,transparent 65%);opacity:0.6;transition:opacity 0.5s ease}
-.tile-backdrop-back{color:var(--tile-color,#5eead4);opacity:0.12;transition:opacity var(--transition),transform 0.5s cubic-bezier(0.2,0.8,0.2,1)}
-.tile-backdrop-front{color:#fff;opacity:0.05;position:absolute;top:var(--bd-split,-7px);left:var(--bd-split,-7px);transition:opacity var(--transition),top 0.5s cubic-bezier(0.2,0.8,0.2,1),left 0.5s cubic-bezier(0.2,0.8,0.2,1)}
+.tile-backdrop-split{overflow:visible;transform:rotate(var(--bd-rotate,0deg)) scale(1);transition:transform ${DURATION.glacial}ms ${EASING.easeOut},left ${DURATION.glacial}ms ${EASING.easeOut},top ${DURATION.glacial}ms ${EASING.easeOut}}
+.tile-backdrop-split::before{content:'';position:absolute;inset:-35%;background:radial-gradient(circle at center,color-mix(in srgb,var(--tile-color,#5eead4) 20%,transparent) 0%,transparent 65%);opacity:0.6;transition:opacity ${DURATION.glacial}ms ${EASING.ease}}
+.tile-backdrop-back{color:var(--tile-color,#5eead4);opacity:0.12;transition:opacity var(--transition),transform ${DURATION.glacial}ms ${EASING.easeOut}}
+.tile-backdrop-front{color:#fff;opacity:0.05;position:absolute;top:var(--bd-split,-7px);left:var(--bd-split,-7px);transition:opacity var(--transition),top ${DURATION.glacial}ms ${EASING.easeOut},left ${DURATION.glacial}ms ${EASING.easeOut}}
 .tile:hover .tile-backdrop-split{transform:rotate(var(--bd-rotate,0deg)) scale(1.12)}
 .tile:hover .tile-backdrop-split::before{opacity:1}
 .tile:hover .tile-backdrop-back{opacity:0.24;transform:rotate(-3deg)}
@@ -43,7 +43,7 @@ const CSS = `
 .tile.w-full{grid-column:1/-1}
 .tile.h-tall{grid-row:span 2}
 .tile-grid-flow{display:flex;flex-wrap:wrap;align-items:stretch}
-.tile-grid-flow>.tile{flex:1 1 var(--tile-min,280px);min-width:0;transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut},flex-grow ${DURATION.normal}ms ${EASING.easeSoft},flex-basis ${DURATION.normal}ms ${EASING.easeSoft}}
+.tile-grid-flow>.tile{flex:1 1 var(--tile-min,280px);min-width:0;transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut},flex-grow ${DURATION.slow}ms ${EASING.easeSoft},flex-basis ${DURATION.slow}ms ${EASING.easeSoft}}
 .tile-grid-flow>.tile.w-half{flex-grow:2.4}
 .tile-grid-flow>.tile.w-full{flex-basis:100%}
 .tile-grid-flow>.tile:hover{flex-grow:5}

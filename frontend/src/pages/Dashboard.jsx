@@ -42,7 +42,7 @@ import SignalBadge from '../design-language/SignalBadge'
 import ToggleSwitch from '../design-language/ToggleSwitch'
 import Tooltip from '../design-language/Tooltip'
 
-function InsightTriggerTile({ typeKey, typeMeta, insightsVersion, insightJob, onGenerateOverride, onView, generateRef, sources }) {
+function InsightTriggerTile({ typeKey, typeMeta, insightsVersion, insightJob, onGenerateOverride, onView, generateRef, sources, ...rest }) {
   const cooldown = typeMeta.cooldown || null
   const tile = useTriggerTile('insight', typeKey, insightsVersion, cooldown)
 
@@ -75,6 +75,7 @@ function InsightTriggerTile({ typeKey, typeMeta, insightsVersion, insightJob, on
       available={available}
       missing={showMissing}
       cooldown={cooldown}
+      {...rest}
     />
   )
 }
