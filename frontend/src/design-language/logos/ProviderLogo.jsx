@@ -50,7 +50,3 @@ export default function ProviderLogo({ provider, size = 40, radius = 10 }) {
     </svg>
   )
 }
-
-export const PROVIDER_MARK_COLORS = Object.fromEntries(
-  Object.entries(MARKS).map(([name, mark]) => [name, mark.bg]),
-)

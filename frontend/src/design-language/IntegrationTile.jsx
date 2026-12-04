@@ -237,13 +237,13 @@ export default function IntegrationTile({
           {connected && hasAccounts && (
             <>
               {hasSettings && onRefine && (
-                <Tooltip content="Refine with AI"><button className="btn-small btn-icon" onClick={onRefine}>
+                <Tooltip content="Refine with AI"><button type="button" className="btn-small btn-icon" onClick={onRefine} aria-label={`Refine ${meta.label} setup with AI`}>
                   <MessageSquarePlus size={14} />
                 </button>
                 </Tooltip>
               )}
               {hasSettings && (
-                <Tooltip content="Settings"><button className="btn-small btn-icon" onClick={onOpenSettings}>
+                <Tooltip content="Settings"><button type="button" className="btn-small btn-icon" onClick={onOpenSettings} aria-label={`${meta.label} settings`}>
                   <Settings size={14} />
                 </button>
                 </Tooltip>

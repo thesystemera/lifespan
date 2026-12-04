@@ -5,8 +5,14 @@ BULLET = chr(8226)
 class _DocPDF(FPDF):
     def __init__(self, title: str = "Health Document"):
         super().__init__()
+        self.core_fonts_encoding = "windows-1252"
         self.set_auto_page_break(True, 20)
         self._doc_title = title
+
+    def normalize_text(self, text: str) -> str:
+        # Core fonts cannot render characters outside cp1252; degrade them instead of raising.
+        safe = text.encode(self.core_fonts_encoding, "replace").decode(self.core_fonts_encoding)
+        return super().normalize_text(safe)
 
     def header(self):
         if self.page_no() == 1:

@@ -1,8 +1,7 @@
 """Unified research service for supplements, medications, and diagnoses.
 Rule 27: three names for ONE process. Each domain is a ResearchDomain config;
 the same factory call chain builds find_canonical, research, sweep, and ORM
-watchers for all three. The per-domain files (research_{supplement,medication,
-diagnosis}.py) are thin re-export shims for backward compatibility."""
+watchers for all three."""
 
 from models.health_record import (
     SupplementResearch, SupplementStack,
@@ -11,6 +10,8 @@ from models.health_record import (
 )
 from services.research_base import (
     ResearchDomain,
+    make_alias_key_watchers,
+    make_lookup_by_key,
     make_find_canonical,
     make_push_cache,
     make_emit_changed,
@@ -241,7 +242,7 @@ _RESEARCH_DOMAIN_CONFIGS = {
         "research_scopes": {"diagnoses", "stack", "scorecard", "sources"},
         "prompt_template": DIAGNOSIS_PROMPT,
         "use_dosage_hints": False,
-        "stack_active_filter": DiagnosisList.status == "active",
+        "stack_active_filter": DiagnosisList.status.is_distinct_from("resolved"),
     },
 }
 
@@ -253,57 +254,28 @@ for _key, _cfg in _RESEARCH_DOMAIN_CONFIGS.items():
     _domain = ResearchDomain(**_cfg, post_research_hook=None)
     _domain.post_research_hook = make_link_research_identity(_domain)
 
-    _push_cache = make_push_cache(_domain)
-    _emit_changed = make_emit_changed(_domain)
-    _find_canonical, _resolve_name = make_find_canonical(_domain)
-    _research = make_research(_domain, _push_cache, _emit_changed)
-    _get_or_research = make_get_or_research(_find_canonical, _research, _resolve_name)
+    make_alias_key_watchers(_domain)
+    _lookup_by_key = make_lookup_by_key(_domain)
+    _find_canonical, _resolve_name = make_find_canonical(_domain, _lookup_by_key)
+    _research = make_research(_domain, make_push_cache(_domain), make_emit_changed(_domain), _lookup_by_key)
+    _get_or_research = make_get_or_research(_domain, _find_canonical, _research, _resolve_name)
     _research_for = make_research_for(_domain, _get_or_research)
-    _sweep = make_sweep(_domain, _find_canonical, _research_for)
-    _pending_ids = make_watchers(_domain, _research_for)
+    make_watchers(_domain, _research_for)
 
     _research_services[_cfg["category"]] = {
-        "domain": _domain,
-        "push_cache": _push_cache,
-        "emit_changed": _emit_changed,
         "find_canonical": _find_canonical,
-        "resolve_name": _resolve_name,
-        "research": _research,
         "get_or_research": _get_or_research,
-        "research_for": _research_for,
-        "sweep": _sweep,
-        "pending_ids": _pending_ids,
+        "sweep": make_sweep(_domain, _research_for),
     }
 
-# ── Convenience accessors ──
+find_canonical = _research_services["supplements"]["find_canonical"]
+get_or_research = _research_services["supplements"]["get_or_research"]
+sweep_unresearched_supplements = _research_services["supplements"]["sweep"]
 
-def _svc(category: str):
-    return _research_services[category]
+find_canonical_medication = _research_services["medications"]["find_canonical"]
+get_or_research_medication = _research_services["medications"]["get_or_research"]
+sweep_unresearched_medications = _research_services["medications"]["sweep"]
 
-
-# Supplement exports
-find_canonical = _svc("supplements")["find_canonical"]
-resolve_name = _svc("supplements")["resolve_name"]
-research_supplement = _svc("supplements")["research"]
-get_or_research = _svc("supplements")["get_or_research"]
-_research_for_supplement = _svc("supplements")["research_for"]
-sweep_unresearched_supplements = _svc("supplements")["sweep"]
-_pending_ids_supplement = _svc("supplements")["pending_ids"]
-
-# Medication exports
-find_canonical_medication = _svc("medications")["find_canonical"]
-_resolve_name_medication = _svc("medications")["resolve_name"]
-research_medication = _svc("medications")["research"]
-get_or_research_medication = _svc("medications")["get_or_research"]
-_research_for_medication = _svc("medications")["research_for"]
-sweep_unresearched_medications = _svc("medications")["sweep"]
-_pending_ids_medication = _svc("medications")["pending_ids"]
-
-# Diagnosis exports
-find_canonical_diagnosis = _svc("diagnoses")["find_canonical"]
-_resolve_name_diagnosis = _svc("diagnoses")["resolve_name"]
-research_diagnosis = _svc("diagnoses")["research"]
-get_or_research_diagnosis = _svc("diagnoses")["get_or_research"]
-_research_for_diagnosis = _svc("diagnoses")["research_for"]
-sweep_unresearched_diagnoses = _svc("diagnoses")["sweep"]
-_pending_ids_diagnosis = _svc("diagnoses")["pending_ids"]
+find_canonical_diagnosis = _research_services["diagnoses"]["find_canonical"]
+get_or_research_diagnosis = _research_services["diagnoses"]["get_or_research"]
+sweep_unresearched_diagnoses = _research_services["diagnoses"]["sweep"]

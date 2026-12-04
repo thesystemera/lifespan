@@ -1,4 +1,7 @@
 import asyncio
+import json
+import uuid
+
 import stripe
 
 from fastapi import APIRouter, Depends, Request
@@ -17,13 +20,14 @@ router = APIRouter(prefix="/stripe", tags=["stripe"])
 settings = get_settings()
 stripe.api_key = settings.STRIPE_SECRET_KEY
 
+_PREMIUM_SUBSCRIPTION_STATUSES = {"active", "trialing", "past_due"}
+
 @router.get("/key")
 async def get_stripe_key():
     return JSONResponse({"publishableKey": settings.STRIPE_PUBLISHABLE_KEY})
 
 @router.post("/create-checkout-session")
 async def create_checkout_session(
-    request: Request,
     current_user: User = Depends(get_current_user),
 ):
     try:
@@ -35,22 +39,21 @@ async def create_checkout_session(
                 "quantity": 1,
             }],
             mode="subscription",
-            success_url=f"{request.base_url}settings?checkout=success",
-            cancel_url=f"{request.base_url}settings?checkout=cancelled",
+            success_url=f"{settings.FRONTEND_URL.rstrip('/')}/?checkout=success",
+            cancel_url=f"{settings.FRONTEND_URL.rstrip('/')}/?checkout=cancelled",
             client_reference_id=str(current_user.id),
         )
         logger.info("Checkout session %s created for user %s", checkout_session.id, current_user.id)
         return JSONResponse({"id": checkout_session.id})
-    except stripe.error.CardError as e:
+    except stripe.CardError as e:
         logger.error("Stripe card error: %s", e)
         return JSONResponse({"error": str(e)}, status_code=403)
-    except (ValueError, stripe.error.StripeError) as e:
+    except (ValueError, stripe.StripeError) as e:
         logger.error("Stripe checkout error: %s", e)
         return JSONResponse({"error": str(e)}, status_code=500)
 
 @router.post("/portal")
 async def create_portal_session(
-    request: Request,
     current_user: User = Depends(get_current_user),
 ):
     if not current_user.stripe_customer_id:
@@ -60,31 +63,38 @@ async def create_portal_session(
         portal_session = await asyncio.to_thread(
             stripe.billing_portal.Session.create,
             customer=current_user.stripe_customer_id,
-            return_url=str(request.base_url) + "settings",
+            return_url=f"{settings.FRONTEND_URL.rstrip('/')}/",
         )
         logger.info("Portal session created for user %s", current_user.id)
         return JSONResponse({"url": portal_session.url})
-    except (ValueError, stripe.error.StripeError) as e:
+    except (ValueError, stripe.StripeError) as e:
         logger.error("Stripe portal error: %s", e)
         return JSONResponse({"error": str(e)}, status_code=500)
 
 @router.post("/webhook")
 async def stripe_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    endpoint_secret = settings.STRIPE_WEBHOOK_SECRET
+    if not endpoint_secret:
+        logger.error("Stripe webhook rejected: STRIPE_WEBHOOK_SECRET is not configured")
+        return JSONResponse({"error": "Webhook not configured"}, status_code=503)
+
     payload = await request.body()
     sig_header = request.headers.get("Stripe-Signature")
-    endpoint_secret = settings.STRIPE_WEBHOOK_SECRET
+    if not sig_header:
+        return JSONResponse({"error": "Missing signature"}, status_code=400)
 
     try:
-        event = stripe.Webhook.construct_event(payload, sig_header, endpoint_secret)
-    except ValueError:
+        stripe.WebhookSignature.verify_header(payload.decode("utf-8"), sig_header, endpoint_secret, stripe.Webhook.DEFAULT_TOLERANCE)
+        event = json.loads(payload)
+    except (ValueError, UnicodeDecodeError):
         logger.error("Stripe webhook: invalid payload")
         return JSONResponse({"error": "Invalid payload"}, status_code=400)
-    except stripe.error.SignatureVerificationError:
+    except stripe.SignatureVerificationError:
         logger.error("Stripe webhook: invalid signature")
         return JSONResponse({"error": "Invalid signature"}, status_code=400)
 
-    event_type = event["type"]
-    event_obj = event["data"]["object"]
+    event_type = event.get("type")
+    event_obj = (event.get("data") or {}).get("object") or {}
 
     if event_type == "checkout.session.completed":
         await _handle_checkout_completed(event_obj, db)
@@ -99,8 +109,11 @@ async def stripe_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     return JSONResponse({"status": "success"})
 
 async def _handle_checkout_completed(session, db: AsyncSession):
-    user_id = session.get("client_reference_id")
-    if not user_id:
+    if session.get("mode") != "subscription" or session.get("payment_status") not in ("paid", "no_payment_required"):
+        return
+    try:
+        user_id = uuid.UUID(str(session.get("client_reference_id") or ""))
+    except ValueError:
         return
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
@@ -126,13 +139,14 @@ async def _handle_subscription_deleted(subscription, db: AsyncSession):
 async def _handle_subscription_updated(subscription, db: AsyncSession):
     customer_id = subscription.get("customer")
     status = subscription.get("status")
-    if not customer_id or status != "active":
+    if not customer_id or not status:
         return
     result = await db.execute(select(User).where(User.stripe_customer_id == customer_id))
     user = result.scalar_one_or_none()
     if not user:
         return
-    if user.tier != "premium":
-        user.tier = "premium"
+    tier = "premium" if status in _PREMIUM_SUBSCRIPTION_STATUSES else "free"
+    if user.tier != tier:
+        user.tier = tier
         await db.commit()
-        logger.info("User %s tier corrected to premium via subscription update", user.id)
+        logger.info("User %s tier set to %s via subscription status %s", user.id, tier, status)

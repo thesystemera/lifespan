@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
 from models.chat import ChatMessage, Conversation
-from services.suggest_service import suggest_service
+from services.semantic_cache import embed_text, get_embed_model
 
 from .helpers import SORT_VALUES, apply_sort
 
@@ -43,42 +43,43 @@ HISTORY_SCHEMAS = [
     },
 ]
 
+def _result_limit(args: dict) -> int:
+    try:
+        return max(1, min(int(args.get("limit") or 10), 100))
+    except (TypeError, ValueError):
+        return 10
+
 async def _list_conversations(args: dict, user_id: str, db: AsyncSession) -> list[dict]:
-    limit = args.get("limit", 10)
     q = (
         select(Conversation)
         .where(Conversation.user_id == user_id, Conversation.is_active == True)
     )
-    q = apply_sort(q, args.get("sort", "recent"), Conversation.updated_at, Conversation.title).limit(limit)
+    q = apply_sort(q, args.get("sort", "recent"), Conversation.updated_at, Conversation.title).limit(_result_limit(args))
     convos = (await db.execute(q)).scalars().all()
+    conv_ids = [c.id for c in convos]
+    if not conv_ids:
+        return []
 
-    result = []
-    for c in convos:
-        msg_q = (
-            select(ChatMessage)
-            .where(ChatMessage.conversation_id == c.id)
-            .order_by(ChatMessage.created_at.desc())
-            .limit(1)
-        )
-        last_msg = (await db.execute(msg_q)).scalar_one_or_none()
-        preview = ""
-        if last_msg:
-            preview = last_msg.content[:200] if last_msg.content else ""
+    counts = dict((await db.execute(
+        select(ChatMessage.conversation_id, func.count())
+        .where(ChatMessage.conversation_id.in_(conv_ids))
+        .group_by(ChatMessage.conversation_id)
+    )).all())
+    previews = dict((await db.execute(
+        select(ChatMessage.conversation_id, func.left(ChatMessage.content, 200))
+        .where(ChatMessage.conversation_id.in_(conv_ids))
+        .distinct(ChatMessage.conversation_id)
+        .order_by(ChatMessage.conversation_id, ChatMessage.created_at.desc())
+    )).all())
 
-        messages_count = (await db.execute(
-            select(func.count()).where(ChatMessage.conversation_id == c.id)
-        )).scalar() or 0
-
-        result.append({
-            "id": str(c.id),
-            "title": c.title or "Untitled",
-            "created_at": c.created_at.isoformat() if c.created_at else None,
-            "updated_at": c.updated_at.isoformat() if c.updated_at else None,
-            "messages_count": messages_count,
-            "last_message_preview": preview,
-        })
-
-    return result
+    return [{
+        "id": str(c.id),
+        "title": c.title or "Untitled",
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+        "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+        "messages_count": counts.get(c.id, 0),
+        "last_message_preview": previews.get(c.id) or "",
+    } for c in convos]
 
 async def _get_messages(args: dict, user_id: str, db: AsyncSession) -> list[dict]:
     conv_id = args["conversation_id"]
@@ -89,11 +90,11 @@ async def _get_messages(args: dict, user_id: str, db: AsyncSession) -> list[dict
         return {"error": "Conversation not found"}
 
     q = (
-        select(ChatMessage)
+        select(ChatMessage.role, ChatMessage.content, ChatMessage.tool_calls, ChatMessage.created_at)
         .where(ChatMessage.conversation_id == conv_id)
         .order_by(ChatMessage.created_at.asc())
     )
-    messages = (await db.execute(q)).scalars().all()
+    messages = (await db.execute(q)).all()
 
     return [{
         "role": m.role,
@@ -104,26 +105,27 @@ async def _get_messages(args: dict, user_id: str, db: AsyncSession) -> list[dict
 
 async def _search_messages(args: dict, user_id: str, db: AsyncSession) -> list[dict]:
     query = args["search"]
-    limit = args.get("limit", 10)
+    limit = _result_limit(args)
 
-    model = suggest_service.model
+    model = get_embed_model()
     if model is None:
         return [{"error": "Embedding model not available"}]
 
-    query_embedding = await asyncio.to_thread(
-        model.encode, query, normalize_embeddings=True,
-    )
+    query_embedding = await embed_text(model, query)
 
     sub = select(Conversation.id).where(Conversation.user_id == user_id)
     messages = (await db.execute(
-        select(ChatMessage)
+        select(
+            ChatMessage.id, ChatMessage.conversation_id, ChatMessage.role,
+            ChatMessage.content, ChatMessage.created_at, ChatMessage.embedding,
+        )
         .where(
             ChatMessage.embedding.isnot(None),
             ChatMessage.conversation_id.in_(sub),
         )
         .order_by(ChatMessage.created_at.desc())
         .limit(_settings.CHAT_HISTORY_SEARCH_LIMIT)
-    )).scalars().all()
+    )).all()
 
     if not messages:
         return [{"results": [], "query": query,

@@ -8,6 +8,15 @@ import numpy as np
 
 from services.vector_index import AnnoyVectorIndex
 
+_embed_model = None
+
+def set_embed_model(model) -> None:
+    global _embed_model
+    _embed_model = model
+
+def get_embed_model():
+    return _embed_model
+
 def normalise_ws(text: str) -> str:
     return " ".join(text.lower().split())
 

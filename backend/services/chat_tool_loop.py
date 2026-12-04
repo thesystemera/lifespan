@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import json
 import time
 import uuid
@@ -12,15 +13,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import get_settings
 from services.llm_service import (
     LLMTask,
+    _domain_config,
+    _thinking_budget_for,
     gemini_thinking_config,
     llm_chat,
     pick_llm,
     reset_llm_activity_callback,
     resolve_llm,
+    resolve_thinking,
     set_llm_activity_callback,
     to_gemini_contents,
 )
-from services.llm_telemetry import record_fallback
+from services.llm_telemetry import record_fallback, reset_usage_user, set_usage_user
 from services.chat_tools import TOOL_SCHEMAS, execute_tool
 from services import logger
 settings = get_settings()
@@ -69,6 +73,7 @@ def _schema_description(schema: dict) -> str:
         return f"{description}\n\n" + "\n".join(metadata)
     return description
 
+@functools.cache
 def build_gemini_tools() -> list:
     declarations = [
         types.FunctionDeclaration(
@@ -80,8 +85,19 @@ def build_gemini_tools() -> list:
     ]
     return [types.Tool(function_declarations=declarations)]
 
+@functools.cache
 def build_openai_tools() -> list[dict]:
-    return [{"type": "function", "function": schema} for schema in TOOL_SCHEMAS]
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": schema["name"],
+                "description": _schema_description(schema),
+                "parameters": schema["parameters"],
+            },
+        }
+        for schema in TOOL_SCHEMAS
+    ]
 
 _RECOVERY_NUDGES: dict[str, str] = {
     "MALFORMED_FUNCTION_CALL": (
@@ -134,6 +150,7 @@ async def _send_chat(
     system_prompt: str,
     tools: list,
     task: str,
+    spec: str,
     model: str | None = None,
     extended_thinking: bool = False,
     cached_content: str | None = None,
@@ -141,18 +158,25 @@ async def _send_chat(
     on_thinking: Callable[[str], Any] | None = None,
     on_retry: Callable[[dict], Any] | None = None,
 ) -> dict:
+    temperature, max_tokens = _domain_config(spec)
+    thinking = resolve_thinking(spec, extended_thinking, on_thinking is not None)
     return await llm_chat(
+        spec=spec,
         provider=provider,
         model=model or "",
         messages=messages,
         tools=tools,
         system_prompt=system_prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
         task=task,
         on_text=on_text,
         on_thinking=on_thinking,
         on_retry=on_retry,
-        thinking=extended_thinking,
-        thinking_config=gemini_thinking_config(model or "", extended_thinking) if provider == "gemini" else None,
+        thinking=thinking,
+        thinking_config=gemini_thinking_config(
+            model or "", thinking, _thinking_budget_for(spec),
+        ) if provider == "gemini" else None,
         cached_content=cached_content,
         timeout=settings.GEMINI_CHAT_HTTP_TIMEOUT if provider == "gemini" else None,
     )
@@ -167,7 +191,7 @@ def _build_tools_for_provider(provider: str):
 def _ensure_provider_format(provider: str, messages: list) -> list:
     if provider == "gemini" and messages and isinstance(messages[0], dict):
         return to_gemini_contents(messages)
-    return messages
+    return list(messages)
 
 def _compress_prior_gemini(messages: list, done_with_map: dict[str, str]) -> int:
     compressed = 0
@@ -198,7 +222,34 @@ def _compress_prior_gemini(messages: list, done_with_map: dict[str, str]) -> int
             messages[idx] = types.Content(role=content.role, parts=rebuilt)
     return compressed
 
-async def _append_tool_results(provider: str, messages: Any, tool_calls: list[dict], results: list[dict], response_text: str | None = None, model_parts: list | None = None, reasoning: str | None = None) -> Any:
+_COMPRESSED_OPENAI_PREFIX = '{"compressed": true'
+# Gemini's documented bypass value for function calls replayed from another provider.
+_REPLAYED_CALL_SIGNATURE = b"skip_thought_signature_validator"
+
+async def _compress_prior_openai(messages: list, done_with_map: dict[str, str]) -> int:
+    call_names: dict[str, str] = {}
+    compressed = 0
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "assistant":
+            for call in msg.get("tool_calls") or []:
+                call_names[call.get("id", "")] = (call.get("function") or {}).get("name", "")
+            continue
+        if msg.get("role") != "tool":
+            continue
+        name = call_names.get(msg.get("tool_call_id", ""), "")
+        content = msg.get("content") or ""
+        if name not in done_with_map or content.startswith(_COMPRESSED_OPENAI_PREFIX):
+            continue
+        new_response: dict[str, Any] = {"compressed": True, "tool": name}
+        if done_with_map[name]:
+            new_response["summary"] = done_with_map[name]
+        messages[idx] = {**msg, "content": await asyncio.to_thread(json.dumps, new_response)}
+        compressed += 1
+    return compressed
+
+def _collect_done_with(results: list[dict]) -> dict[str, str]:
     done_with_map: dict[str, str] = {}
     for result in results:
         dw = result.get("_done_with") if isinstance(result, dict) else None
@@ -207,21 +258,32 @@ async def _append_tool_results(provider: str, messages: Any, tool_calls: list[di
                 if not k:
                     continue
                 done_with_map[str(k)] = str(v) if v else ""
+    return done_with_map
+
+async def _compress_prior(provider: str, messages: Any, done_with_map: dict[str, str]) -> None:
+    if not done_with_map:
+        return
+    if provider == "gemini":
+        n = _compress_prior_gemini(messages, done_with_map)
+    else:
+        n = await _compress_prior_openai(messages, done_with_map)
+    if n:
+        logger.tool("Compressed %d prior tool result(s) per model signal: %s",
+                    n, sorted(done_with_map.keys()))
+
+async def _append_tool_results(provider: str, messages: Any, tool_calls: list[dict], results: list[dict], response_text: str | None = None, model_parts: list | None = None, reasoning: str | None = None) -> Any:
+    await _compress_prior(provider, messages, _collect_done_with(results))
 
     if provider == "gemini":
-        if done_with_map:
-            n = _compress_prior_gemini(messages, done_with_map)
-            if n:
-                logger.tool("Compressed %d prior tool result(s) per model signal: %s",
-                            n, sorted(done_with_map.keys()))
-        fc_parts = model_parts or []
+        fc_parts = list(model_parts or [])
         if not fc_parts:
             if response_text and response_text.strip():
                 fc_parts.append(types.Part.from_text(text=response_text.strip()))
-            for call in tool_calls:
-                fc_parts.append(
-                    types.Part.from_function_call(name=call["name"], args=call["arguments"])
-                )
+            for i, call in enumerate(tool_calls):
+                fc_parts.append(types.Part(
+                    function_call=types.FunctionCall(name=call["name"], args=call["arguments"]),
+                    thought_signature=_REPLAYED_CALL_SIGNATURE if i == 0 else None,
+                ))
         messages.append(types.Content(role="model", parts=fc_parts))
 
         fr_parts = []
@@ -297,13 +359,33 @@ def _args_summary(args: dict) -> str:
             parts.append(f"{k}={s}")
     return ", ".join(parts)
 
+async def _replay_completed_rounds(provider: str, initial_messages: Any, tool_rounds: list[dict]) -> Any:
+    messages = _ensure_provider_format(provider, initial_messages)
+    for round_data in tool_rounds:
+        messages = await _append_tool_results(
+            provider,
+            messages,
+            round_data["tool_calls"],
+            round_data["tool_results"],
+            response_text=round_data.get("assistant_text"),
+            reasoning=round_data.get("reasoning"),
+        )
+    return messages
+
 def _make_history_summary(result: dict) -> dict:
     base = {"tool": result.get("tool", "unknown"), "status": result.get("status", "ok")}
     if result.get("error"):
         base["error"] = str(result["error"])[:500]
     return base
 
-async def run_tool_loop(
+async def run_tool_loop(*, user_id: str, **kwargs) -> dict:
+    token = set_usage_user(user_id)
+    try:
+        return await _run_tool_loop(user_id=user_id, **kwargs)
+    finally:
+        reset_usage_user(token)
+
+async def _run_tool_loop(
     *,
     system_prompt: str,
     initial_messages: Any,
@@ -321,6 +403,7 @@ async def run_tool_loop(
     on_tool_start: Callable[[list[dict]], Any] | None = None,
     on_tool_end: Callable[[list[dict]], Any] | None = None,
     on_llm_activity: Callable[[dict], Any] | None = None,
+    on_restart: Callable[[dict], Any] | None = None,
 ) -> dict:
     provider, model = pick_llm(spec, task)
     if provider not in ("gemini", "deepseek"):
@@ -338,48 +421,47 @@ async def run_tool_loop(
     recovery_strikes = 0
     blocked_reason: str | None = None
 
+    async def _send_round() -> dict:
+        return await _send_chat(
+            provider=provider,
+            messages=messages,
+            system_prompt=system_prompt,
+            tools=tools,
+            task=task,
+            spec=spec,
+            model=model,
+            extended_thinking=extended_thinking,
+            cached_content=cached_content,
+            on_text=on_text,
+            on_thinking=on_thinking,
+            on_retry=on_retry,
+        )
+
     for round_num in range(max_rounds):
         t_round = time.time()
         try:
-            response = await _send_chat(
-                provider=provider,
-                messages=messages,
-                system_prompt=system_prompt,
-                tools=tools,
-                task=task,
-                model=model,
-                extended_thinking=extended_thinking,
-                cached_content=cached_content,
-                on_text=on_text,
-                on_thinking=on_thinking,
-                on_retry=on_retry,
-            )
-        except (httpx.HTTPError, APIError, OSError, RuntimeError, ValueError):
-            if settings.LLM_FALLBACK_ENABLED and not tried_fallback and fallback_candidates:
-                fb_provider, fb_model = fallback_candidates[0]
-                logger.tool("Round %d failed — restarting with fallback %s:%s",
-                            round_num + 1, fb_provider, fb_model)
-                record_fallback(task, provider, fb_provider)
-                provider = fb_provider
-                model = fb_model
-                tools = _build_tools_for_provider(provider)
-                messages = _ensure_provider_format(provider, initial_messages)
-                tried_fallback = True
-                response = await _send_chat(
-                    provider=provider,
-                    messages=messages,
-                    system_prompt=system_prompt,
-                    tools=tools,
-                    task=task,
-                    model=model,
-                    extended_thinking=extended_thinking,
-                    cached_content=cached_content,
-                    on_text=on_text,
-                    on_thinking=on_thinking,
-                    on_retry=on_retry,
-                )
-            else:
+            response = await _send_round()
+        except (httpx.HTTPError, APIError, OSError, RuntimeError, ValueError) as err:
+            if not (settings.LLM_FALLBACK_ENABLED and not tried_fallback and fallback_candidates):
                 raise
+            failed_provider = provider
+            provider, model = fallback_candidates[0]
+            logger.tool("Round %d failed (%s) — continuing with fallback %s:%s after %d completed round(s)",
+                        round_num + 1, type(err).__name__, provider, model, len(tool_rounds))
+            record_fallback(task, failed_provider, provider)
+            tools = [] if disable_tools else _build_tools_for_provider(provider)
+            messages = await _replay_completed_rounds(provider, initial_messages, tool_rounds)
+            cached_content = None
+            tried_fallback = True
+            if on_restart:
+                await _maybe_await_activity(on_restart({
+                    "failed_provider": failed_provider,
+                    "provider": provider,
+                    "model": model,
+                    "completed_rounds": len(tool_rounds),
+                    "error": type(err).__name__,
+                }))
+            response = await _send_round()
 
         if response.get("thinking") and not on_thinking:
             logger.thinking("%s thinking %s", provider, logger.preview(response["thinking"], limit=200))
@@ -489,6 +571,7 @@ async def run_tool_loop(
             "tool_results": round_results,
             "tool_results_history": [_make_history_summary(r) for r in round_results],
             "assistant_text": response_text,
+            "reasoning": response.get("thinking"),
         })
 
         failed = [r for r in round_results if r.get("status") == "error"]

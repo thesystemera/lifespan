@@ -1,7 +1,7 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { extractApiError } from '../services/api'
+import api, { extractApiError } from '../services/api'
 
 export default function Login() {
   const [isRegister, setIsRegister] = useState(false)
@@ -9,11 +9,25 @@ export default function Login() {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [fullName, setFullName] = useState('')
+  const [inviteCode, setInviteCode] = useState('')
+  const [signupOptions, setSignupOptions] = useState(null)
   const [serverError, setServerError] = useState('')
   const [loading, setLoading] = useState(false)
   const [touched, setTouched] = useState({})
   const { login, register } = useAuth()
   const navigate = useNavigate()
+
+  useEffect(() => {
+    if (!isRegister || signupOptions) return undefined
+    let cancelled = false
+    api.get('/auth/signup-options')
+      .then((res) => { if (!cancelled) setSignupOptions(res.data) })
+      .catch(() => { if (!cancelled) setSignupOptions({ registration_enabled: true, invite_required: false, unknown: true }) })
+    return () => { cancelled = true }
+  }, [isRegister, signupOptions])
+
+  const inviteField = signupOptions?.invite_required ? 'required' : signupOptions?.unknown ? 'optional' : null
+  const registrationClosed = isRegister && signupOptions?.registration_enabled === false
 
   const emailOk = useMemo(() => {
     if (!email) return null
@@ -67,11 +81,15 @@ export default function Login() {
       setServerError('Passwords do not match')
       return
     }
+    if (isRegister && inviteField === 'required' && !inviteCode.trim()) {
+      setServerError('An invite code is required to sign up')
+      return
+    }
 
     setLoading(true)
     try {
       if (isRegister) {
-        await register(email, password, fullName)
+        await register(email, password, fullName, inviteCode.trim())
       } else {
         await login(email, password)
       }
@@ -175,9 +193,24 @@ export default function Login() {
             </div>
           )}
 
+          {isRegister && inviteField && (
+            <div className="field">
+              <label>Invite code{inviteField === 'optional' ? ' (if you have one)' : ''}</label>
+              <input
+                type="text"
+                placeholder="Your invite code"
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                autoComplete="off"
+                required={inviteField === 'required'}
+              />
+            </div>
+          )}
+
+          {registrationClosed && <p className="login-error">Registration is currently closed.</p>}
           {serverError && <p className="login-error">{serverError}</p>}
 
-          <button type="submit" disabled={loading}>
+          <button type="submit" disabled={loading || registrationClosed}>
             {loading ? 'Please wait...' : isRegister ? 'Create account' : 'Sign in'}
           </button>
         </form>

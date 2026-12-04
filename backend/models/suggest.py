@@ -8,7 +8,7 @@ class SuggestCache(Base):
 
     query_hash = Column(Text, primary_key=True)
     query_text = Column(Text, nullable=False)
-    category = Column(Text, nullable=False, index=True)
+    category = Column(Text, nullable=False)
     embedding = Column(BYTEA, nullable=True)
     suggestions = Column(JSONB, nullable=False)
     source = Column(Text, nullable=True)
@@ -17,6 +17,5 @@ class SuggestCache(Base):
     last_used = Column(Float, nullable=False)
 
     __table_args__ = (
-        Index("idx_suggest_category", "category"),
         Index("idx_suggest_last_used", "category", "last_used"),
     )

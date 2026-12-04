@@ -1,19 +1,11 @@
-from pathlib import Path
+import asyncio
+
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
+from services.legal_documents import LEGAL_DIR, LEGAL_DOCUMENT_TITLES as _DOCUMENTS
+
 router = APIRouter(prefix="/legal", tags=["legal"])
-
-_LEGAL_DIR = Path(__file__).resolve().parent.parent / "legal"
-
-_DOCUMENTS = {
-    "terms": "Terms of Service",
-    "privacy": "Privacy Policy",
-    "medical-disclaimer": "Medical Disclaimer",
-    "cookies": "Cookie Policy",
-    "data-handling": "Data Handling & Security",
-    "acceptable-use": "Acceptable Use Policy",
-}
 
 _HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -222,7 +214,7 @@ async def legal_index():
     return html
 
 def _read_doc(slug: str) -> str | None:
-    path = _LEGAL_DIR / f"{slug}.md"
+    path = LEGAL_DIR / f"{slug}.md"
     if not path.exists():
         return None
     return path.read_text(encoding="utf-8")
@@ -231,7 +223,7 @@ def _read_doc(slug: str) -> str | None:
 async def legal_doc(slug: str, raw: bool = False):
     if slug not in _DOCUMENTS:
         return HTMLResponse("<h1>Not Found</h1>", status_code=404)
-    md = _read_doc(slug)
+    md = await asyncio.to_thread(_read_doc, slug)
     if md is None:
         return HTMLResponse("<h1>Not Found</h1>", status_code=404)
     if raw:

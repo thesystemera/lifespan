@@ -11,13 +11,12 @@ import PageShell from '../components/PageShell'
 import { getCategory } from '../design-language/theme'
 import { logger } from '../services/logger'
 import LoadingState from '../design-language/LoadingState'
-import EmptyState from '../design-language/EmptyState'
 import ErrorState from '../design-language/ErrorState'
 import { computeUnavailable, confirmRegenerate } from '../utils/analysis'
 import { useAnalysisTypes, useAnalysisHistory } from '../hooks/useAnalysis'
 
 export default function Insights({ embedded, sources }) {
-  const { types: insightTypes, currentType: insightType, setCurrentType: setInsightType } = useAnalysisTypes('/analysis/insight-types', 'insight_', 'full')
+  const { types: insightTypes, currentType: insightType, setCurrentType: setInsightType } = useAnalysisTypes('/analysis/insight-types', 'insight_', '')
   const { items: runs, setItems: setRuns, loading: historyLoading, error, setError, deleteItem: deleteRun } = useAnalysisHistory({
     entity: 'insight',
     scope: 'insights',
@@ -58,6 +57,7 @@ export default function Insights({ embedded, sources }) {
   const generateNew = useCallback(async (type) => {
     const itype = type || insightType
     const label = insightTypes[itype]?.label || itype
+    setInsightType(itype)
 
     if (itype === 'population_norms') {
       setGenerating(true)
@@ -110,7 +110,7 @@ export default function Insights({ embedded, sources }) {
     } finally {
       setGenerating(false)
     }
-  }, [insightType, insightTypes, addToast, setError, _postInsight, _maybeRetryAfterCooldown])
+  }, [insightType, insightTypes, addToast, setError, _postInsight, _maybeRetryAfterCooldown, setInsightType])
 
   const insightJob = useMemo(() => {
     return activeJobs.find((j) => j.jobType === 'insights')
@@ -181,11 +181,7 @@ export default function Insights({ embedded, sources }) {
           ))}
         </TileGrid>
       )}
-      {historyLoading ? (
-        <LoadingState>Loading insight history...</LoadingState>
-      ) : !generating && runs.length === 0 && (
-        <EmptyState><p>No insights yet. Select a type above to generate your first insight.</p></EmptyState>
-      )}
+      {historyLoading && <LoadingState>Loading insight history...</LoadingState>}
     </>
   )
 

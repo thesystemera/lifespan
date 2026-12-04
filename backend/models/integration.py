@@ -19,6 +19,7 @@ class UserIntegration(Base):
     account_email = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
+    sync_locked_until = Column(DateTime(timezone=True), nullable=True)
     connected_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -56,7 +57,7 @@ class DriveSearchProfile(Base):
 
     __table_args__ = (
         Index("idx_drive_profile_user", "user_id", "is_active"),
-        Index("idx_drive_profile_user_query", "user_id", "query", "folder_id", unique=True),
+        Index("idx_drive_profile_user_query", "user_id", "query", "folder_id", unique=True, postgresql_nulls_not_distinct=True),
     )
 
 class CalendarEventArchive(Base):
@@ -87,6 +88,22 @@ class CalendarEventArchive(Base):
     __table_args__ = (
         Index("idx_calendar_event_user_start", "user_id", "start_at"),
         Index("idx_calendar_event_user_google", "user_id", "calendar_id", "google_event_id", unique=True),
+    )
+
+class CalendarSyncState(Base):
+    __tablename__ = "calendar_sync_states"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    integration_id = Column(UUID(as_uuid=True), ForeignKey("user_integrations.id", ondelete="CASCADE"), nullable=False, index=True)
+    calendar_id = Column(Text, nullable=False)
+    sync_token = Column(Text, nullable=True)
+    page_token = Column(Text, nullable=True)
+    window_min = Column(DateTime(timezone=True), nullable=True)
+    window_max = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_calendar_sync_state_calendar", "integration_id", "calendar_id", unique=True),
     )
 
 class EmailArchive(Base):

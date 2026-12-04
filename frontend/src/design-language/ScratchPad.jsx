@@ -12,10 +12,15 @@ import { logger } from '../services/logger'
 import { getCategory, createCSSInjector } from './theme'
 import { DURATION, EASING, initMotion } from './motion'
 import ScratchPadVisualCard, { getScratchPadVisual } from './ScratchPadVisual'
+import useDragReorder from '../hooks/useDragReorder'
 
 const CSS = `
-.scratchpad-panel{position:fixed;left:0;top:0;bottom:0;width:460px;max-width:92vw;background:rgba(7,11,20,.92);-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px);border-right:1px solid var(--border);z-index:10001;display:flex;flex-direction:column;transform:translateX(-100%);transition:transform ${DURATION.slow}ms ${EASING.easeOut};box-shadow:8px 0 40px rgba(0,0,0,.5);pointer-events:none}
+.scratchpad-panel{position:fixed;left:0;top:0;bottom:0;width:var(--scratchpad-width,460px);max-width:92vw;background:rgba(7,11,20,.92);-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px);border-right:1px solid var(--border);z-index:10001;display:flex;flex-direction:column;transform:translateX(-100%);transition:transform ${DURATION.slow}ms ${EASING.easeOut};box-shadow:8px 0 40px rgba(0,0,0,.5);pointer-events:none}
 .scratchpad-panel.open{transform:translateX(0);pointer-events:auto}
+.sp-resize-handle{position:absolute;top:0;right:-4px;bottom:0;width:10px;cursor:col-resize;z-index:6;touch-action:none}
+.sp-resize-handle::after{content:'';position:absolute;top:50%;right:4px;transform:translateY(-50%);width:3px;height:48px;border-radius:3px;background:var(--border-visible);opacity:.45;transition:opacity var(--transition),background var(--transition),height var(--transition)}
+.sp-resize-handle:hover::after,.sp-resize-handle.dragging::after{opacity:1;background:var(--accent);height:72px}
+.sp-resizing .scratchpad-panel{transition:none;user-select:none}
 .sp-header{display:flex;align-items:center;justify-content:space-between;padding:1rem 1.25rem;border-bottom:1px solid var(--border);flex-shrink:0}
 .sp-heading{font-size:1rem;font-weight:600;color:var(--text);display:flex;align-items:center;gap:.5rem;margin:0}
 .sp-icon{font-size:1.1rem}
@@ -63,6 +68,41 @@ export default function ScratchPad({ mobile }) {
   const [storedVisuals, setStoredVisuals] = useState([])
   const open = mobile ? true : scratchPadOpen
   const touchStart = useRef(null)
+  const [resizing, setResizing] = useState(false)
+
+  useEffect(() => {
+    const saved = parseInt(localStorage.getItem('scratchpad-width') || '', 10)
+    if (!Number.isFinite(saved)) return
+    const max = Math.min(window.innerWidth * 0.8, 860)
+    document.documentElement.style.setProperty('--scratchpad-width', `${Math.max(340, Math.min(saved, max))}px`)
+  }, [])
+
+  const startResize = useCallback((e) => {
+    e.preventDefault()
+    setResizing(true)
+    document.documentElement.classList.add('sp-resizing')
+    const clamp = (px) => Math.max(340, Math.min(px, Math.min(window.innerWidth * 0.8, 860)))
+    let raf = 0
+    let lastX = 0
+    const onMove = (ev) => {
+      lastX = ev.clientX
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        document.documentElement.style.setProperty('--scratchpad-width', `${clamp(lastX)}px`)
+      })
+    }
+    const onUp = (ev) => {
+      if (raf) cancelAnimationFrame(raf)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.documentElement.classList.remove('sp-resizing')
+      setResizing(false)
+      localStorage.setItem('scratchpad-width', String(clamp(ev.clientX)))
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -85,6 +125,14 @@ export default function ScratchPad({ mobile }) {
       return true
     })
   }, [storedVisuals, visuals])
+
+  const { sortByOrder, getReorderProps } = useDragReorder('scratchpad-order')
+  const ordered = useMemo(() => sortByOrder(visibleVisuals.map((item, index) => ({
+    item,
+    key: String(item.document_id || item._id || item._key || index),
+    index,
+  }))), [sortByOrder, visibleVisuals])
+  const orderedKeys = useMemo(() => ordered.map((entry) => entry.key), [ordered])
 
   const openVisual = useCallback(async (visual) => {
     if (visual.document) {
@@ -160,12 +208,13 @@ export default function ScratchPad({ mobile }) {
           {visibleVisuals.length === 0 ? (
             <p className="sp-empty">No visuals yet. Ask the AI to show you something!</p>
           ) : (
-            visibleVisuals.map((v, i) => (
+            ordered.map(({ item: v, key }) => (
               <ScratchPadVisualCard
-                key={v.document_id || v._id || i}
+                key={key}
                 visual={v}
                 onOpen={() => openVisual(v)}
                 onRemove={() => removeScratchPadVisual(v)}
+                reorder={getReorderProps(key, orderedKeys)}
               />
             ))
           )}
@@ -180,6 +229,7 @@ export default function ScratchPad({ mobile }) {
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
+      {open && <div className={`sp-resize-handle${resizing ? ' dragging' : ''}`} onPointerDown={startResize} aria-hidden="true" />}
       <div className="sp-header">
         <h3 className="sp-heading">
           {(() => { const SpIcon = getCategory('scratchpad').icon; return <span className="sp-icon"><SpIcon size={18} /></span> })()} Scratch Pad
@@ -193,20 +243,23 @@ export default function ScratchPad({ mobile }) {
         </div>
       </div>
 
-      <div className="sp-body" style={!open ? { display: 'none' } : undefined}>
-        {visibleVisuals.length === 0 ? (
-          <p className="sp-empty">No visuals yet. Ask the AI to show you something!</p>
-        ) : (
-          visibleVisuals.map((v, i) => (
-            <ScratchPadVisualCard
-              key={v.document_id || v._id || i}
-              visual={v}
-              onOpen={() => openVisual(v)}
-              onRemove={() => removeScratchPadVisual(v)}
-            />
-          ))
-        )}
-      </div>
+      {open && (
+        <div className="sp-body">
+          {visibleVisuals.length === 0 ? (
+            <p className="sp-empty">No visuals yet. Ask the AI to show you something!</p>
+          ) : (
+            ordered.map(({ item: v, key }) => (
+              <ScratchPadVisualCard
+                key={key}
+                visual={v}
+                onOpen={() => openVisual(v)}
+                onRemove={() => removeScratchPadVisual(v)}
+                reorder={getReorderProps(key, orderedKeys)}
+              />
+            ))
+          )}
+        </div>
+      )}
 
       {!open && visibleVisuals.length > 0 && (
         <button className="sp-fab" onClick={toggleScratchPad}>

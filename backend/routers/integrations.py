@@ -1,7 +1,10 @@
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -9,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
 from core.background import spawn
-from core.security import encrypt_token, decrypt_token
 from db.database import get_db
 from models.health_record import HealthMetric
 from models.integration import EmailSearchProfile, UserIntegration
@@ -18,20 +20,37 @@ from routers.auth import get_current_user, RateLimiter
 from services.wearable.sync_fitbit import start_integrations_fitbit_sync
 from services.document_ingest import create_generated_document
 from services.document_schemas import empty_extracted
-from services.integration_helpers import upsert_integration, active_integration, disconnect_integration_for_user
+from services.integration_helpers import (
+    IntegrationRevokedError,
+    OAuthStart,
+    active_integration,
+    begin_oauth,
+    bind_oauth_browser,
+    clear_oauth_binding,
+    disconnect_integration_for_user,
+    oauth_browser_binding,
+    read_oauth_state,
+    upsert_integration,
+)
 from services.wearable.sync_oura import start_integrations_oura_sync
 from services.gmail.sync_gmail import run_pull as gmail_run_pull
 from services.drive.sync_drive import DRIVE_SCOPES, start_integrations_drive_sync
 from services.calendar.sync_calendar import CALENDAR_SCOPES, start_integrations_calendar_sync
 from services import google_oauth, logger
-from services.wearable.oauth import fitbit_authorization_url as fitbit_auth_url
-from services.wearable.oauth import fitbit_exchange_code as fitbit_exchange
-from services.wearable.oauth import fitbit_refresh_token as fitbit_refresh_token
-from services.wearable.oauth import fitbit_revoke_token as fitbit_revoke
-from services.wearable.oauth import oura_authorization_url as oura_auth_url
-from services.wearable.oauth import oura_exchange_code as oura_exchange
-from services.wearable.oauth import withings_authorization_url as withings_auth_url
-from services.wearable.oauth import withings_exchange_code as withings_exchange
+from services.wearable.oauth import (
+    FITBIT_SCOPES,
+    OURA_SCOPES,
+    TokenGrantRejected,
+    WITHINGS_SCOPES,
+    fitbit_authorization_url,
+    fitbit_exchange_code,
+    fitbit_revoke_token,
+    oura_authorization_url,
+    oura_exchange_code,
+    token_expiry_from,
+    withings_authorization_url,
+    withings_exchange_code,
+)
 from services.wearable.sync_withings import start_integrations_withings_sync
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -52,92 +71,93 @@ async def sync_stale(current_user: User = Depends(get_current_user), db: AsyncSe
         if not integ.access_token_encrypted:
             continue
 
-        if integ.provider == "gmail":
-            profiles_result = await db.execute(select(EmailSearchProfile).where(
-                EmailSearchProfile.user_id == current_user.id,
-                EmailSearchProfile.is_active == True,
-            ))
-            profiles = profiles_result.scalars().all()
-            if not profiles:
+        try:
+            if integ.provider == "gmail":
+                profiles_result = await db.execute(select(EmailSearchProfile).where(
+                    EmailSearchProfile.user_id == current_user.id,
+                    EmailSearchProfile.is_active == True,
+                ))
+                profiles = profiles_result.scalars().all()
+                if not profiles:
+                    continue
+                spawn(gmail_run_pull(
+                    str(current_user.id),
+                    str(integ.id),
+                    integ.access_token_encrypted,
+                    integ.refresh_token_encrypted,
+                    [p.query for p in profiles],
+                ))
+            elif integ.provider == "drive":
+                access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integ, DRIVE_SCOPES)
+                await start_integrations_drive_sync(str(current_user.id), access_token, refresh_token, db, str(integ.id))
+            elif integ.provider == "calendar":
+                access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integ, CALENDAR_SCOPES)
+                await start_integrations_calendar_sync(str(current_user.id), access_token, refresh_token, db, str(integ.id))
+            else:
                 continue
-            spawn(gmail_run_pull(
-                str(current_user.id),
-                str(integ.id),
-                integ.access_token_encrypted,
-                integ.refresh_token_encrypted,
-                [p.query for p in profiles],
-            ))
-            triggered.append({"provider": "gmail", "integration_id": str(integ.id), "account": integ.account_email})
-
-        elif integ.provider == "drive":
-            access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integ, DRIVE_SCOPES)
-            await start_integrations_drive_sync(str(current_user.id), access_token, refresh_token, db, str(integ.id))
-            triggered.append({"provider": "drive", "integration_id": str(integ.id), "account": integ.account_email})
-
-        elif integ.provider == "calendar":
-            access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integ, CALENDAR_SCOPES)
-            await start_integrations_calendar_sync(str(current_user.id), access_token, refresh_token, db, str(integ.id))
-            triggered.append({"provider": "calendar", "integration_id": str(integ.id), "account": integ.account_email})
+        except IntegrationRevokedError as e:
+            logger.integration("sync_stale skipped provider=%s integration=%s: %s", integ.provider, str(integ.id), e)
+            continue
+        triggered.append({"provider": integ.provider, "integration_id": str(integ.id), "account": integ.account_email})
 
     if triggered:
         logger.integration("sync_stale user=%s triggered=%d providers=%s", str(current_user.id), len(triggered), [t["provider"] for t in triggered])
     return {"triggered": triggered, "stale_hours": settings.SYNC_STALE_HOURS}
 
-def _oauth_connect(client_id: str, label: str, auth_url_fn) -> dict:
+def _oauth_connect(
+    provider: str,
+    client_id: str,
+    auth_url_fn: Callable[[OAuthStart], str],
+    user_id: UUID,
+    response: Response,
+) -> dict:
     if not client_id:
-        raise HTTPException(status_code=500, detail=f"{label} client ID not configured")
-    auth_url, state, code_verifier = auth_url_fn()
-    encrypted = encrypt_token(f"{state}:::{code_verifier}")
-    return {"authorization_url": auth_url, "state": encrypted}
+        raise HTTPException(status_code=500, detail=f"{provider.title()} client ID not configured")
+    start = begin_oauth(provider, user_id)
+    bind_oauth_browser(response, start)
+    return {"authorization_url": auth_url_fn(start)}
 
 async def _oauth_callback(
     provider: str,
     code: str,
     state: str,
-    exchange_fn,
-    scope: str,
-    user_id,
+    request: Request,
+    exchange_fn: Callable[[str, str | None], Awaitable[dict]],
+    default_scope: str,
     db: AsyncSession,
-    redirect_suffix: str = "",
-    default_expires: int = 86400,
 ) -> RedirectResponse:
     try:
-        decrypted = decrypt_token(state)
-        _, code_verifier = decrypted.split(":::", 1)
-    except (ValueError, KeyError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid state")
+        user_id, code_verifier = read_oauth_state(state, provider, oauth_browser_binding(request, provider))
+    except ValueError as e:
+        logger.integration("%s_callback rejected state: %s", provider, e)
+        raise HTTPException(status_code=400, detail="Invalid or expired state")
 
     try:
         tokens = await exchange_fn(code, code_verifier)
-    except (ValueError, RuntimeError, OSError):
+    except (TokenGrantRejected, httpx.HTTPError, ValueError, OSError) as e:
+        logger.integration("%s_callback exchange failed user=%s error=%s", provider, str(user_id), e)
         raise HTTPException(status_code=400, detail="Failed to exchange code")
 
     access = tokens.get("access_token")
-    refresh = tokens.get("refresh_token")
-    expires_sec = tokens.get("expires_in", default_expires)
-
     if not access:
         raise HTTPException(status_code=400, detail="No access token received")
 
-    existing_result = await db.execute(select(UserIntegration).where(
-        UserIntegration.user_id == user_id,
-        UserIntegration.provider == provider,
-        UserIntegration.is_active == True,
-    ))
-    for old in existing_result.scalars().all():
-        old.is_active = False
-        old.access_token_encrypted = None
-        old.refresh_token_encrypted = None
     await upsert_integration(db,
         user_id=user_id,
         provider=provider,
         access_token=access,
-        refresh_token=refresh,
-        token_expiry=datetime.now(timezone.utc) + timedelta(seconds=expires_sec),
-        scope=scope,
+        refresh_token=tokens.get("refresh_token"),
+        token_expiry=token_expiry_from(provider, tokens),
+        scope=tokens.get("scope") or default_scope,
     )
 
-    return RedirectResponse(url=f"{settings.FRONTEND_URL}{redirect_suffix}")
+    return clear_oauth_binding(RedirectResponse(url=f"{settings.FRONTEND_URL}/integrations?{provider}=connected"), provider)
+
+async def _start_wearable_sync(provider: str, user: User, db: AsyncSession, start_fn: Callable[[str, str], dict]) -> dict:
+    integration = await active_integration(db, user.id, provider)
+    if not integration or not integration.access_token_encrypted:
+        raise HTTPException(status_code=400, detail=f"{provider.title()} not connected")
+    return {"status": "ok", **start_fn(str(user.id), str(integration.id))}
 
 class WearableReading(BaseModel):
     type: str
@@ -157,6 +177,8 @@ async def sync_wearable_data(
     db: AsyncSession = Depends(get_db),
     _rate: None = Depends(RateLimiter("documents")),
 ):
+    if not payload.readings:
+        return {"synced": 0, "source": payload.source}
     recorded_at = datetime.now(timezone.utc)
     doc = await create_generated_document(db,
         user_id=current_user.id,
@@ -205,29 +227,26 @@ async def sync_wearable_data(
             )
         )
 
-    if records:
-        db.add_all(records)
-        await db.commit()
+    db.add_all(records)
+    await db.commit()
 
     return {"synced": len(records), "source": payload.source}
 
 @router.get("/fitbit/connect")
-async def fitbit_connect(_current_user: User = Depends(get_current_user)):
-    return _oauth_connect(settings.FITBIT_CLIENT_ID, "Fitbit", fitbit_auth_url)
+async def fitbit_connect(response: Response, current_user: User = Depends(get_current_user)):
+    return _oauth_connect("fitbit", settings.FITBIT_CLIENT_ID, fitbit_authorization_url, current_user.id, response)
 
 @router.get("/fitbit/callback")
 async def fitbit_callback(
+    request: Request,
     code: str = Query(...),
     state: str = Query(...),
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     return await _oauth_callback(
-        "fitbit", code, state, fitbit_exchange,
-        "activity heartrate sleep nutrition weight profile",
-        current_user.id, db,
-        redirect_suffix="/integrations?fitbit=connected",
-        default_expires=28800,
+        "fitbit", code, state, request, fitbit_exchange_code,
+        " ".join(FITBIT_SCOPES),
+        db,
     )
 
 @router.post("/fitbit/sync")
@@ -236,27 +255,7 @@ async def fitbit_sync(
     db: AsyncSession = Depends(get_db),
     _rate: None = Depends(RateLimiter("documents")),
 ):
-    integration = await active_integration(db, current_user.id, "fitbit")
-    if not integration or not integration.access_token_encrypted:
-        raise HTTPException(status_code=400, detail="Fitbit not connected")
-
-    access_token = decrypt_token(integration.access_token_encrypted)
-    refresh_token = decrypt_token(integration.refresh_token_encrypted) if integration.refresh_token_encrypted else None
-
-    if integration.token_expiry and integration.token_expiry < datetime.now(timezone.utc) and refresh_token:
-        try:
-            new_tokens = await fitbit_refresh_token(refresh_token)
-            access_token = new_tokens["access_token"]
-            integration.access_token_encrypted = encrypt_token(access_token)
-            if new_tokens.get("refresh_token"):
-                integration.refresh_token_encrypted = encrypt_token(new_tokens["refresh_token"])
-            integration.token_expiry = datetime.now(timezone.utc) + timedelta(seconds=new_tokens.get("expires_in", 28800))
-            await db.commit()
-        except (ValueError, RuntimeError, OSError, KeyError):
-            raise HTTPException(status_code=400, detail="Failed to refresh Fitbit token — re-connect required")
-
-    result = start_integrations_fitbit_sync(str(current_user.id), access_token, refresh_token or "", db)
-    return {"status": "ok", **result}
+    return await _start_wearable_sync("fitbit", current_user, db, start_integrations_fitbit_sync)
 
 @router.get("/fitbit/status")
 async def fitbit_status(
@@ -276,25 +275,24 @@ async def fitbit_disconnect(
 ):
     integration = await active_integration(db, current_user.id, "fitbit")
     if integration:
-        await disconnect_integration_for_user(db, integration.id, current_user.id, revoke_token=fitbit_revoke)
+        await disconnect_integration_for_user(db, integration.id, current_user.id, revoke_token=fitbit_revoke_token)
     return {"disconnected": True}
 
 @router.get("/oura/connect")
-async def oura_connect(_current_user: User = Depends(get_current_user)):
-    return _oauth_connect(settings.OURA_CLIENT_ID, "Oura", oura_auth_url)
+async def oura_connect(response: Response, current_user: User = Depends(get_current_user)):
+    return _oauth_connect("oura", settings.OURA_CLIENT_ID, oura_authorization_url, current_user.id, response)
 
 @router.get("/oura/callback")
 async def oura_callback(
+    request: Request,
     code: str = Query(...),
     state: str = Query(...),
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     return await _oauth_callback(
-        "oura", code, state, oura_exchange,
-        "daily heartrate personal session workout tag",
-        current_user.id, db,
-        redirect_suffix="?oura=connected",
+        "oura", code, state, request, oura_exchange_code,
+        " ".join(OURA_SCOPES),
+        db,
     )
 
 @router.get("/oura/status")
@@ -304,13 +302,7 @@ async def oura_status(current_user: User = Depends(get_current_user), db: AsyncS
 
 @router.post("/oura/sync")
 async def oura_sync(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db), _rate: None = Depends(RateLimiter("documents"))):
-    integration = await active_integration(db, current_user.id, "oura")
-    if not integration or not integration.access_token_encrypted:
-        raise HTTPException(status_code=400, detail="Oura not connected")
-
-    access_token = decrypt_token(integration.access_token_encrypted)
-    result = start_integrations_oura_sync(str(current_user.id), access_token, db)
-    return {"status": "ok", **result}
+    return await _start_wearable_sync("oura", current_user, db, start_integrations_oura_sync)
 
 @router.delete("/oura/disconnect")
 async def oura_disconnect(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
@@ -320,21 +312,20 @@ async def oura_disconnect(current_user: User = Depends(get_current_user), db: As
     return {"disconnected": True}
 
 @router.get("/withings/connect")
-async def withings_connect(_current_user: User = Depends(get_current_user)):
-    return _oauth_connect(settings.WITHINGS_CLIENT_ID, "Withings", withings_auth_url)
+async def withings_connect(response: Response, current_user: User = Depends(get_current_user)):
+    return _oauth_connect("withings", settings.WITHINGS_CLIENT_ID, withings_authorization_url, current_user.id, response)
 
 @router.get("/withings/callback")
 async def withings_callback(
+    request: Request,
     code: str = Query(...),
     state: str = Query(...),
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     return await _oauth_callback(
-        "withings", code, state, withings_exchange,
-        "user.metrics user.activity user.sleepevents",
-        current_user.id, db,
-        redirect_suffix="?withings=connected",
+        "withings", code, state, request, withings_exchange_code,
+        WITHINGS_SCOPES.replace(",", " "),
+        db,
     )
 
 @router.get("/withings/status")
@@ -344,12 +335,7 @@ async def withings_status(current_user: User = Depends(get_current_user), db: As
 
 @router.post("/withings/sync")
 async def withings_sync(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db), _rate: None = Depends(RateLimiter("documents"))):
-    integration = await active_integration(db, current_user.id, "withings")
-    if not integration or not integration.access_token_encrypted:
-        raise HTTPException(status_code=400, detail="Withings not connected")
-    access_token = decrypt_token(integration.access_token_encrypted)
-    result = start_integrations_withings_sync(str(current_user.id), access_token, db)
-    return {"status": "ok", **result}
+    return await _start_wearable_sync("withings", current_user, db, start_integrations_withings_sync)
 
 @router.delete("/withings/disconnect")
 async def withings_disconnect(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):

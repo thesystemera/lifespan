@@ -1,44 +1,73 @@
+import { useMemo } from 'react'
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, ReferenceLine, Tooltip,
 } from 'recharts'
-import { CHART, CHART_MARGIN, CHART_TICK, getCategoryColor } from './theme'
+import { CHART, CHART_MARGIN, CHART_TICK, getCategoryColor, getCategoryIcon } from './theme'
 import { CloseButton } from './BaseModal'
 import {
-  ChartAnnotations, ChartCardShell, ChartLegend, chartTooltipProps, ChartViewport, StaleDataHint,
+  ChartAnnotations, ChartCardShell, ChartLegend, chartTooltipProps, ChartViewport, StaleDataHint, timeXAxisProps,
 } from './ChartShell'
 
-export function getMetricColor(label) {
-  const l = String(label || '').toLowerCase()
-  if (l.includes('hr') || l.includes('heart') || l.includes('hrv')) return getCategoryColor('heart')
-  if (l.includes('sleep')) return getCategoryColor('sleep')
-  if (l.includes('step') || l.includes('active')) return getCategoryColor('activity')
-  if (l.includes('bp') || l.includes('weight') || l.includes('spo2') || l.includes('bmi')) return getCategoryColor('body')
-  return getCategoryColor('metrics')
+const EMPTY = []
+const Y_DOMAIN = [0, 100]
+const ACTIVE_DOT = { r: 4, strokeWidth: 0 }
+const percentTick = (v) => `${v}%`
+
+const seriesColor = (s) => getCategoryColor(s.category)
+const seriesIcon = (s) => getCategoryIcon(s.category)
+
+const tooltipProps = chartTooltipProps({
+  labelFormatter: (d) => new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+  formatter: (value, name, props) => {
+    const raw = props.payload[`${props.dataKey}_raw`]
+    if (raw != null) return [raw, name]
+    return [value, name]
+  },
+})
+
+function seriesRange(points) {
+  let min = Infinity
+  let max = -Infinity
+  for (const p of points) {
+    const v = p?.value
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue
+    if (v < min) min = v
+    if (v > max) max = v
+  }
+  if (min === Infinity) return { min: 0, max: 0, span: 1 }
+  return { min, max, span: max - min || 1 }
 }
 
-export default function ChartCard({ visual, className, onRemove, height = 220 }) {
-  const { series = [], annotations = [] } = visual
-  if (!series.length) return null
-
-  const ranges = series.map((s) => {
-    const vals = (s.data || []).map((p) => p.value)
-    if (!vals.length) return { min: 0, max: 1 }
-    const min = Math.min(...vals)
-    const max = Math.max(...vals)
-    const span = max - min || 1
-    return { min, max, span }
-  })
-
+function mergeSeries(series, ranges) {
   const dateMap = {}
   series.forEach((s, si) => {
     const r = ranges[si]
-    ;(s.data || []).forEach((pt) => {
+    ;(s.data || EMPTY).forEach((pt) => {
+      if (typeof pt?.value !== 'number' || !Number.isFinite(pt.value)) return
       if (!dateMap[pt.date]) dateMap[pt.date] = { date: pt.date }
       dateMap[pt.date][`s${si}`] = Math.round(((pt.value - r.min) / r.span) * 100)
       dateMap[pt.date][`s${si}_raw`] = pt.value
     })
   })
-  const merged = Object.values(dateMap).sort((a, b) => a.date.localeCompare(b.date))
+  return Object.values(dateMap).sort((a, b) => String(a.date).localeCompare(String(b.date)))
+}
+
+export default function ChartCard({ visual, className, onRemove, height = 220 }) {
+  const series = visual.series || EMPTY
+  const annotations = visual.annotations || EMPTY
+
+  const ranges = useMemo(() => series.map((s) => seriesRange(s.data || EMPTY)), [series])
+  const merged = useMemo(() => mergeSeries(series, ranges), [series, ranges])
+  const xAxisProps = useMemo(() => timeXAxisProps(merged), [merged])
+  const legendItems = useMemo(() => series.map((s, i) => ({
+    key: s.label || i,
+    label: s.label,
+    color: seriesColor(s),
+    icon: seriesIcon(s),
+    meta: `(${ranges[i].min.toLocaleString()}-${ranges[i].max.toLocaleString()})`,
+  })), [series, ranges])
+
+  if (!series.length) return null
 
   return (
     <ChartCardShell
@@ -49,43 +78,24 @@ export default function ChartCard({ visual, className, onRemove, height = 220 })
       <ChartViewport height={height} bleed>
         <LineChart data={merged} margin={CHART_MARGIN}>
           <CartesianGrid stroke={CHART.gridStroke} strokeDasharray="3 3" />
-          <XAxis
-            dataKey="date"
-            tick={CHART_TICK}
-            tickFormatter={(d) => {
-              const dt = new Date(d)
-              return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-            }}
-            interval="preserveStartEnd"
-            minTickGap={40}
-          />
+          <XAxis dataKey="date" {...xAxisProps} />
           <YAxis
             tick={CHART_TICK}
             width={40}
-            domain={[0, 100]}
-            tickFormatter={(v) => `${v}%`}
+            domain={Y_DOMAIN}
+            tickFormatter={percentTick}
           />
-          <Tooltip
-            {...chartTooltipProps({
-              labelFormatter: (d) => new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-              formatter: (value, name, props) => {
-                const rawKey = `${props.dataKey}_raw`
-                const raw = props.payload[rawKey]
-                if (raw != null) return [raw, name]
-                return [value, name]
-              },
-            })}
-          />
+          <Tooltip {...tooltipProps} />
           {series.map((s, si) => (
             <Line
               key={si}
               type="monotone"
               dataKey={`s${si}`}
               name={s.label}
-              stroke={s.color || getMetricColor(s.label)}
+              stroke={seriesColor(s)}
               strokeWidth={2}
               dot={false}
-              activeDot={{ r: 4, strokeWidth: 0 }}
+              activeDot={ACTIVE_DOT}
               connectNulls
             />
           ))}
@@ -106,14 +116,7 @@ export default function ChartCard({ visual, className, onRemove, height = 220 })
           ))}
         </LineChart>
       </ChartViewport>
-      <ChartLegend
-        items={series.map((s, i) => ({
-          key: s.label || i,
-          label: s.label,
-          color: s.color || getMetricColor(s.label),
-          meta: `(${ranges[i].min.toLocaleString()}-${ranges[i].max.toLocaleString()})`,
-        }))}
-      />
+      <ChartLegend items={legendItems} />
       <StaleDataHint lastDate={merged[merged.length - 1]?.date} />
       <ChartAnnotations annotations={annotations} />
     </ChartCardShell>

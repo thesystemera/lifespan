@@ -16,40 +16,7 @@ export default defineConfig(({ mode }) => ({
         navigateFallbackDenylist: [/^\/api\//, /^\/ws\//],
         runtimeCaching: [
           {
-            urlPattern: /^\/api\/uploads\/.*/,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'uploads',
-              expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 90 },
-            },
-          },
-          {
-            urlPattern: /^\/api\/search\/.*/,
-            handler: 'StaleWhileRevalidate',
-            options: {
-              cacheName: 'search',
-              expiration: { maxEntries: 50, maxAgeSeconds: 60 * 60 * 24 },
-            },
-          },
-          {
-            urlPattern: /^\/api\/chat\/.*/,
-            handler: 'NetworkOnly',
-          },
-          {
-            urlPattern: /^\/api\/(documents|health|analysis|reports|integrations|procurement)(\/.*)?$/,
-            handler: 'NetworkOnly',
-          },
-          {
-            urlPattern: /^\/api\/.*/,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api',
-              networkTimeoutSeconds: 4,
-              expiration: { maxEntries: 100, maxAgeSeconds: 60 * 60 },
-            },
-          },
-          {
-            urlPattern: /^\/icons\/.*/,
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/icons/'),
             handler: 'CacheFirst',
             options: {
               cacheName: 'icons',

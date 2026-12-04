@@ -1,44 +1,37 @@
-from core.background import spawn
-import hashlib
-import base64
-from collections.abc import Awaitable, Callable
-from typing import Any
-import os
 import uuid as _uuid
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timezone
+from typing import Any
+
+import httpx
 from sqlalchemy import select, tuple_ as sa_tuple
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.background import spawn
 from db.database import async_session_maker
 from models.health_record import HealthMetric
+from models.integration import UserIntegration
+from services import logger
 from services.document_ingest import create_generated_document
 from services.document_schemas import empty_extracted
+from services.health_utils import extract_scalar_value, parse_iso_date
+from services.integration_helpers import IntegrationRevokedError, exclusive_sync
 from services.progress_hub import ProgressTracker, make_group_key
-from services.health_utils import parse_iso_date
-from services import logger
+from services.wearable.oauth import wearable_access_token
 
-def generate_pkce():
-    code_verifier = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()
-    digest = hashlib.sha256(code_verifier.encode()).digest()
-    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-    return code_verifier, code_challenge
+WearableSyncFn = Callable[[AsyncSession, str], Awaitable[dict]]
 
 def build_metric(user_id, metric_type, value, unit, recorded_at, source, metadata=None):
     return HealthMetric(
         user_id=user_id,
         metric_type=metric_type,
-        value=scalar_value(value),
+        value=extract_scalar_value(value, metric_type),
         unit=unit,
         source=source,
         recorded_at=recorded_at,
         record_metadata={"parsed_value": value, **(metadata or {})},
     )
-
-def scalar_value(value):
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, dict):
-        first = next((v for v in value.values() if isinstance(v, (int, float))), 0)
-        return float(first)
-    return 0.0
 
 def to_float(val):
     try:
@@ -58,7 +51,7 @@ def parse_date(val):
     if not val:
         return None
     try:
-        return date.fromisoformat(str(val))
+        return date.fromisoformat(str(val)[:10])
     except (ValueError, TypeError):
         return None
 
@@ -74,22 +67,25 @@ async def dedup_and_insert_metrics(db, user_id, _source, metrics):
     batch_size = 500
     for i in range(0, len(metrics), batch_size):
         batch = metrics[i:i + batch_size]
-        keys = [(user_id, r.metric_type, r.source, r.recorded_at) for r in batch]
         result = await db.execute(
-            select(HealthMetric.user_id, HealthMetric.metric_type,
-                   HealthMetric.source, HealthMetric.recorded_at)
+            select(HealthMetric.metric_type, HealthMetric.source, HealthMetric.recorded_at)
             .where(
                 HealthMetric.user_id == user_id,
-                sa_tuple(HealthMetric.metric_type, HealthMetric.source,
-                         HealthMetric.recorded_at).in_(
-                    [(mt, src, ts) for _, mt, src, ts in keys]
+                sa_tuple(HealthMetric.metric_type, HealthMetric.source, HealthMetric.recorded_at).in_(
+                    [(r.metric_type, r.source, r.recorded_at) for r in batch]
                 ),
             )
         )
         for row in result.all():
-            existing_keys.add((str(row[0]), row[1], row[2], row[3]))
+            existing_keys.add((row[0], row[1], row[2]))
 
-    new_metrics = [r for r in metrics if (r.user_id, r.metric_type, r.source, r.recorded_at) not in existing_keys]
+    new_metrics = []
+    for metric in metrics:
+        key = (metric.metric_type, metric.source, metric.recorded_at)
+        if key in existing_keys:
+            continue
+        existing_keys.add(key)
+        new_metrics.append(metric)
     skipped = len(metrics) - len(new_metrics)
     if new_metrics:
         recorded_at = datetime.now(timezone.utc)
@@ -134,7 +130,7 @@ async def dedup_and_insert_metrics(db, user_id, _source, metrics):
 
     return skipped
 
-def start_wearable_sync(user_id, provider, sync_fn: Callable[..., Awaitable[Any]], stage_msg):
+def start_wearable_sync(user_id: str, integration_id: str, provider: str, sync_fn: WearableSyncFn, stage_msg: str) -> dict:
     job_id = f"{provider}_sync_{user_id}_{_uuid.uuid4().hex[:8]}"
     tracker = ProgressTracker(
         user_id, job_id, f"{provider}_sync", f"{provider.title()} sync",
@@ -142,16 +138,28 @@ def start_wearable_sync(user_id, provider, sync_fn: Callable[..., Awaitable[Any]
     )
 
     async def _run():
-        try:
-            await tracker.started()
-            async with async_session_maker() as session:
-                await tracker.stage("Fetching", percent=25, detail={"message": stage_msg})
-                result = await sync_fn(session)  # type: ignore[call-arg]
-            payload = result if isinstance(result, dict) else {"result": result}
-            await tracker.completed({**payload, "message": f"{provider.title()} sync complete"}, stage=f"{provider.title()} sync complete")
-        except (OSError, ValueError, RuntimeError):
-            logger.exception("%s sync failed for %s", provider, user_id)
-            await tracker.failed(f"{provider.title()} sync failed — check token and try reconnecting")
+        async with exclusive_sync(f"{provider}:{integration_id}", integration_id) as acquired:
+            if not acquired:
+                logger.integration("%s sync already running integration=%s - skipped", provider, integration_id)
+                return
+            try:
+                await tracker.started()
+                async with async_session_maker() as session:
+                    integration = await session.get(UserIntegration, _uuid.UUID(integration_id))
+                    if integration is None or str(integration.user_id) != str(user_id):
+                        raise IntegrationRevokedError(f"{provider.title()} integration not found")
+                    access_token = await wearable_access_token(session, integration)
+                    await tracker.stage("Fetching", percent=25, detail={"message": stage_msg})
+                    result = await sync_fn(session, access_token)
+                    integration.last_synced_at = datetime.now(timezone.utc)
+                    await session.commit()
+                await tracker.completed({**result, "message": f"{provider.title()} sync complete"}, stage=f"{provider.title()} sync complete")
+            except IntegrationRevokedError as e:
+                logger.integration("%s sync aborted user=%s: %s", provider, user_id, e)
+                await tracker.failed(str(e))
+            except (httpx.HTTPError, OSError, ValueError, RuntimeError, SQLAlchemyError):
+                logger.exception("%s sync failed for %s", provider, user_id)
+                await tracker.failed(f"{provider.title()} sync failed - check token and try reconnecting")
 
     spawn(_run())
     return {

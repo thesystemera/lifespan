@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import {
   mutationKey,
@@ -20,6 +21,8 @@ import Topbar from '../design-language/Topbar'
 import LoadingState from '../design-language/LoadingState'
 
 const SettingsModal = lazy(() => import('../design-language/SettingsModal'))
+const CHECKOUT_TIER_POLLS = 10
+const CHECKOUT_TIER_POLL_MS = 2000
 const NAV_LINKS = [
   { id: 'section-integrations', label: 'Integrations' },
   { id: 'section-metrics', label: 'Metrics' },
@@ -34,9 +37,11 @@ const NAV_LINKS = [
 ]
 
 export default function Layout({ children }) {
-  const { user } = useAuth()
+  const { user, updateUser } = useAuth()
   const { openDocument, setOpenDocument } = useProcessingDocument()
-  const { mutateAction } = useProcessingActions()
+  const { addToast, mutateAction } = useProcessingActions()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const checkoutPollRef = useRef(null)
   const { isEntityDeleted } = useProcessingMutations()
   const confirm = useConfirm()
   const { isOnline } = useOnlineStatus()
@@ -52,14 +57,14 @@ export default function Layout({ children }) {
   }, [])
   const openSettings = useCallback(() => setSettingsOpen(true), [])
 
-  // Sync stale integrations on login + while tab is visible (no daily cron — user-driven)
+  const userId = user?.id
   useEffect(() => {
-    if (!user) return
+    if (!userId) return
     let timer = null
     const HEARTBEAT_MS = 30 * 60 * 1000
 
     const trigger = () => {
-      api.post('/integrations/sync-stale').catch(() => {})
+      api.post('/integrations/sync-stale').catch((err) => logger.warn('Integration stale sync failed', err))
     }
     const start = () => {
       trigger()
@@ -78,7 +83,40 @@ export default function Layout({ children }) {
       if (timer) clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [user])
+  }, [userId])
+
+  useEffect(() => () => clearTimeout(checkoutPollRef.current), [])
+
+  useEffect(() => {
+    const checkout = searchParams.get('checkout')
+    if (!checkout) return
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.delete('checkout')
+      return next
+    }, { replace: true })
+    if (checkout !== 'success') {
+      addToast({ message: 'Checkout cancelled - no charge was made', variant: 'info' })
+      return
+    }
+    addToast({ message: 'Payment received - activating Premium', variant: 'success' })
+    let attempts = 0
+    const refreshTier = () => {
+      api.get('/auth/me')
+        .then((res) => {
+          updateUser?.(res.data)
+          if (res.data?.tier === 'premium') {
+            addToast({ message: 'Premium is active', variant: 'success' })
+            return
+          }
+          attempts += 1
+          if (attempts < CHECKOUT_TIER_POLLS) checkoutPollRef.current = setTimeout(refreshTier, CHECKOUT_TIER_POLL_MS)
+        })
+        .catch((err) => logger.warn('Post-checkout profile refresh failed', err))
+    }
+    clearTimeout(checkoutPollRef.current)
+    refreshTier()
+  }, [addToast, searchParams, setSearchParams, updateUser])
 
   const scrollTo = useCallback((id) => {
     const el = document.getElementById(id)
@@ -206,7 +244,7 @@ export default function Layout({ children }) {
           title={resolveDocTitle(openDocument)}
           content={openDocument.extracted_data?.content_md}
           extractions={openDocument.extracted_data || {}}
-          thumbnailUrl={`/api/documents/${openDocument.id}/thumbnail`}
+          thumbnailUrl={`/documents/${openDocument.id}/thumbnail`}
           documentId={openDocument.id}
           onClose={() => setOpenDocument(null)}
           onDelete={async () => {

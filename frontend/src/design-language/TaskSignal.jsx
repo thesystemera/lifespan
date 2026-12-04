@@ -5,20 +5,20 @@ const CONFIG = {
   success: {
     icon: CheckCircle2,
     label: 'Complete',
-    color: '#22c55e',
-    bg: 'rgba(34, 197, 94, 0.18)',
+    color: 'var(--success)',
+    bg: 'color-mix(in srgb, var(--success) 18%, transparent)',
   },
   partial: {
     icon: AlertTriangle,
     label: 'Partially complete',
-    color: '#f59e0b',
-    bg: 'rgba(245, 158, 11, 0.18)',
+    color: 'var(--warning)',
+    bg: 'color-mix(in srgb, var(--warning) 18%, transparent)',
   },
   blocked: {
     icon: CircleSlash2,
     label: 'Blocked',
-    color: '#ef4444',
-    bg: 'rgba(239, 68, 68, 0.18)',
+    color: 'var(--danger)',
+    bg: 'color-mix(in srgb, var(--danger) 18%, transparent)',
   },
 }
 

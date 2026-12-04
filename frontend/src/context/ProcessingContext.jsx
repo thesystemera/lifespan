@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from './AuthContext'
 import { logger } from '../services/logger'
 import api from '../services/api'
-import { tokenExpired, fetchWsTicket, performLogout } from '../services/authBus'
+import { fetchWsTicket } from '../services/authBus'
 import { normaliseScopes, mergeAction, normaliseEntityLabel, mutationCopy, isDeleteAction, mutationErrorMessage, visualKey, scopesFromPayload, isActionFinished } from '../utils/processing'
 import ProcessingStatusBar from '../components/ProcessingStatusBar'
 
@@ -14,6 +14,9 @@ const MUTATION_TTL_MS = 1200
 const DELETE_TOMBSTONE_TTL_MS = 60000
 const DATA_CHANGE_DEBOUNCE_MS = 80
 const DERIVED_DATA_CHANGE_DELAY_MS = 120
+const JOB_FLUSH_MS = 100
+const WS_HEARTBEAT_MS = 25000
+const WS_MAX_BACKOFF_MS = 30000
 const ALL_DATA_SCOPES = ['documents', 'metrics', 'norms', 'supplements', 'medications', 'diagnoses', 'stack', 'procurement', 'reports', 'insights', 'integrations', 'sources', 'scorecard', 'correlation', 'nuggets']
 
 const ROUTE_SECTIONS = {
@@ -27,7 +30,6 @@ const ROUTE_SECTIONS = {
   '/metrics': 'section-metrics',
 }
 
-const ProcessingContext = createContext(null)
 const ProcessingActionsContext = createContext(null)
 const ProcessingJobsContext = createContext(null)
 const ProcessingDataContext = createContext(null)
@@ -43,6 +45,7 @@ export function mutationKey(entity, id) {
 
 export function ProcessingProvider({ children }) {
   const { token } = useAuth()
+  const hasToken = !!token
   const navigate = useNavigate()
   const [connected, setConnected] = useState(false)
   const [jobs, setJobs] = useState({})
@@ -53,11 +56,11 @@ export function ProcessingProvider({ children }) {
   const [openDocument, setOpenDocument] = useState(null)
   const [mutations, setMutations] = useState({})
   const [deleteTombstones, setDeleteTombstones] = useState({})
-  const [resources, setResources] = useState({})
 
   const notifySectionData = useCallback((sectionId, hasData) => {
     setSectionStates((prev) => {
       const prevState = prev[sectionId]
+      if (!hasData && prevState && !prevState.hasData) return prev
       const prevGlowKey = prevState?.glowKey || 0
       return {
         ...prev,
@@ -72,6 +75,14 @@ export function ProcessingProvider({ children }) {
   const reconnectTimer = useRef(null)
   const reconnectAttempts = useRef(0)
   const openedOnce = useRef(false)
+  const connectingRef = useRef(false)
+  const shouldConnectRef = useRef(false)
+  const connectRef = useRef(null)
+  const navigateRef = useRef(navigate)
+  const heartbeatTimer = useRef(null)
+  const pendingJobEvents = useRef([])
+  const jobFlushTimer = useRef(null)
+  const activeJobsRef = useRef([])
   const pendingScopes = useRef(new Set())
   const pendingDerivedScopes = useRef(new Set())
   const dataTimer = useRef(null)
@@ -213,7 +224,6 @@ export function ProcessingProvider({ children }) {
         loaded: existingResource?.loaded || false,
       },
     }
-    setResources(resourcesRef.current)
 
     try {
       const raw = await loader()
@@ -231,7 +241,6 @@ export function ProcessingProvider({ children }) {
         ...resourcesRef.current,
         [key]: nextEntry,
       }
-      setResources(resourcesRef.current)
       await apply?.(data)
       return data
     } catch (err) {
@@ -247,7 +256,6 @@ export function ProcessingProvider({ children }) {
             loaded: existing.loaded || false,
           },
         }
-        setResources(resourcesRef.current)
       }
       onError?.(err)
       if (throwOnError) throw err
@@ -272,7 +280,6 @@ export function ProcessingProvider({ children }) {
       ...resourcesRef.current,
       [key]: nextEntry,
     }
-    setResources(resourcesRef.current)
     return nextData
   }, [])
 
@@ -428,184 +435,247 @@ export function ProcessingProvider({ children }) {
     }
   }, [])
 
-  const connect = useCallback(async () => {
-    const tok = localStorage.getItem('token')
-    if (!tok) return
-    if (tokenExpired(tok)) {
-      performLogout({ redirect: true })
+  const queueJobEvent = useCallback((normalized) => {
+    pendingJobEvents.current.push(normalized)
+    if (jobFlushTimer.current) return
+    jobFlushTimer.current = setTimeout(() => {
+      jobFlushTimer.current = null
+      const batch = pendingJobEvents.current
+      pendingJobEvents.current = []
+      if (batch.length === 0) return
+      setJobs((prev) => {
+        const next = { ...prev }
+        batch.forEach((event) => { next[event.id] = mergeAction(next[event.id], event) })
+        return next
+      })
+    }, JOB_FLUSH_MS)
+  }, [])
+
+  const handleNavigate = useCallback((payload) => {
+    const { route, section } = payload || {}
+    const targetSection = section || ROUTE_SECTIONS[route]
+    const targetRoute = targetSection ? '/' : route
+    if (targetRoute && window.location.pathname !== targetRoute) {
+      navigateRef.current(targetRoute)
+    }
+    if (!targetSection) {
+      if (!targetRoute) navigateRef.current('/')
       return
     }
+    setTimeout(() => {
+      const el = document.getElementById(targetSection)
+      if (!el) return
+      const sec = el.closest('.accordion-section')
+      if (sec) {
+        const body = sec.querySelector('.accordion-body')
+        const header = sec.querySelector('.accordion-header')
+        if (body && body.classList.contains('collapsed')) header?.click()
+      }
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 120)
+  }, [])
+
+  const handleMessage = useCallback((event) => {
+    let msg
+    try {
+      msg = JSON.parse(event.data)
+    } catch {
+      logger.warn('Processing WS — failed to parse message')
+      return
+    }
+    if (msg.type === 'pong') return
+
+    if (msg.type === 'visual.push') {
+      const payload = msg.payload || {}
+      const key = visualKey(payload)
+      setVisuals((prev) => {
+        if (prev.some((visual) => visual._key === key)) return prev
+        return [{ ...payload, _key: key, _id: 'v-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6) }, ...prev]
+      })
+      setScratchPadOpen(true)
+      return
+    }
+    if (msg.type === 'visual.clear') {
+      setVisuals([])
+      return
+    }
+    if (msg.type === 'data.changed') {
+      markDataChanged(scopesFromPayload(msg.payload || {}))
+      return
+    }
+    if (msg.type === 'ui.open_document') {
+      setOpenDocument(msg.payload)
+      return
+    }
+    if (msg.type === 'ui.navigate_to') {
+      handleNavigate(msg.payload)
+      return
+    }
+
+    const normalized = normalizeEvent(msg)
+    if (normalized) queueJobEvent(normalized)
+  }, [handleNavigate, markDataChanged, normalizeEvent, queueJobEvent])
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimer.current) {
+      clearTimeout(reconnectTimer.current)
+      reconnectTimer.current = null
+    }
+  }, [])
+
+  const stopHeartbeat = useCallback(() => {
+    if (heartbeatTimer.current) {
+      clearInterval(heartbeatTimer.current)
+      heartbeatTimer.current = null
+    }
+  }, [])
+
+  const teardownSocket = useCallback((reason) => {
+    const socket = ws.current
+    ws.current = null
+    stopHeartbeat()
+    if (!socket) return
+    socket.onopen = null
+    socket.onmessage = null
+    socket.onclose = null
+    socket.onerror = null
+    try {
+      socket.close(1000, reason)
+    } catch (err) {
+      logger.warn('Processing WS — close failed', err)
+    }
+  }, [stopHeartbeat])
+
+  const scheduleReconnect = useCallback(() => {
+    if (!shouldConnectRef.current || reconnectTimer.current) return
+    const attempts = reconnectAttempts.current + 1
+    reconnectAttempts.current = attempts
+    const ceiling = Math.min(1000 * Math.pow(2, attempts), WS_MAX_BACKOFF_MS)
+    const delay = Math.round(ceiling / 2 + Math.random() * (ceiling / 2))
+    logger.info('Processing WS — reconnecting in', delay, 'ms (attempt', attempts, ')')
+    reconnectTimer.current = setTimeout(() => {
+      reconnectTimer.current = null
+      connectRef.current?.()
+    }, delay)
+  }, [])
+
+  const connect = useCallback(async () => {
+    if (!shouldConnectRef.current || connectingRef.current) return
     if (ws.current && [WebSocket.CONNECTING, WebSocket.OPEN].includes(ws.current.readyState)) return
+    connectingRef.current = true
 
     let ticket
     try {
       ticket = await fetchWsTicket(api)
     } catch (err) {
-      const status = err?.response?.status
-      if (status === 401 || status === 403) {
-        logger.warn('Processing WS — ticket fetch returned auth error, interceptor handling')
-        return
-      }
-      logger.warn('Processing WS — ticket fetch failed (status', status, '), scheduling retry')
-      const attempts = reconnectAttempts.current + 1
-      reconnectAttempts.current = attempts
-      if (attempts <= 3) {
-        const delay = Math.min(1000 * Math.pow(2, attempts), 15000)
-        reconnectTimer.current = setTimeout(() => connect(), delay)
-      }
+      connectingRef.current = false
+      if (err?.sessionExpired) return
+      logger.warn('Processing WS — ticket fetch failed (status', err?.response?.status, ')')
+      scheduleReconnect()
       return
     }
+    connectingRef.current = false
+    if (!shouldConnectRef.current) return
 
-    const wsUrl = (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws/processing?ticket=' + ticket
+    const wsUrl = (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws/processing?ticket=' + encodeURIComponent(ticket)
 
+    let socket
     try {
-      ws.current = new WebSocket(wsUrl)
-
-      ws.current.onopen = () => {
-        logger.info('Processing WS connected')
-        setConnected(true)
-        setJobs({})
-        reconnectAttempts.current = 0
-        if (openedOnce.current) markDataChanged(ALL_DATA_SCOPES)
-        openedOnce.current = true
-        if (reconnectTimer.current) {
-          clearTimeout(reconnectTimer.current)
-          reconnectTimer.current = null
-        }
-      }
-
-      ws.current.onmessage = (event) => {
-        let msg
-        try {
-          msg = JSON.parse(event.data)
-        } catch {
-          logger.warn('Processing WS — failed to parse message')
-          return
-        }
-        if (msg.type === 'pong') return
-
-        if (msg.type === 'visual.push') {
-          const payload = msg.payload || {}
-          const key = visualKey(payload)
-          setVisuals((prev) => {
-            if (prev.some((visual) => visual._key === key)) return prev
-            return [{ ...payload, _key: key, _id: 'v-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6) }, ...prev]
-          })
-          setScratchPadOpen(true)
-          return
-        }
-        if (msg.type === 'visual.clear') {
-          setVisuals([])
-          return
-        }
-        if (msg.type === 'data.changed') {
-          markDataChanged(scopesFromPayload(msg.payload || {}))
-          return
-        }
-        if (msg.type === 'ui.open_document') {
-          setOpenDocument(msg.payload)
-          return
-        }
-        if (msg.type === 'ui.navigate_to') {
-          const { route, section } = msg.payload
-          const targetSection = section || ROUTE_SECTIONS[route]
-          const targetRoute = targetSection ? '/' : route
-          if (targetRoute && window.location.pathname !== targetRoute) {
-            navigate(targetRoute)
-          }
-          if (targetSection) {
-            setTimeout(() => {
-              const el = document.getElementById(targetSection)
-              if (!el) return
-              const sec = el.closest('.accordion-section')
-              if (sec) {
-                const body = sec.querySelector('.accordion-body')
-                const header = sec.querySelector('.accordion-header')
-                if (body && body.classList.contains('collapsed')) header.click()
-              }
-              el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-            }, 120)
-          } else {
-            navigate(route || '/')
-          }
-          return
-        }
-
-        const normalized = normalizeEvent(msg)
-        if (!normalized) return
-
-        setJobs((prev) => {
-          const existing = prev[normalized.id]
-          const merged = mergeAction(existing, normalized)
-          return { ...prev, [normalized.id]: merged }
-        })
-      }
-
-      ws.current.onclose = (event) => {
-        logger.warn('Processing WS closed (code', event.code, ')')
-        setConnected(false)
-
-        if (event.code === CLOSE_AUTH_FAILED) {
-          const tok = localStorage.getItem('token')
-          if (!tok || tokenExpired(tok)) {
-            logger.info('Processing WS — auth failed and token is expired, redirecting to login')
-            performLogout({ redirect: true })
-            return
-          }
-          logger.info('Processing WS — ticket rejected, fetching a fresh ticket')
-          const attempts = reconnectAttempts.current + 1
-          reconnectAttempts.current = attempts
-          if (attempts <= 3) {
-            reconnectTimer.current = setTimeout(() => connect(), 500)
-          } else {
-            logger.error('Processing WS — ticket rejected repeatedly, leaving session signed in')
-          }
-          return
-        }
-
-        const tok = localStorage.getItem('token')
-        if (!tok || tokenExpired(tok)) {
-          logger.info('Processing WS — token expired or missing, redirecting to login')
-          performLogout({ redirect: true })
-          return
-        }
-
-        const attempts = reconnectAttempts.current + 1
-        reconnectAttempts.current = attempts
-        if (attempts <= 3) {
-          const delay = Math.min(1000 * Math.pow(2, attempts), 15000)
-          logger.info('Processing WS — reconnecting in', delay, 'ms (attempt', attempts, ')')
-          reconnectTimer.current = setTimeout(() => connect(), delay)
-        } else {
-          logger.error('Processing WS — max reconnection attempts reached, redirecting to login')
-          performLogout({ redirect: true })
-        }
-      }
-
-      ws.current.onerror = () => {
-        logger.warn('Processing WS error')
-        ws.current?.close()
-      }
-    } catch {
-      logger.warn('Processing WS — failed to create WebSocket')
+      socket = new WebSocket(wsUrl)
+    } catch (err) {
+      logger.warn('Processing WS — failed to create WebSocket', err)
       setConnected(false)
+      scheduleReconnect()
+      return
     }
-  }, [normalizeEvent, markDataChanged, navigate])
+    ws.current = socket
+
+    socket.onopen = () => {
+      logger.info('Processing WS connected')
+      setConnected(true)
+      setJobs((prev) => {
+        const next = {}
+        Object.values(prev).forEach((job) => { if (job._isToast) next[job.id] = job })
+        return next
+      })
+      reconnectAttempts.current = 0
+      if (openedOnce.current) markDataChanged(ALL_DATA_SCOPES)
+      openedOnce.current = true
+      clearReconnectTimer()
+      stopHeartbeat()
+      heartbeatTimer.current = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ action: 'ping', timestamp: Date.now() }))
+      }, WS_HEARTBEAT_MS)
+    }
+
+    socket.onmessage = handleMessage
+
+    socket.onclose = (event) => {
+      if (ws.current !== socket) return
+      ws.current = null
+      stopHeartbeat()
+      setConnected(false)
+      if (event.code === CLOSE_AUTH_FAILED) {
+        logger.info('Processing WS — ticket rejected, fetching a fresh ticket')
+      } else {
+        logger.warn('Processing WS closed (code', event.code, ')')
+      }
+      scheduleReconnect()
+    }
+
+    socket.onerror = () => {
+      logger.warn('Processing WS error')
+    }
+  }, [clearReconnectTimer, handleMessage, markDataChanged, scheduleReconnect, stopHeartbeat])
 
   useEffect(() => {
-    if (token && !connected) {
+    connectRef.current = connect
+  }, [connect])
+
+  useEffect(() => {
+    navigateRef.current = navigate
+  }, [navigate])
+
+  useEffect(() => {
+    shouldConnectRef.current = hasToken
+    if (hasToken) {
+      reconnectAttempts.current = 0
       connect()
+      return
     }
-  }, [token, connected, connect])
+    clearReconnectTimer()
+    teardownSocket('signed out')
+    setConnected(false)
+  }, [hasToken, connect, clearReconnectTimer, teardownSocket])
+
+  useEffect(() => {
+    const revive = () => {
+      if (!shouldConnectRef.current || ws.current || connectingRef.current) return
+      clearReconnectTimer()
+      reconnectAttempts.current = 0
+      connectRef.current?.()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') revive()
+    }
+    window.addEventListener('online', revive)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('online', revive)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [clearReconnectTimer])
 
   useEffect(() => {
     return () => {
-      if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
+      shouldConnectRef.current = false
+      clearReconnectTimer()
       if (dataTimer.current) clearTimeout(dataTimer.current)
       if (derivedDataTimer.current) clearTimeout(derivedDataTimer.current)
-      ws.current?.close()
+      if (jobFlushTimer.current) clearTimeout(jobFlushTimer.current)
+      teardownSocket('unmount')
     }
-  }, [])
+  }, [clearReconnectTimer, teardownSocket])
 
   useEffect(() => {
     const onRateLimit = (e) => addToast({ message: e.detail, variant: 'warning' })
@@ -615,16 +685,21 @@ export function ProcessingProvider({ children }) {
 
   useEffect(() => {
     const onLogout = () => {
-      if (reconnectTimer.current) {
-        clearTimeout(reconnectTimer.current)
-        reconnectTimer.current = null
-      }
+      shouldConnectRef.current = false
+      clearReconnectTimer()
+      teardownSocket('logout')
       reconnectAttempts.current = 0
-      try { ws.current?.close(1000, 'logout') } catch {}
+      openedOnce.current = false
+      if (jobFlushTimer.current) {
+        clearTimeout(jobFlushTimer.current)
+        jobFlushTimer.current = null
+      }
+      pendingJobEvents.current = []
       setConnected(false)
       setJobs({})
       setMutations({})
-      setResources({})
+      setVisuals([])
+      setOpenDocument(null)
       resourcesRef.current = {}
       resourceRequests.current = {}
       deleteTombstonesRef.current = {}
@@ -632,34 +707,33 @@ export function ProcessingProvider({ children }) {
     }
     window.addEventListener('auth:logout', onLogout)
     return () => window.removeEventListener('auth:logout', onLogout)
-  }, [])
-
-  useEffect(() => {
-    resourcesRef.current = resources
-  }, [resources])
+  }, [clearReconnectTimer, teardownSocket])
 
   useEffect(() => {
     const interval = setInterval(() => {
       setJobs((prev) => {
+        const now = Date.now()
+        let removed = false
         const next = {}
         Object.values(prev).forEach((j) => {
-          if (j._finishedAt === null) {
-            next[j.id] = j
-            return
-          }
           const ttl = j._isToast ? TOAST_TTL_MS : ACTION_TTL_MS
-          if (Date.now() - j._finishedAt < ttl) next[j.id] = j
+          if (j._finishedAt === null || now - j._finishedAt < ttl) next[j.id] = j
+          else removed = true
         })
-        return next
+        return removed ? next : prev
       })
     }, 2000)
     return () => clearInterval(interval)
   }, [])
 
-  const activeJobs = useMemo(() =>
-    Object.values(jobs).filter(
-      (j) => j.lastEvent && !isActionFinished(j)
-    ), [jobs])
+  const jobList = useMemo(() => Object.values(jobs), [jobs])
+  const activeJobs = useMemo(() => {
+    const next = jobList.filter((j) => j.lastEvent && !isActionFinished(j))
+    const prev = activeJobsRef.current
+    if (prev.length === next.length && prev.every((job, index) => job === next[index])) return prev
+    activeJobsRef.current = next
+    return next
+  }, [jobList])
 
   const getMutationState = useCallback((key) => mutations[key] || null, [mutations])
   const isMutating = useCallback((key) => mutations[key]?.status === 'pending', [mutations])
@@ -687,8 +761,8 @@ export function ProcessingProvider({ children }) {
   }), [mutations, getMutationState, isMutating, deleteTombstones, isEntityDeleted, filterDeletedEntities])
 
   const resourcesCtx = useMemo(() => ({
-    resources, loadResource, updateResource,
-  }), [resources, loadResource, updateResource])
+    loadResource, updateResource,
+  }), [loadResource, updateResource])
 
   const visualsCtx = useMemo(() => ({
     visuals, clearVisuals, removeVisual, scratchPadOpen, toggleScratchPad,
@@ -702,15 +776,6 @@ export function ProcessingProvider({ children }) {
     openDocument, setOpenDocument,
   }), [openDocument])
 
-  const ctx = useMemo(() => ({
-    connected, activeJobs, addToast, dataVersions, markDataChanged,
-    mutations, mutateAction, getMutationState, isMutating,
-    resources, loadResource, updateResource,
-    deleteTombstones, isEntityDeleted, filterDeletedEntities,
-    visuals, clearVisuals, removeVisual, scratchPadOpen, toggleScratchPad,
-    sectionStates, notifySectionData, openDocument, setOpenDocument,
-  }), [connected, activeJobs, addToast, dataVersions, markDataChanged, mutations, mutateAction, getMutationState, isMutating, resources, loadResource, updateResource, deleteTombstones, isEntityDeleted, filterDeletedEntities, visuals, clearVisuals, removeVisual, scratchPadOpen, toggleScratchPad, sectionStates, notifySectionData, openDocument])
-
   return (
     <ProcessingActionsContext.Provider value={actionsCtx}>
       <ProcessingJobsContext.Provider value={jobsCtx}>
@@ -720,10 +785,8 @@ export function ProcessingProvider({ children }) {
               <ProcessingVisualsContext.Provider value={visualsCtx}>
                 <ProcessingSectionsContext.Provider value={sectionsCtx}>
                   <ProcessingDocumentContext.Provider value={documentCtx}>
-                    <ProcessingContext.Provider value={ctx}>
-                      {children}
-                      <ProcessingStatusBar actions={Object.values(jobs)} connected={connected} />
-                    </ProcessingContext.Provider>
+                    {children}
+                    <ProcessingStatusBar actions={jobList} />
                   </ProcessingDocumentContext.Provider>
                 </ProcessingSectionsContext.Provider>
               </ProcessingVisualsContext.Provider>
@@ -733,10 +796,6 @@ export function ProcessingProvider({ children }) {
       </ProcessingJobsContext.Provider>
     </ProcessingActionsContext.Provider>
   )
-}
-
-export function useProcessing() {
-  return useContext(ProcessingContext)
 }
 
 export function useProcessingActions() {
@@ -780,98 +839,13 @@ export function useProcessingDocument() {
 }
 
 export function useMutationState(key) {
-  const mutationsCtx = useContext(ProcessingMutationsContext)
-  const combinedCtx = useContext(ProcessingContext)
-  const ctx = mutationsCtx || combinedCtx
+  const ctx = useContext(ProcessingMutationsContext)
   if (!ctx || !key) return null
   return ctx.mutations?.[key] || null
 }
 
-export function useIsMutating(key) {
-  const state = useMutationState(key)
-  return state?.status === 'pending'
-}
-
 export function useDataVersion(scopes) {
-  const dataCtx = useContext(ProcessingDataContext)
-  const combinedCtx = useContext(ProcessingContext)
-  const dataVersions = dataCtx || combinedCtx?.dataVersions
+  const dataVersions = useContext(ProcessingDataContext)
   if (!dataVersions) return 0
   return normaliseScopes(scopes).reduce((sum, scope) => sum + (dataVersions[scope] || 0), 0)
-}
-
-export function useScopedResource({ scopes, loader, enabled = true, initialData = null, onSuccess, onError, keepPreviousData = true }) {
-  const version = useDataVersion(scopes)
-  const resourcesCtx = useContext(ProcessingResourcesContext)
-  const combinedCtx = useContext(ProcessingContext)
-  const ctx = resourcesCtx || combinedCtx
-  const resourceKey = normaliseScopes(scopes).join(':') || 'resource'
-  const loadContextResource = ctx?.loadResource
-  const contextResource = ctx?.resources?.[resourceKey]
-  const localRequestRef = useRef(0)
-  const localLoadedRef = useRef(false)
-  const [localState, setLocalState] = useState({
-    data: initialData,
-    loading: enabled,
-    refreshing: false,
-    error: null,
-    loaded: false,
-  })
-
-  const reload = useCallback(async ({ silent = false, throwOnError = false } = {}) => {
-    if (!enabled || !loader) return null
-    if (loadContextResource) {
-      return loadContextResource(resourceKey, loader, {
-        initialData,
-        keepPreviousData,
-        silent,
-        throwOnError,
-        apply: onSuccess,
-        onError,
-      })
-    }
-    const requestId = ++localRequestRef.current
-    const background = silent || (keepPreviousData && localLoadedRef.current)
-    setLocalState((prev) => ({
-      ...prev,
-      loading: !background,
-      refreshing: background,
-      error: null,
-    }))
-    try {
-      const data = await loader()
-      if (requestId !== localRequestRef.current) return data
-      localLoadedRef.current = true
-      setLocalState({
-        data,
-        loading: false,
-        refreshing: false,
-        error: null,
-        loaded: true,
-      })
-      onSuccess?.(data)
-      return data
-    } catch (err) {
-      if (requestId === localRequestRef.current) {
-        setLocalState((prev) => ({
-          ...prev,
-          loading: false,
-          refreshing: false,
-          error: err,
-          loaded: localLoadedRef.current,
-        }))
-        onError?.(err)
-      }
-      if (throwOnError) throw err
-      return null
-    }
-  }, [enabled, initialData, keepPreviousData, loadContextResource, loader, onError, onSuccess, resourceKey])
-
-  useEffect(() => {
-    if (!enabled) return
-    reload()
-  }, [enabled, version, reload])
-
-  const state = contextResource || localState
-  return { ...state, reload }
 }

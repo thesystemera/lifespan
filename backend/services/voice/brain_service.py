@@ -1,6 +1,8 @@
 import re
 
+import httpx
 from google.genai import types
+from google.genai.errors import APIError
 from services.llm_service import LLMTask, get_system_cache, llm_generate
 from core.config import get_settings
 from services import logger
@@ -217,7 +219,7 @@ class BrainService:
                 ),
                 task=task,
             )
-        except (ValueError, RuntimeError, OSError) as e:
+        except (ValueError, RuntimeError, OSError, httpx.HTTPError, APIError) as e:
             logger.llm("%s failed: %s", task, e)
             return None
 

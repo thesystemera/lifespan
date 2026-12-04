@@ -3,6 +3,7 @@ import { ChevronUp, ChevronDown } from 'lucide-react'
 import Tooltip from './Tooltip'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import useAuthedBlobUrl from '../hooks/useAuthedBlobUrl'
 import { useProcessingVisuals } from '../context/ProcessingContext'
 import Nav from './Nav'
 import LlmUsageModal from './LlmUsageModal'
@@ -64,7 +65,7 @@ const Topbar = memo(function Topbar({ navOpen, onToggleNav, navLinks, onNavigate
 
       <div className="topbar-right">
         {user && (
-          <Tooltip content="Scratch Pad"><button className="topbar-scratchpad-btn" onClick={toggleScratchPad}>
+          <Tooltip content="Scratch Pad"><button type="button" className="topbar-scratchpad-btn" onClick={toggleScratchPad} aria-label="Scratch Pad">
             {(() => { const SpIcon = getCategory('scratchpad').icon; return <SpIcon size={18} /> })()}
             {visuals.length > 0 && <span className="sp-topbar-badge">{visuals.length}</span>}
           </button></Tooltip>
@@ -85,6 +86,7 @@ const UserMenu = memo(function UserMenu({ user, logout, navigate, onSettings }) 
   const [open, setOpen] = useState(false)
   const [usageOpen, setUsageOpen] = useState(false)
   const menuRef = useRef(null)
+  const avatarUrl = useAuthedBlobUrl(user.profile_picture_url)
 
   useEffect(() => {
     function handleClick(e) {
@@ -97,10 +99,10 @@ const UserMenu = memo(function UserMenu({ user, logout, navigate, onSettings }) 
   return (
     <div ref={menuRef}>
       {usageOpen && <LlmUsageModal onClose={() => setUsageOpen(false)} />}
-      <button className="topbar-user-btn" onClick={() => setOpen(!open)}>
+      <button type="button" className="topbar-user-btn" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open}>
         <span className="user-avatar">
-          {user.profile_picture_url ? (
-            <img src={user.profile_picture_url} alt="" className="user-avatar-img" />
+          {avatarUrl ? (
+            <img src={avatarUrl} alt="" className="user-avatar-img" />
           ) : (
             user.email?.charAt(0).toUpperCase() || '?'
           )}

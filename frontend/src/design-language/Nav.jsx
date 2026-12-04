@@ -54,6 +54,11 @@ const Nav = memo(function Nav({ links, onNavigate, expanded, onClose }) {
   }, [sectionStates])
 
   useEffect(() => {
+    const timers = pulseTimers.current
+    return () => Object.values(timers).forEach((timer) => clearTimeout(timer))
+  }, [])
+
+  useEffect(() => {
     if (!expanded) return
     const handler = (e) => {
       if (!e.target.closest('.nav-menu') && !e.target.closest('.topbar-brand')) {

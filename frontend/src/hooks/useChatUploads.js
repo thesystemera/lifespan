@@ -49,6 +49,7 @@ export default function useChatUploads(chat) {
   const [pendingAttachments, setPendingAttachments] = useState([])
   const pendingAutoSendRef = useRef(null)
   const previewUrlsRef = useRef(new Set())
+  const chatRef = useRef(chat)
   const { addToast, markDataChanged } = useProcessingActions()
   const { uploadFile } = useFileUpload({ addToast })
 
@@ -218,10 +219,11 @@ export default function useChatUploads(chat) {
 
     if (okResults.length > 0) {
       const auto = buildAutoSendMessage(okResults)
-      if (chat.loading || chat.streaming) {
+      const latestChat = chatRef.current
+      if (latestChat.loading || latestChat.streaming) {
         pendingAutoSendRef.current = auto
       } else {
-        chat.doSend(auto.content, auto.opts)
+        latestChat.doSend(auto.content, auto.opts)
       }
     }
   }, [chat, uploadFile, markDataChanged, releasePreviewUrl])
@@ -246,6 +248,10 @@ export default function useChatUploads(chat) {
       uploadAndSend(files)
     }
   }, [uploadAndSend])
+
+  useEffect(() => {
+    chatRef.current = chat
+  }, [chat])
 
   useEffect(() => {
     if (chat.loading || chat.streaming) return

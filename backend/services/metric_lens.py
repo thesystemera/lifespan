@@ -1,5 +1,5 @@
 import re
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 from services.metric_rows import metric_row_attr
 
 def _f(v: Any) -> float | None:
@@ -54,7 +54,7 @@ def _series_sleep_daily(pv, row_value, row_unit):
     sleeping = _f(pv.get("sleeping_minutes")) or 0
     total = deep + light + rem + awake + sleeping
     if total <= 0:
-        total = _f(pv.get("duration_minutes")) or 0
+        total = _f(pv.get("duration_minutes")) or row_value or 0
     if total > 0:
         out.append({"series_key": "sleep_total_minutes", "value": total, "unit": "minutes"})
     if deep > 0:
@@ -211,23 +211,27 @@ def _series_recovery_hr(pv, row_value, row_unit):
         return [{"series_key": "recovery_hr", "value": v, "unit": "bpm"}]
     return []
 
-LENSES: dict[str, Callable] = {
-    "blood_pressure":    _series_blood_pressure,
-    "heart_rate_daily":  _series_heart_rate_daily,
-    "heart_rate":        _series_heart_rate,
-    "sleep_daily":       _series_sleep_daily,
-    "sleep":             _series_sleep,
-    "stress_daily":      _series_stress_daily,
-    "stress":            _series_stress,
-    "steps_daily":       _series_steps_daily,
-    "steps":             _series_steps,
-    "activity_summary":  _series_activity_summary,
-    "exercise":          _series_exercise,
-    "calories_daily":    _series_calories_daily,
-    "vitality_daily":    _series_vitality_daily,
-    "movement_daily":    _series_movement_daily,
-    "oxygen_saturation": _series_oxygen_saturation,
-    "recovery_hr":       _series_recovery_hr,
+class Lens(NamedTuple):
+    expand: Callable
+    series: tuple[str, ...]
+
+LENSES: dict[str, Lens] = {
+    "blood_pressure":    Lens(_series_blood_pressure,   ("bp_systolic", "bp_diastolic", "pulse")),
+    "heart_rate_daily":  Lens(_series_heart_rate_daily, ("hr_resting", "hr_avg", "hr_min", "hr_max")),
+    "heart_rate":        Lens(_series_heart_rate,       ("hr_avg",)),
+    "sleep_daily":       Lens(_series_sleep_daily,      ("sleep_total_minutes", "sleep_deep", "sleep_rem", "sleep_light", "sleep_awake", "sleep_score", "sleep_efficiency")),
+    "sleep":             Lens(_series_sleep,            ("sleep_score", "sleep_efficiency", "sleep_total_minutes")),
+    "stress_daily":      Lens(_series_stress_daily,     ("stress_avg", "stress_max")),
+    "stress":            Lens(_series_stress,           ("stress_avg",)),
+    "steps_daily":       Lens(_series_steps_daily,      ("steps", "distance_m", "active_calories")),
+    "steps":             Lens(_series_steps,            ("steps",)),
+    "activity_summary":  Lens(_series_activity_summary, ("active_minutes", "exercise_calories", "exercise_duration")),
+    "exercise":          Lens(_series_exercise,         ("exercise_duration", "exercise_calories")),
+    "calories_daily":    Lens(_series_calories_daily,   ("calories_total", "calories_active", "calories_rest")),
+    "vitality_daily":    Lens(_series_vitality_daily,   ("vitality_score",)),
+    "movement_daily":    Lens(_series_movement_daily,   ("movement_active_minutes", "movement_intensity")),
+    "oxygen_saturation": Lens(_series_oxygen_saturation, ("oxygen_saturation",)),
+    "recovery_hr":       Lens(_series_recovery_hr,      ("recovery_hr",)),
 }
 
 def expand_metric_row(metric_row: Any) -> list[dict]:
@@ -245,54 +249,22 @@ def expand_metric_row(metric_row: Any) -> list[dict]:
 
     lens = LENSES.get(mt)
     if lens:
-        return lens(pv, row_value, row_unit)
+        return lens.expand(pv, row_value, row_unit)
 
     if row_value is None:
         return []
     return [{"series_key": mt, "value": row_value, "unit": row_unit}]
 
-_PRIMARY_SERIES = {
-    "blood_pressure": "bp_systolic",
-    "heart_rate_daily": "hr_resting",
-    "heart_rate": "hr_avg",
-    "sleep_daily": "sleep_total_minutes",
-    "sleep": "sleep_score",
-    "stress_daily": "stress_avg",
-    "stress": "stress_avg",
-    "steps_daily": "steps",
-    "steps": "steps",
-    "activity_summary": "active_minutes",
-    "exercise": "exercise_duration",
-    "calories_daily": "calories_total",
-    "vitality_daily": "vitality_score",
-    "movement_daily": "movement_active_minutes",
-    "oxygen_saturation": "oxygen_saturation",
-    "recovery_hr": "recovery_hr",
-}
-
 def primary_series_key(metric_type: str) -> str:
-    return _PRIMARY_SERIES.get(metric_type, metric_type)
+    lens = LENSES.get(metric_type)
+    return lens.series[0] if lens else metric_type
 
 def series_keys_for(metric_type: str) -> list[str]:
-    families = {
-        "blood_pressure":   ["bp_systolic", "bp_diastolic", "pulse"],
-        "heart_rate_daily": ["hr_resting", "hr_avg", "hr_min", "hr_max"],
-        "heart_rate":       ["hr_avg"],
-        "sleep_daily":      ["sleep_total_minutes", "sleep_deep", "sleep_rem", "sleep_light", "sleep_awake", "sleep_score", "sleep_efficiency"],
-        "sleep":            ["sleep_score", "sleep_efficiency", "sleep_total_minutes"],
-        "stress_daily":     ["stress_avg", "stress_max"],
-        "stress":           ["stress_avg"],
-        "steps_daily":      ["steps", "distance_m", "active_calories"],
-        "steps":            ["steps"],
-        "activity_summary": ["active_minutes", "exercise_calories", "exercise_duration"],
-        "exercise":         ["exercise_duration", "exercise_calories"],
-        "calories_daily":   ["calories_total", "calories_active", "calories_rest"],
-        "vitality_daily":   ["vitality_score"],
-        "movement_daily":   ["movement_active_minutes", "movement_intensity"],
-        "oxygen_saturation": ["oxygen_saturation"],
-        "recovery_hr":      ["recovery_hr"],
-    }
-    return families.get(metric_type, [metric_type])
+    lens = LENSES.get(metric_type)
+    return list(lens.series) if lens else [metric_type]
+
+def metric_types_for(key: str) -> list[str]:
+    return [key, *(mt for mt, lens in LENSES.items() if mt != key and key in lens.series)]
 
 SERIES_REGISTRY: dict[str, dict] = {
     "hr_resting":         {"category": "heart",    "label": "Resting HR",       "unit": "bpm",       "optimal": [50, 65],    "weight": 1.5, "direction": "lower_better",  "embed": True},
@@ -340,6 +312,7 @@ SERIES_REGISTRY: dict[str, dict] = {
     "oxygen_saturation": {"category": "body", "label": "SpO2",             "unit": "%",      "optimal": [95, 100], "weight": 1.0, "direction": "higher_better", "embed": True},
     "respiratory_rate":  {"category": "body", "label": "Respiratory Rate", "unit": "bpm",    "optimal": [12, 20],  "weight": 0.8, "direction": "lower_better",  "embed": True},
     "skin_temperature":  {"category": "body", "label": "Skin Temp",        "unit": "celsius","weight": 0.0,        "direction": "neutral",                       "embed": True},
+    "body_temperature":  {"category": "body", "label": "Body Temp",        "unit": "celsius","weight": 0.0,        "direction": "neutral",                       "embed": True},
 
     "vo2_max":                 {"category": "heart",    "label": "VO2 Max",  "unit": "mL/kg/min","optimal": [40, None], "clinical_bounds": [20, 60], "weight": 1.2, "direction": "higher_better", "embed": True},
     "recovery_hr":             {"category": "heart",    "label": "HR Recovery","unit": "bpm",    "optimal": [18, None], "clinical_bounds": [0, 60],  "weight": 1.2, "direction": "higher_better", "embed": True},
@@ -374,17 +347,21 @@ def get_series_clinical_bounds(series_key: str) -> tuple[float, float] | None:
 def get_series_embed(series_key: str) -> bool:
     return SERIES_REGISTRY.get(series_key, {}).get("embed", False)
 
+_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|–|—|to|and)\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+
 def parse_optimal_range(text: str | None) -> tuple[float | None, float | None] | None:
     if not text or not isinstance(text, str):
         return None
     nums = re.findall(r"\d+(?:\.\d+)?", text)
     if not nums:
         return None
-    vals = [float(n) for n in nums]
+    first = float(nums[0])
     if "<" in text or "≤" in text or "less than" in text.lower():
-        return (None, vals[0])
+        return (None, first)
     if ">" in text or "≥" in text or "greater than" in text.lower():
-        return (vals[0], None)
-    if len(vals) >= 2:
-        return (vals[0], vals[-1])
+        return (first, None)
+    span = _RANGE_RE.search(text)
+    if span:
+        lo, hi = float(span.group(1)), float(span.group(2))
+        return (min(lo, hi), max(lo, hi))
     return None

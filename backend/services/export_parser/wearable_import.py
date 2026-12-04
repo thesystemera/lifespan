@@ -1,8 +1,8 @@
 import asyncio
 import os
-import tempfile
 import time
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -19,19 +19,40 @@ from services.health_utils import extract_scalar_value
 
 settings = get_settings()
 
+ZipPredicate = Callable[[str], bool]
+
+def assert_zip_within_limits(entries: list[zipfile.ZipInfo]) -> None:
+    if len(entries) > settings.ZIP_MAX_MEMBERS:
+        raise ValueError(f"ZIP archive has too many files ({len(entries)} > {settings.ZIP_MAX_MEMBERS})")
+    total = sum(info.file_size for info in entries)
+    if total > settings.ZIP_MAX_UNCOMPRESSED_BYTES:
+        raise ValueError(
+            f"ZIP archive expands to {total / 1024 / 1024:.0f}MB, over the "
+            f"{settings.ZIP_MAX_UNCOMPRESSED_BYTES / 1024 / 1024:.0f}MB limit"
+        )
+
+def _zip_file_entries(zf: zipfile.ZipFile, predicate: ZipPredicate | None = None) -> list[zipfile.ZipInfo]:
+    entries = [info for info in zf.infolist() if not info.is_dir()]
+    if predicate is not None:
+        entries = [info for info in entries if predicate(info.filename)]
+    return entries
+
 def _extract_zip_worker(
     zip_path: str,
     dest: str,
     progress,
+    predicate: ZipPredicate | None,
 ) -> None:
     os.makedirs(dest, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
-        entries = [info for info in zf.infolist() if not info.is_dir()]
+        archive_total = len(zf.filelist)
+        entries = _zip_file_entries(zf, predicate)
+        assert_zip_within_limits(entries)
         total = len(entries)
-        progress("unpacking_started", {"path": dest, "total": total, "archive_total": len(zf.filelist)})
-        logger.upload("ZIP extract total=%d archive_total=%d dest=%s", total, len(zf.filelist), dest)
+        progress("unpacking_started", {"path": dest, "total": total, "archive_total": archive_total})
+        logger.upload("ZIP extract total=%d archive_total=%d dest=%s", total, archive_total, dest)
         if not entries:
-            progress("unzipped", {"path": dest, "current": 0, "total": 0, "archive_total": len(zf.filelist)})
+            progress("unzipped", {"path": dest, "current": 0, "total": 0, "archive_total": archive_total})
             return
 
         last_percent = -1
@@ -47,36 +68,36 @@ def _extract_zip_worker(
                     "path": dest,
                     "current": idx,
                     "total": total,
-                    "archive_total": len(zf.filelist),
+                    "archive_total": archive_total,
                     "current_file": os.path.basename(info.filename),
                 })
-        progress("unzipped", {"path": dest, "current": total, "total": total, "archive_total": len(zf.filelist)})
+        progress("unzipped", {"path": dest, "current": total, "total": total, "archive_total": archive_total})
 
 def _extract_zip_member_worker(
     zip_path: str,
     dest: str,
-    predicate,
+    predicate: ZipPredicate,
     progress,
 ) -> str:
     os.makedirs(dest, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
-        entries = [info for info in zf.infolist() if not info.is_dir()]
-        match = next((info for info in entries if predicate(info.filename)), None)
+        archive_total = len(zf.filelist)
+        match = next(iter(_zip_file_entries(zf, predicate)), None)
         if match is None:
             raise ValueError("No matching ZIP member found")
+        assert_zip_within_limits([match])
 
-        progress("unpacking_started", {"path": dest, "total": 1, "archive_total": len(zf.filelist)})
-        logger.upload("ZIP member extract entry=%s archive_total=%d dest=%s", match.filename, len(zf.filelist), dest)
-        zf.extract(match, dest)
-        extracted_path = os.path.join(dest, *match.filename.replace("\\", "/").split("/"))
+        progress("unpacking_started", {"path": dest, "total": 1, "archive_total": archive_total})
+        logger.upload("ZIP member extract entry=%s archive_total=%d dest=%s", match.filename, archive_total, dest)
+        extracted_path = zf.extract(match, dest)
         progress("unpacking_progress", {
             "path": dest,
             "current": 1,
             "total": 1,
-            "archive_total": len(zf.filelist),
+            "archive_total": archive_total,
             "current_file": os.path.basename(match.filename),
         })
-        progress("unzipped", {"path": dest, "current": 1, "total": 1, "archive_total": len(zf.filelist)})
+        progress("unzipped", {"path": dest, "current": 1, "total": 1, "archive_total": archive_total})
         return extracted_path
 
 async def extract_zip_with_progress(
@@ -84,6 +105,7 @@ async def extract_zip_with_progress(
     dest: str,
     emit=None,
     stages: list[dict] | None = None,
+    predicate: ZipPredicate | None = None,
 ) -> None:
     stages = stages if stages is not None else []
     queue: asyncio.Queue[tuple[str, dict] | None] = asyncio.Queue()
@@ -94,7 +116,7 @@ async def extract_zip_with_progress(
 
     def _run() -> None:
         try:
-            _extract_zip_worker(zip_path, dest, _progress)
+            _extract_zip_worker(zip_path, dest, _progress, predicate)
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
@@ -210,11 +232,6 @@ def metric_date_range(metric_rows: list[dict[str, Any]]) -> dict[str, str] | Non
         "from": min(dates).isoformat(),
         "to": max(dates).isoformat(),
     }
-
-def write_temp_upload(content: bytes, suffix: str) -> str:
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        tmp.write(content)
-        return tmp.name
 
 async def emit_import_stage(emit, stages: list[dict], stage: str, detail: dict | None = None):
     stages.append({"stage": stage, **(detail or {})})

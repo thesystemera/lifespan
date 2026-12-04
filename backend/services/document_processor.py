@@ -1,11 +1,8 @@
-import json
 import re
 from typing import Any, Callable
 
 import httpx
 from google.genai.errors import APIError
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
 from services.llm_service import (
@@ -16,8 +13,6 @@ from services.llm_service import (
     reset_llm_activity_callback,
     set_llm_activity_callback,
 )
-from models.integration import EmailArchive
-from models.document import HealthDocument
 from services import logger
 from services.document_schemas import (
     build_extraction_prompt,
@@ -29,7 +24,7 @@ from services.document_extraction_tool_loop import recover_tool_extraction
 from services.health_utils import parse_optional_float, parse_optional_int
 settings = get_settings()
 
-def _empty_extraction(reason: str, raw: str | None = None) -> dict[str, Any]:
+def empty_extraction(reason: str, raw: str | None = None) -> dict[str, Any]:
     data = {
         "document_category": "other",
         "document_categories": ["other"],
@@ -48,8 +43,10 @@ def _empty_extraction(reason: str, raw: str | None = None) -> dict[str, Any]:
     return data
 
 def _parse_extraction_response(text: str | None) -> dict[str, Any]:
-    fallback = _empty_extraction("Empty response" if not text else "Failed to parse JSON", text)
+    fallback = empty_extraction("Empty response" if not text else "Failed to parse JSON", text)
     data = parse_llm_json(text, default=fallback)
+    if not isinstance(data, dict):
+        data = empty_extraction("Response was not a JSON object", text)
     if data.get("_error"):
         logger.extract(
             "extraction parse issue: %s detail=%s context=%s",
@@ -78,43 +75,6 @@ def _log_extraction_result(label: str, data: dict[str, Any]) -> None:
         data.get("_error"),
         _entity_counts(data),
     )
-
-def _build_few_shot_examples(examples: list[dict]) -> str:
-    if not examples:
-        return ""
-    parts = []
-    for i, ex in enumerate(examples[:3], 1):
-        parts.append(f"### Example {i} ({ex.get('document_category', 'unknown')})")
-        parts.append(json.dumps(ex, indent=2, default=str))
-    return "\n\n".join(parts)
-
-async def _fetch_prior_examples(db: AsyncSession, user_id: str, category: str | None = None, limit: int = 3) -> list[dict]:
-    examples = []
-
-    email_query = select(EmailArchive).where(
-        EmailArchive.user_id == user_id,
-        EmailArchive.ai_extracted.is_not(None),
-    )
-    if category:
-        email_query = email_query.where(EmailArchive.ai_extracted["document_category"].as_string() == category)
-    email_query = email_query.order_by(EmailArchive.ai_processed_at.desc()).limit(limit)
-    email_result = await db.execute(email_query)
-    for row in email_result.scalars().all():
-        examples.append(row.ai_extracted)
-
-    doc_query = select(HealthDocument).where(
-        HealthDocument.user_id == user_id,
-        HealthDocument.document_type != "scratchpad",
-        HealthDocument.extracted_data.is_not(None),
-    )
-    if category:
-        doc_query = doc_query.where(HealthDocument.extracted_data["document_category"].as_string() == category)
-    doc_query = doc_query.order_by(HealthDocument.created_at.desc()).limit(limit)
-    doc_result = await db.execute(doc_query)
-    for row in doc_result.scalars().all():
-        examples.append(row.extracted_data)
-
-    return examples[:limit]
 
 def _dose_to_mg(*values: Any) -> float | None:
     for value in values:
@@ -198,15 +158,10 @@ async def process_multimodal(
     images: list[tuple[bytes, str]],
     pdfs: list[tuple[bytes, str]],
     user_id: str,
-    db: AsyncSession,
-    prior_category: str | None = None,
     on_llm_activity: Callable[[dict], Any] | None = None,
     on_tool_start: Callable[[list[dict]], Any] | None = None,
     on_tool_end: Callable[[list[dict]], Any] | None = None,
 ) -> dict[str, Any]:
-    examples = await _fetch_prior_examples(db, user_id, prior_category)
-
-    few_shot = _build_few_shot_examples(examples)
     system_prompt = build_extraction_prompt()
     cached = await get_system_cache("LLM_EXTRACTION", system_prompt, task=LLMTask.DOC_EXTRACT_MULTIMODAL.value)
 
@@ -225,8 +180,6 @@ async def process_multimodal(
     )
     if text:
         doc_prompt += "\n\n### Text\n\n" + text[:80_000]
-    if few_shot:
-        doc_prompt = f"## Prior Examples (use as guidance)\n{few_shot}\n\n" + doc_prompt
 
     logger.extract("multimodal extraction request — text_len=%d images=%d pdfs=%d", text_len, len(images), len(pdfs))
     token = set_llm_activity_callback(on_llm_activity) if on_llm_activity else None

@@ -1,6 +1,5 @@
 import { Package } from 'lucide-react'
-import { Tile } from '../design-language/Tile'
-import HealthGauge from '../design-language/HealthGauge'
+import ScorecardCard from '../components/ScorecardCard'
 import SignalBadge from '../design-language/SignalBadge'
 import { getCategory } from '../design-language/theme'
 import TrackedItemPage from '../design-language/TrackedItemPage'
@@ -13,6 +12,11 @@ import {
   trackedFormToPayload,
   trackedItemToForm,
 } from '../design-language/TrackedFields'
+
+const supplementFields = [...PRODUCT_FIELD_KEYS, 'delivery_format', 'notes']
+const supplementFieldOverrides = {
+  form: { placeholder: 'Form (e.g. MK-7, glycinate)' },
+}
 
 function supplyLabel(supply, quantity) {
   if (supply?.status === 'out') return 'Ran out'
@@ -75,32 +79,18 @@ const domain = {
   protocolType: 'stack_protocol',
   protocolLabel: 'Stack Protocol',
   protocolHint: 'Daily supplement routine optimised for timing, absorption, and least-effort compliance.',
-  defaultForm: buildTrackedFormDefaults('supplement_name', [...PRODUCT_FIELD_KEYS, 'delivery_format', 'notes'], {
-    form: { placeholder: 'Form (e.g. MK-7, glycinate)' },
-  }),
-  formToPayload: (form) => trackedFormToPayload('supplement_name', form, [...PRODUCT_FIELD_KEYS, 'delivery_format', 'notes']),
-  itemToForm: (s) => trackedItemToForm('supplement_name', s, [...PRODUCT_FIELD_KEYS, 'delivery_format', 'notes']),
+  defaultForm: buildTrackedFormDefaults('supplement_name', supplementFields, supplementFieldOverrides),
+  formToPayload: (form) => trackedFormToPayload('supplement_name', form, supplementFields),
+  itemToForm: (s) => trackedItemToForm('supplement_name', s, supplementFields, 'supplement_name', supplementFieldOverrides),
   renderFormFields: ({ form, setForm }) => renderTrackedFields({
     form,
     setForm,
-    fieldKeys: [...PRODUCT_FIELD_KEYS, 'delivery_format'],
-    overrides: { form: { placeholder: 'Form (e.g. MK-7, glycinate)' } },
+    fieldKeys: supplementFields,
+    overrides: supplementFieldOverrides,
   }),
   renderHeaderCard: ({ card }) => (
     card?.active_count > 0 ? (
-      <Tile width="half" height="tall" category="body" className="tracked-card">
-        <div className="stack-gauge-wrap">
-          <HealthGauge
-            title="Stack Evidence Score"
-            titleIcon={getCategory('stack').icon}
-            pct={card.score}
-            label={card.label || ''}
-            sublabel={`${card.researched_count ?? 0}/${card.active_count ?? 0} researched`}
-            size="large"
-            confidence={card.confidence}
-          />
-        </div>
-      </Tile>
+      <ScorecardCard kind="stack" data={card} className="tracked-card" />
     ) : null
   ),
   renderItemMeta: (s) => (

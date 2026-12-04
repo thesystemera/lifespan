@@ -6,13 +6,21 @@ import threading
 import re
 import asyncio
 import numpy as np
-import torch
 from annoy import AnnoyIndex
 from sentence_transformers import SentenceTransformer
 from core.config import get_settings
+from core.gpu import torch_device
 from services import logger
 
 settings = get_settings()
+
+_SCHEMA_COLUMNS = ("emoji TEXT", "sequence_group TEXT", "sequence_index INTEGER")
+_migrated_domains: set[str] = set()
+_migrate_lock = threading.Lock()
+
+def _resolve_future(future, result):
+    if not future.done():
+        future.set_result(result)
 
 class VectorService:
     def __init__(self, embed_model=None):
@@ -20,8 +28,8 @@ class VectorService:
             self.model = embed_model
             logger.vector("VectorService: using shared embed model")
         else:
-            logger.vector("VectorService: loading %s on %s...", settings.VOICE_EMBED_MODEL, torch.device("cuda"))
-            self.model = SentenceTransformer(settings.VOICE_EMBED_MODEL, device=str(torch.device('cuda')))
+            logger.vector("VectorService: loading %s on %s...", settings.VOICE_EMBED_MODEL, torch_device())
+            self.model = SentenceTransformer(settings.VOICE_EMBED_MODEL, device=torch_device())
             self.model.eval()
 
         self.indices = {}
@@ -35,7 +43,7 @@ class VectorService:
 
         per_domain = ", ".join(f"{d}={self.indices[d].get_n_items()}" for d in settings.VOICE_DOMAINS)
         total = sum(i.get_n_items() for i in self.indices.values())
-        logger.vector("VectorService: GPU OK (%d items across %d domains - %s).", total, len(settings.VOICE_DOMAINS), per_domain)
+        logger.vector("VectorService: ready (%d items across %d domains - %s).", total, len(settings.VOICE_DOMAINS), per_domain)
 
         self._rng = random.Random()
         self._new_embeddings_log = {}
@@ -96,25 +104,24 @@ class VectorService:
         if not os.path.exists(db_path) and not create:
             return None
         conn = sqlite3.connect(db_path)
-        c = conn.cursor()
         table_name = f"{domain}_embeddings"
         if create:
-            c.execute(
+            conn.execute(
                 f'''CREATE TABLE IF NOT EXISTS {table_name} (
                     filename TEXT PRIMARY KEY, title TEXT, description TEXT, embedding BLOB,
                     emoji TEXT, sequence_group TEXT, sequence_index INTEGER
                 )'''
             )
-        for column_sql in (
-            f"ALTER TABLE {table_name} ADD COLUMN emoji TEXT",
-            f"ALTER TABLE {table_name} ADD COLUMN sequence_group TEXT",
-            f"ALTER TABLE {table_name} ADD COLUMN sequence_index INTEGER",
-        ):
-            try:
-                c.execute(column_sql)
-            except sqlite3.OperationalError:
-                pass
-        conn.commit()
+            conn.commit()
+        if domain not in _migrated_domains:
+            with _migrate_lock:
+                existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table_name})")}
+                if existing:
+                    for column_sql in _SCHEMA_COLUMNS:
+                        if column_sql.split()[0] not in existing:
+                            conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_sql}")
+                    conn.commit()
+                    _migrated_domains.add(domain)
         return conn
 
     def save_embedding(self, filename: str, title: str, description: str, domain: str,
@@ -151,20 +158,26 @@ class VectorService:
             seq_suffix = f" seq={sequence_group}:{sequence_index}" if sequence_group is not None else ""
             logger.vector("%s: embedded %s -> %s%s", domain, logger.preview(title, limit=40),
                           logger.preview(description, limit=40), seq_suffix)
-        except (OSError, ValueError, RuntimeError) as e:
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as e:
             logger.error("vector embed failed (%s): %s", domain, e)
 
     def delete_embedding(self, filename: str, domain: str):
-        conn = self._get_db_conn(domain)
+        with self._log_lock:
+            domain_log = self._new_embeddings_log.get(domain)
+            if domain_log:
+                self._new_embeddings_log[domain] = [entry for entry in domain_log if entry[0] != filename]
+        try:
+            conn = self._get_db_conn(domain)
+        except sqlite3.Error:
+            return
         if not conn:
             return
         try:
-            c = conn.cursor()
             table_name = f"{domain}_embeddings"
-            c.execute(f"DELETE FROM {table_name} WHERE filename = ?", (filename,))
+            conn.execute(f"DELETE FROM {table_name} WHERE filename = ?", (filename,))
             conn.commit()
             logger.vector("%s: deleted stale embedding %s", domain, filename)
-        except (sqlite3.OperationalError, sqlite3.DatabaseError):
+        except sqlite3.Error:
             pass
         finally:
             conn.close()
@@ -197,8 +210,7 @@ class VectorService:
             logger.vector("purge complete: %d dead embedding(s) across all domains", total_deleted)
 
     async def query(self, text, domain, top_n=5, threshold=0.0, force_best=False):
-        loop = asyncio.get_event_loop()
-        future = loop.create_future()
+        future = asyncio.get_running_loop().create_future()
         self._request_queue.put((text, domain, top_n, threshold, force_best, future))
         return await future
 
@@ -225,15 +237,17 @@ class VectorService:
                     best_miss = None
                     conn = self._get_db_conn(domain) if item_ids else None
                     if conn:
-                        c = conn.cursor()
                         table_name = f"{domain}_embeddings"
-                        for item_id in item_ids:
-                            c.execute(
+                        placeholders = ",".join("?" * len(item_ids))
+                        try:
+                            rows = conn.execute(
                                 f"SELECT filename, title, description, emoji, embedding, sequence_group, sequence_index "
-                                f"FROM {table_name} WHERE rowid = ?",
-                                (item_id + 1,),
-                            )
-                            row = c.fetchone()
+                                f"FROM {table_name} WHERE rowid IN ({placeholders})",
+                                [item_id + 1 for item_id in item_ids],
+                            ).fetchall()
+                        finally:
+                            conn.close()
+                        for row in rows:
                             if row:
                                 filename, title, description, emoji, embedding_bytes, seq_group, seq_index = row
                                 title = title or os.path.basename(filename)
@@ -250,7 +264,6 @@ class VectorService:
 
                                 if best_miss is None or similarity > best_miss[3]:
                                     best_miss = result_row
-                        conn.close()
 
                     with self._log_lock:
                         for log_entry in self._new_embeddings_log.get(domain, []):
@@ -289,14 +302,13 @@ class VectorService:
                             domain, logger.preview(text, limit=60), logger.preview(matched_text, limit=60),
                             emoji, top[3], len(result),
                         )
-            except (OSError, ValueError, RuntimeError) as e:
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as e:
                 logger.error("vector query failed (%s): %s", domain, e)
                 result = []
 
-            if not future.done():
-                loop = future.get_loop()
-                if loop.is_running():
-                    loop.call_soon_threadsafe(future.set_result, result)
+            loop = future.get_loop()
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_resolve_future, future, result)
 
     async def render_paralanguage_emojis(self, text: str) -> str:
         tags = [(m.start(), m.end(), m.group(1).strip()) for m in re.finditer(r'~([^~\n]+)~', text)]

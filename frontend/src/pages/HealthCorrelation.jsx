@@ -1,15 +1,15 @@
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import {
   LineChart, Line, XAxis, YAxis,
   CartesianGrid, Customized, ReferenceLine, Tooltip,
 } from 'recharts'
-import { Gauge, Zap } from 'lucide-react'
+import { CalendarDays, Gauge, Spline, Zap } from 'lucide-react'
 import { logger } from '../services/logger'
 import api, { extractApiError } from '../services/api'
 import { useDataVersion } from '../context/ProcessingContext'
-import { getCategoryIcon, getCategoryColor, getCategory, CHART, CHART_MARGIN, CHART_TICK, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS, CORRELATION_SERIES_COLORS, VALENCE_COLORS } from '../design-language/theme'
-import ChipSelector from '../design-language/ChipSelector'
-import ChartSection, { chartTooltipProps, ChartViewport } from '../design-language/ChartShell'
+import { getCategoryIcon, getCategoryColor, getCategory, CHART, CHART_MARGIN, CHART_TICK, CORRELATION_COLORS, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS, VALENCE_COLORS } from '../design-language/theme'
+import StepSelector from '../design-language/StepSelector'
+import ChartSection, { chartTooltipProps, ChartViewport, timeXAxisProps } from '../design-language/ChartShell'
 import ToggleLegend from '../design-language/ToggleLegend'
 import PageShell from '../components/PageShell'
 import LoadingState from '../design-language/LoadingState'
@@ -18,15 +18,30 @@ import ErrorState from '../design-language/ErrorState'
 
 
 
-function anomalyFlagText(detail) {
-  const key = detail?.key || ''
-  const label = detail?.label || key.replace(/_/g, ' ')
-  const movement = detail?.movement ? ` ${detail.movement}` : ''
-  const percentile = detail?.norm?.percentile
-  const context = percentile != null
-    ? `${Math.round(percentile)}th pct`
-    : detail?.interpretation
-  return context ? `${label}${movement} - ${context}` : `${label}${movement}`
+function shade(hex, amt) {
+  const h = (hex || '#888888').replace('#', '')
+  let r = parseInt(h.slice(0, 2), 16)
+  let g = parseInt(h.slice(2, 4), 16)
+  let b = parseInt(h.slice(4, 6), 16)
+  if (amt >= 0) {
+    r += (255 - r) * amt; g += (255 - g) * amt; b += (255 - b) * amt
+  } else {
+    const k = 1 + amt; r *= k; g *= k; b *= k
+  }
+  const hx = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')
+  return `#${hx(r)}${hx(g)}${hx(b)}`
+}
+
+function anomalyChartLabel(a) {
+  const details = a?.flag_details?.length
+    ? a.flag_details
+    : (a?.flags || []).map((f) => ({ key: f }))
+  if (!details.length) return ''
+  const arrow = (m) => (m === 'rise' ? '↑' : m === 'decline' ? '↓' : '')
+  const first = details[0]
+  const label = first.label || (first.key || '').replace(/_/g, ' ')
+  const extra = details.length > 1 ? ` +${details.length - 1}` : ''
+  return `${label} ${arrow(first.movement)}${extra}`.trim()
 }
 
 
@@ -42,16 +57,21 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
   const [error, setError] = useState('')
   const [anomalies, setAnomalies] = useState(null)
   const [showAnomaly, setShowAnomaly] = useState(false)
+  const [openCats, setOpenCats] = useState({})
   const correlationVersion = useDataVersion(['metrics', 'documents', 'correlation', 'norms'])
+  const loadRequest = useRef(0)
 
   const load = useCallback(async () => {
+    const requestId = ++loadRequest.current
     setLoading(true)
+    setError('')
     try {
       const [corrRes, tlRes, anomRes] = await Promise.all([
         api.get('/health/metrics/correlation', { params: { days, smooth } }),
         api.get('/documents/timeline', { params: { days } }),
         api.get('/health/metrics/anomalies', { params: { days } }),
       ])
+      if (requestId !== loadRequest.current) return
       const d = corrRes.data
       setData(d)
       const allTypes = Object.keys(d.metrics || {})
@@ -61,7 +81,6 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
         return next
       })
 
-      // Build doc toggles from actual categories in timeline
       const tl = tlRes.data
       setTimeline(tl)
       setAnomalies(anomRes?.data || null)
@@ -73,12 +92,13 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
         return next
       })
     } catch (err) {
+      if (requestId !== loadRequest.current) return
       logger.error('Failed to load correlation data', err)
       setData(null)
       setTimeline(null)
       setError(extractApiError(err, 'Failed to load correlation data.'))
     } finally {
-      setLoading(false)
+      if (requestId === loadRequest.current) setLoading(false)
     }
   }, [days, smooth])
 
@@ -103,16 +123,19 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
     })
 
     if (hasScoreData) {
+      const scoreSeries = visible.map(([, info]) => ({
+        weight: info.weight ?? 1,
+        byDate: new Map((info.daily || []).map((p) => [p.date, p])),
+      }))
       const rawComposite = []
       Object.keys(dateMap).sort().forEach((d) => {
         let weightedSum = 0
         let totalWeight = 0
-        visible.forEach(([_mt, info]) => {
-          const pt = info.daily?.find((p) => p.date === d)
+        scoreSeries.forEach(({ weight, byDate }) => {
+          const pt = byDate.get(d)
           if (pt?.score != null) {
-            const w = info.weight ?? 1
-            weightedSum += pt.score * w
-            totalWeight += w
+            weightedSum += pt.score * weight
+            totalWeight += weight
           }
         })
         if (totalWeight > 0) {
@@ -151,16 +174,36 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
       })
     }
 
-    return Object.values(dateMap).sort(
-      (a, b) => new Date(a.date) - new Date(b.date),
-    )
+    return Object.values(dateMap).sort((a, b) => String(a.date).localeCompare(String(b.date)))
   }, [data, toggled, smooth, showAnomaly, anomalies])
+
+  const xAxisProps = useMemo(() => timeXAxisProps(chartData), [chartData])
 
 
   const metricTypes = useMemo(
     () => Object.keys(data?.metrics || {}),
     [data],
   )
+
+  const seriesColors = useMemo(() => {
+    if (!data?.metrics) return {}
+    const groups = {}
+    metricTypes.forEach((mt) => {
+      const cat = data.metrics[mt]?.category || 'body'
+      if (!groups[cat]) groups[cat] = []
+      groups[cat].push(mt)
+    })
+    const out = {}
+    Object.entries(groups).forEach(([cat, list]) => {
+      const base = getCategory(cat).color
+      const n = list.length
+      list.forEach((mt, i) => {
+        const offset = n > 1 ? ((i / (n - 1)) - 0.5) * 0.85 : 0
+        out[mt] = shade(base, offset)
+      })
+    })
+    return out
+  }, [data, metricTypes])
 
   const rugClusters = useMemo(() => {
     if (!timeline?.events?.length) return []
@@ -198,8 +241,8 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
         <ChartSection
           title="Correlation"
           controls={<>
-            <ChipSelector options={DATE_RANGE_OPTIONS} value={days} onChange={setDays} />
-            <ChipSelector options={SMOOTH_OPTIONS} value={smooth} onChange={setSmooth} />
+            <StepSelector options={DATE_RANGE_OPTIONS} value={days} onChange={setDays} icon={CalendarDays} />
+            <StepSelector options={SMOOTH_OPTIONS} value={smooth} onChange={setSmooth} icon={Spline} />
           </>}
         >
           <div>
@@ -213,15 +256,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                 <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
                 <XAxis
                   dataKey="date"
-                  tick={CHART_TICK}
-                  tickFormatter={(d) => {
-                    const parts = d.split('-')
-                    const month = parseInt(parts[1], 10)
-                    if (month === 1) return parts[0]
-                    return ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-                            'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][month]
-                  }}
-                  interval="preserveStartEnd"
+                  {...xAxisProps}
                 />
                 <YAxis
                   domain={[0, 100]}
@@ -241,7 +276,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                   type="monotone"
                   dataKey="_composite"
                   name="Lifespan Score"
-                  stroke="#ffffff"
+                  stroke={CORRELATION_COLORS.score}
                   strokeWidth={3}
                   dot={false}
                   connectNulls
@@ -252,20 +287,20 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                     type="monotone"
                     dataKey="_anomaly"
                     name="Pattern Shift"
-                    stroke="#c084fc"
+                    stroke={CORRELATION_COLORS.anomaly}
                     strokeWidth={3}
                     dot={false}
                     connectNulls
                   />
                 )}
 
-                {metricTypes.filter((mt) => toggled[mt]).map((mt, i) => (
+                {metricTypes.filter((mt) => toggled[mt]).map((mt) => (
                   <Line
                     key={mt}
                     type="monotone"
                     dataKey={mt}
                     name={mt}
-                    stroke={CORRELATION_SERIES_COLORS[i % CORRELATION_SERIES_COLORS.length]}
+                    stroke={seriesColors[mt] || getCategory(data?.metrics?.[mt]?.category || mt).color}
                     strokeWidth={1}
                     strokeOpacity={0.35}
                     dot={false}
@@ -273,23 +308,41 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                   />
                 ))}
 
-                {showAnomaly && anomalies?.anomalies?.map((a) => (
-                  <ReferenceLine
-                    key={a.week_start}
-                    x={a.week_start}
-                    stroke={VALENCE_COLORS[a.valence] || VALENCE_COLORS.neutral}
-                    strokeWidth={1}
-                    strokeOpacity={0.45}
-                    strokeDasharray="3 3"
-                  />
-                ))}
+                {showAnomaly && anomalies?.anomalies?.map((a) => {
+                  const color = VALENCE_COLORS[a.valence] || VALENCE_COLORS.neutral
+                  const text = anomalyChartLabel(a)
+                  return (
+                    <ReferenceLine
+                      key={a.week_start}
+                      x={a.week_start}
+                      stroke={color}
+                      strokeWidth={1}
+                      strokeOpacity={0.45}
+                      strokeDasharray="3 3"
+                      label={text ? (props) => {
+                        const { x, y } = props.viewBox
+                        const lx = x + 3
+                        const ly = y + 6
+                        return (
+                          <text
+                            x={lx}
+                            y={ly}
+                            fill={color}
+                            fontSize={9}
+                            textAnchor="start"
+                            transform={`rotate(90, ${lx}, ${ly})`}
+                          >
+                            {text}
+                          </text>
+                        )
+                      } : undefined}
+                    />
+                  )
+                })}
 
                 <Customized component={({ xAxisMap: _xAxisMap, offset, width }) => {
                   if (!width || !rugClusters.length) return null
 
-                  // Calculate x manually from date range so we handle dates
-                  // that fall between chart data points (xScale only knows
-                  // about dates present in the chartData domain).
                   const dates = chartData.map((d) => d.date).sort()
                   const firstTs = new Date(dates[0]).getTime()
                   const lastTs = new Date(dates[dates.length - 1]).getTime()
@@ -313,7 +366,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                         const display = events.slice(0, maxIcons)
                         const overflow = events.length - maxIcons
                         const iconSize = 10
-                        const dotY = offset.top - 10  // icons sit above the plot area
+                        const dotY = offset.top - 10
 
                         return (
                           <g
@@ -353,7 +406,7 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
                                 x={plotX + 9}
                                 y={dotY - 4}
                                 fontSize={8}
-                                fill="#94a3b8"
+                                fill={CHART.tickFill}
                               >
                                 +{overflow}
                               </text>
@@ -397,30 +450,65 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
           </div>
 
           <ToggleLegend items={[
-            { key: 'score', icon: Gauge, tooltip: 'Lifespan Score — weighted composite of all visible metrics (0–100)', color: '#ffffff', checked: true, onChange: () => {} },
+            { key: 'score', icon: Gauge, label: 'Score', tooltip: 'Lifespan Score — weighted composite of all visible metrics (0–100)', color: CORRELATION_COLORS.score, checked: true, onChange: () => {} },
             ...(anomalies?.ready ? [{
               key: 'anomaly',
               icon: Zap,
+              label: 'Pattern Shift',
               tooltip: 'Pattern Shift — detects weeks where your metrics deviate from your personal baseline',
-              color: '#c084fc',
+              color: CORRELATION_COLORS.anomaly,
               checked: showAnomaly,
               onChange: (v) => setShowAnomaly(v),
             }] : []),
-            ...metricTypes.map((mt, i) => {
-              const catMeta = getCategory(data?.metrics?.[mt]?.category || mt)
-              const CatIcon = catMeta?.icon
-              const metricLabel = data?.metrics?.[mt]?.label || mt
-              const tooltip = catMeta ? `${metricLabel}  ·  ${catMeta.label}` : metricLabel
-              return {
-                key: mt,
-                icon: CatIcon,
-                tooltip,
-                color: CORRELATION_SERIES_COLORS[i % CORRELATION_SERIES_COLORS.length],
-                checked: toggled[mt] || false,
-                onChange: (v) => setToggled((p) => ({ ...p, [mt]: v })),
-              }
-            }),
           ]} />
+
+          <ToggleLegend items={(() => {
+            const grouped = {}
+            metricTypes.forEach((mt) => {
+              const cat = data?.metrics?.[mt]?.category || 'body'
+              if (!grouped[cat]) grouped[cat] = []
+              grouped[cat].push(mt)
+            })
+            const out = []
+            Object.keys(grouped).forEach((cat) => {
+              const catMeta = getCategory(cat)
+              const list = grouped[cat]
+              const anyChecked = list.some((mt) => toggled[mt])
+              const isOpen = !!openCats[cat]
+              out.push({
+                key: `g-${cat}`,
+                icon: catMeta.icon,
+                label: catMeta.label,
+                color: catMeta.color,
+                checked: anyChecked,
+                onChange: () => {
+                  const target = !anyChecked
+                  const next = {}
+                  list.forEach((mt) => { next[mt] = target })
+                  setToggled((p) => ({ ...p, ...next }))
+                },
+                tooltip: `${catMeta.label} · ${list.length} series`,
+                expandable: true,
+                expanded: isOpen,
+                onExpand: () => setOpenCats((p) => ({ ...p, [cat]: !p[cat] })),
+              })
+              if (isOpen) {
+                list.forEach((mt) => {
+                  out.push({
+                    key: `i-${mt}`,
+                    icon: catMeta.icon,
+                    label: data?.metrics?.[mt]?.label || mt,
+                    color: seriesColors[mt] || catMeta.color,
+                    checked: toggled[mt] || false,
+                    onChange: (v) => setToggled((p) => ({ ...p, [mt]: v })),
+                    tooltip: `${data?.metrics?.[mt]?.label || mt} · ${catMeta.label}`,
+                    enter: true,
+                  })
+                })
+              }
+            })
+            return out
+          })()} />
 
           {docCategories.length > 0 && (
             <ToggleLegend items={docCategories.map((cat) => {
@@ -438,24 +526,6 @@ export default function HealthCorrelation({ embedded, onDocumentClick }) {
           )}
         </div>
         </ChartSection>
-      )}
-
-      {anomalies && anomalies.anomalies?.length > 0 && anomalies.ready && (
-        <div style={{ marginTop: '0.75rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Pattern Anomalies</span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
-            {anomalies.anomalies.slice(0, 5).map(a => (
-              <div key={a.week_start} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                <span style={{ minWidth: '5.5rem', color: 'var(--text)' }}>{a.week_start}</span>
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: VALENCE_COLORS[a.valence] || VALENCE_COLORS.neutral }} />
-                <span>{(a.flag_details?.length ? a.flag_details : (a.flags || []).map(f => ({ key: f }))).map(anomalyFlagText).join(', ')}</span>
-                {a.similar_to_week && <span style={{ color: 'var(--text-muted)', marginLeft: 'auto' }}>Matches {a.similar_to_week}</span>}
-              </div>
-            ))}
-          </div>
-        </div>
       )}
     </>
   )

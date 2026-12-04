@@ -1,7 +1,8 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.database import get_db
@@ -19,22 +20,18 @@ from services.integration_helpers import (
     disconnect_integration_for_user,
     get_user_integration,
     integration_status,
+    oauth_browser_binding,
 )
 from services.boss_conversations import start_boss_conversation
 
 router = APIRouter(prefix="/integrations/drive", tags=["drive"])
 
 @router.get("/connect")
-async def drive_connect(current_user: User = Depends(get_current_user)):
-    settings = get_settings()
-    auth_url, _ = google_oauth.get_authorization_url(DRIVE_SCOPES,
-        state=google_oauth.state_for_provider("drive", current_user.id),
-        redirect_uri=settings.DRIVE_REDIRECT_URI,
-    )
-    return {"authorization_url": auth_url}
+async def drive_connect(response: Response, current_user: User = Depends(get_current_user)):
+    return google_oauth.start_authorization("drive", DRIVE_SCOPES, get_settings().DRIVE_REDIRECT_URI, current_user.id, response)
 
 @router.get("/callback")
-async def drive_callback(code: str, state: str, db: AsyncSession = Depends(get_db)):
+async def drive_callback(request: Request, code: str, state: str, db: AsyncSession = Depends(get_db)):
     return await google_oauth.handle_callback(
         db,
         provider="drive",
@@ -42,6 +39,7 @@ async def drive_callback(code: str, state: str, db: AsyncSession = Depends(get_d
         redirect_uri=get_settings().DRIVE_REDIRECT_URI,
         code=code,
         state=state,
+        binding=oauth_browser_binding(request, "drive"),
         error_prefix="Drive OAuth failed",
         on_first_connect=lambda db, user_id: start_boss_conversation(db, user_id, "drive"),
     )
@@ -91,7 +89,7 @@ async def drive_sync(
     if not integration or not integration.access_token_encrypted:
         raise HTTPException(status_code=400, detail="Drive integration not found")
 
-    access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integration, DRIVE_SCOPES)
+    access_token, refresh_token = await google_oauth.fresh_tokens_or_409(db, integration, DRIVE_SCOPES)
 
     sync_result = await start_integrations_drive_sync(str(current_user.id), access_token, refresh_token, db, str(integration.id))
     return {"status": "ok", **sync_result}
@@ -109,17 +107,31 @@ async def list_drive_profiles(current_user: User = Depends(get_current_user), db
 
 @router.post("/search-profiles")
 async def create_drive_profile(data: dict, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    duplicate_detail = "A Drive search with this query and folder already exists"
+    query = data.get("query", "")
+    folder_id = data.get("folder_id") or None
+    duplicate = await db.execute(select(DriveSearchProfile.id).where(
+        DriveSearchProfile.user_id == current_user.id,
+        DriveSearchProfile.query == query,
+        DriveSearchProfile.folder_id.is_not_distinct_from(folder_id),
+    ))
+    if duplicate.first():
+        raise HTTPException(status_code=409, detail=duplicate_detail)
     profile = DriveSearchProfile(
         user_id=current_user.id,
-        display_name=data.get("display_name") or data.get("query", ""),
-        query=data.get("query", ""),
-        folder_id=data.get("folder_id"),
+        display_name=data.get("display_name") or query,
+        query=query,
+        folder_id=folder_id,
         folder_name=data.get("folder_name"),
         full_text=bool(data.get("full_text", False)),
         is_active=data.get("is_active", True),
     )
     db.add(profile)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as e:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=duplicate_detail) from e
     await db.refresh(profile)
     return profile
 
@@ -139,7 +151,7 @@ async def delete_drive_profile(profile_id: uuid.UUID, current_user: User = Depen
 @router.get("/folders")
 async def list_drive_folders(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     integration = await _get_active_drive(current_user, db)
-    access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integration, DRIVE_SCOPES)
+    access_token, refresh_token = await google_oauth.fresh_tokens_or_409(db, integration, DRIVE_SCOPES)
     credentials = google_oauth.credentials_from_tokens(access_token, refresh_token, DRIVE_SCOPES)
     client = DriveClient(credentials)
     try:
@@ -153,7 +165,7 @@ async def list_drive_files(current_user: User = Depends(get_current_user), db: A
     result = await db.execute(
         select(HealthDocument).where(
             HealthDocument.user_id == current_user.id,
-            HealthDocument.extracted_data["_drive_file_id"].astext.isnot(None),
+            HealthDocument.external_id.startswith("drive:"),
         ).order_by(HealthDocument.recorded_at.desc()).limit(100)
     )
     rows = result.scalars().all()

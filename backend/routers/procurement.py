@@ -1,6 +1,7 @@
 from typing import Any
 from uuid import uuid4
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -14,6 +15,7 @@ from services import logger
 from models.user import User
 from routers.auth import RateLimiter, get_current_user
 from services.progress_hub import ProgressTracker, emit_data_changed, make_group_key
+from services.procurement.common import provider_error_status
 from services.procurement import (
     ProductCriteria,
     RANKING_MODE_PATTERN,
@@ -76,7 +78,7 @@ def _make_procurement_progress(user_id: str, title: str):
             total = max(1, int(event.get("total") or 1))
             index = max(1, int(event.get("index") or 1))
             percent = min(90, 8 + round(((index - 1) / total) * 72))
-            await stage(f"Cataloging {event.get('supplement_name') or 'stack item'} ({index}/{total})", percent=percent, detail=event)
+            await stage(f"Cataloging {event.get('item_name') or 'stack item'} ({index}/{total})", percent=percent, detail=event)
             return
         if event_type == "search_start":
             await stage(f"Opening catalog for {event.get('query') or 'query'}", percent=6, detail=event)
@@ -184,7 +186,11 @@ async def get_procurement_product_detail(
         provider_impl = get_provider(provider)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return await get_product_detail(db, provider_product_id, locale_from_user(current_user, locale), refresh=refresh, provider=provider_impl)
+    try:
+        return await get_product_detail(db, provider_product_id, locale_from_user(current_user, locale), refresh=refresh, provider=provider_impl)
+    except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+        logger.procurement("%s product detail failed product=%s error=%s", provider, provider_product_id, exc)
+        raise HTTPException(status_code=502, detail=f"Provider returned {provider_error_status(exc)}: {exc}") from exc
 
 @router.get("/best-value")
 async def get_best_value_product(

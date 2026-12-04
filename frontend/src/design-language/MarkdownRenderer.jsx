@@ -43,10 +43,9 @@ function mdToHtml(md) {
       continue
     }
 
-    // Table rows
     if (/^\|.+\|$/.test(l)) {
       if (inList) { out.push('</ul>'); inList = false }
-      const cells = l.split('|').filter(c => c.trim())
+      const cells = l.split('|').slice(1, -1)
       const isHeaderSep = cells.every(c => /^[-:]+$/.test(c.trim()))
       if (isHeaderSep) continue
       if (!inTable) {
@@ -66,7 +65,6 @@ function mdToHtml(md) {
     }
 
     if (inTable) {
-      // Non-table line inside table — close it
       out.push('</tbody></table>'); inTable = false; headerRow = null
     }
 

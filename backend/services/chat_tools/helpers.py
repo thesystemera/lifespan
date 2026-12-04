@@ -24,14 +24,16 @@ TABLE_MODELS: dict[str, Any] = {
     "users": User,
 }
 
-USER_SCOPED_TABLES = {"health_metrics", "supplement_stack", "medication_stack",
-                      "diagnosis_list", "health_documents",
-                      "email_archives", "conversations", "chat_messages"}
+ADMIN_HIDDEN_COLUMNS = {"password_hash", "token_version", "stripe_customer_id", "embedding"}
+ADMIN_READONLY_COLUMNS = ADMIN_HIDDEN_COLUMNS | {
+    "id", "user_id", "conversation_id", "created_by_user_id", "email", "tier",
+    "document_space", "file_key", "file_sha256", "file_size", "external_id", "permissions", "created_at", "updated_at",
+}
 
 def _model_to_dict(instance: Any) -> dict:
     result = {}
     for col in class_mapper(type(instance)).iterate_properties:
-        if hasattr(col, "columns"):
+        if hasattr(col, "columns") and col.key not in ADMIN_HIDDEN_COLUMNS:
             val = getattr(instance, col.key)
             if isinstance(val, datetime):
                 val = val.isoformat()

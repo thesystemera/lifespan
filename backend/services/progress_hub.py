@@ -3,10 +3,11 @@ import re as _re
 import time as _time
 from contextlib import asynccontextmanager as _asynccontextmanager
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import event as _event
 from sqlalchemy.orm import Session as _Session
 
+from core.background import spawn as _spawn
 from models.document import HealthDocument
 from models.health_record import HealthMetric, SupplementStack, MedicationStack, DiagnosisList
 from models.integration import CalendarEventArchive, DriveSearchProfile, EmailArchive, EmailSearchProfile, UserIntegration
@@ -15,31 +16,44 @@ from models.report import HealthReport
 def make_group_key(kind: str, identifier: str) -> str:
     return f"{kind}:{identifier}"
 
+_SEND_TIMEOUT_SECONDS = 5.0
+_CLOSE_TIMEOUT_SECONDS = 1.0
+
 class ConnectionManager:
     def __init__(self):
-        self.connections: dict[str, WebSocket] = {}
+        self.connections: dict[str, set[WebSocket]] = {}
 
     async def register(self, user_id: str, websocket: WebSocket):
-        existing = self.connections.get(user_id)
-        if existing is not None and existing is not websocket:
-            try:
-                await existing.close(code=4002)
-            except (OSError, RuntimeError):
-                pass
-        self.connections[user_id] = websocket
+        self.connections.setdefault(user_id, set()).add(websocket)
 
     def disconnect(self, user_id: str, websocket: WebSocket):
-        if self.connections.get(user_id) is websocket:
-            del self.connections[user_id]
+        sockets = self.connections.get(user_id)
+        if sockets is None:
+            return
+        sockets.discard(websocket)
+        if not sockets:
+            self.connections.pop(user_id, None)
+
+    async def _send(self, user_id: str, websocket: WebSocket, event: dict):
+        try:
+            await _asyncio.wait_for(websocket.send_json(event), _SEND_TIMEOUT_SECONDS)
+        except (WebSocketDisconnect, OSError, RuntimeError, _asyncio.TimeoutError):
+            self.disconnect(user_id, websocket)
+            try:
+                await _asyncio.wait_for(websocket.close(code=1011), _CLOSE_TIMEOUT_SECONDS)
+            except (WebSocketDisconnect, OSError, RuntimeError, _asyncio.TimeoutError):
+                pass
 
     async def emit(self, user_id: str, event: dict):
-        ws = self.connections.get(user_id)
-        if ws is None:
+        sockets = self.connections.get(user_id)
+        if not sockets:
             return
-        try:
-            await ws.send_json(event)
-        except (OSError, RuntimeError):
-            self.connections.pop(user_id, None)
+        await _asyncio.gather(*(self._send(user_id, ws, event) for ws in list(sockets)))
+
+    async def broadcast(self, event: dict):
+        targets = [(uid, ws) for uid, sockets in list(self.connections.items()) for ws in list(sockets)]
+        if targets:
+            await _asyncio.gather(*(self._send(uid, ws, event) for uid, ws in targets))
 
 hub = ConnectionManager()
 
@@ -51,16 +65,23 @@ def _build_event(event_type: str, job_id: str, payload: dict) -> dict:
         "payload": payload,
     }
 
-async def emit_data_changed(user_id: str, scopes: list[str] | set[str] | tuple[str, ...], *,
-                            models: dict | None = None):
-    await hub.emit(user_id, {
+def _data_changed_event(scopes: list[str] | set[str] | tuple[str, ...], models: dict | None) -> dict:
+    return {
         "type": "data.changed",
         "timestamp": _time.time(),
         "payload": {
             "scopes": sorted(set(scopes)),
             "models": models or {},
         },
-    })
+    }
+
+async def emit_data_changed(user_id: str, scopes: list[str] | set[str] | tuple[str, ...], *,
+                            models: dict | None = None):
+    await hub.emit(user_id, _data_changed_event(scopes, models))
+
+async def broadcast_data_changed(scopes: list[str] | set[str] | tuple[str, ...], *,
+                                 models: dict | None = None):
+    await hub.broadcast(_data_changed_event(scopes, models))
 
 def compact_names(names: list[str], limit: int = 3) -> str:
     clean = [n.replace("_", " ") for n in names if n]
@@ -185,12 +206,13 @@ def make_llm_activity_callback(tracker, *, complete_on_end: bool = False):
 
 class ProgressTracker:
     def __init__(self, user_id: str, job_id: str, job_type: str, title: str, *,
-                 group_key: str = ""):
+                 group_key: str = "", broadcast: bool = False):
         self.user_id = user_id
         self.job_id = job_id
         self.job_type = job_type
         self.title = title
         self.group_key = group_key
+        self.broadcast = broadcast
         self.has_started = False
         self._last_stage = ""
         self._last_stage_detail = None
@@ -204,7 +226,11 @@ class ProgressTracker:
 
     async def _emit(self, event_type: str, extra: dict):
         payload = {**self._base_payload(), **extra}
-        await hub.emit(self.user_id, _build_event(event_type, self.job_id, payload))
+        event = _build_event(event_type, self.job_id, payload)
+        if self.broadcast:
+            await hub.broadcast(event)
+        else:
+            await hub.emit(self.user_id, event)
 
     async def started(self, detail: dict | None = None):
         self.has_started = True
@@ -270,10 +296,12 @@ async def ai_thinking(user_id: str, job_id: str, filename: str, stage: str, *,
 STAGE_HUMAN = {
     "redaction_started": "Redacting personal information",
     "redaction_completed": "Personal information redacted",
+    "redaction_failed": "Redaction failed — held for review",
     "extraction_started": "Extracting health data",
     "extraction_completed": "Health data extracted",
     "document_save_started": "Saving document",
     "document_saved": "Document saved",
+    "unsupported_format": "Unsupported file format",
     "unpacking_started": "Unpacking export",
     "unpacking_progress": "Unpacking export",
     "unzipped": "Export unpacked",
@@ -295,6 +323,19 @@ STAGE_HUMAN = {
 def stage_to_human(stage: str, detail: dict) -> str:
     if stage in STAGE_HUMAN:
         label = STAGE_HUMAN[stage]
+        if stage == "redaction_completed":
+            stats = detail.get("stats", {})
+            if stats:
+                parts = []
+                if stats.get("text"):
+                    parts.append(f"{stats['text']} in text")
+                if stats.get("images"):
+                    parts.append(f"{stats['images']} image region(s)")
+                if stats.get("pdfs"):
+                    parts.append(f"{stats['pdfs']} PDF region(s)")
+                if parts:
+                    return f"Redacted {', '.join(parts)}"
+            return label
         if stage == "unpacking_progress":
             current = detail.get("current")
             total = detail.get("total")
@@ -578,32 +619,33 @@ def document_deleted_change_payload(
 
     return all_scopes, changed_models
 
-_pending_mutations: dict[str, dict[str, dict]] = {}
+_PENDING_MUTATIONS_KEY = "progress_hub_pending_mutations"
 
 @_event.listens_for(_Session, "after_flush")
 def _on_flush(session, _flush_context):
     watched = _get_watched()
     for obj in session.new:
         if isinstance(obj, watched) and getattr(obj, "user_id", None):
-            _collect(obj, "added")
+            _collect(session, obj, "added")
     for obj in session.dirty:
         if isinstance(obj, watched) and getattr(obj, "user_id", None):
-            _collect(obj, "updated")
+            _collect(session, obj, "updated")
     for obj in session.deleted:
         if isinstance(obj, watched) and getattr(obj, "user_id", None):
-            _collect(obj, "removed")
+            _collect(session, obj, "removed")
 
-def _collect(obj, action):
+def _collect(session, obj, action):
+    pending = session.info.setdefault(_PENDING_MUTATIONS_KEY, {})
     uid = str(obj.user_id)
-    _collect_for_user(uid, obj, action)
+    _collect_for_user(pending, uid, obj, action)
     if isinstance(obj, HealthDocument):
         creator_id = getattr(obj, "created_by_user_id", None)
         if creator_id and str(creator_id) != uid:
-            _collect_for_user(str(creator_id), obj, action)
+            _collect_for_user(pending, str(creator_id), obj, action)
 
-def _collect_for_user(uid: str, obj, action):
+def _collect_for_user(pending: dict, uid: str, obj, action):
     model = type(obj).__name__
-    entry = _pending_mutations.setdefault(uid, {}).setdefault(model, {"actions": set(), "categories": set(), "scopes": set()})
+    entry = pending.setdefault(uid, {}).setdefault(model, {"actions": set(), "categories": set(), "scopes": set()})
     entry["actions"].add(action)
     entry["scopes"].update(_MODEL_SCOPES.get(model, set()))
     if hasattr(obj, "document_type") and obj.document_type:
@@ -611,17 +653,16 @@ def _collect_for_user(uid: str, obj, action):
         entry["scopes"].update(_DOCUMENT_SCOPES.get(obj.document_type, {"documents", "sources"}))
 
 @_event.listens_for(_Session, "after_commit")
-def _on_commit(_session):
-    if not _pending_mutations:
+def _on_commit(session):
+    mutations = session.info.pop(_PENDING_MUTATIONS_KEY, None)
+    if not mutations:
         return
-    mutations = _pending_mutations.copy()
-    _pending_mutations.clear()
     try:
-        loop = _asyncio.get_running_loop()
-        for uid, models in mutations.items():
-            loop.create_task(_emit_nudge(uid, models))
+        _asyncio.get_running_loop()
     except RuntimeError:
-        pass
+        return
+    for uid, models in mutations.items():
+        _spawn(_emit_nudge(uid, models))
 
 async def _emit_nudge(user_id: str, models: dict):
     changed_models = {}

@@ -3,10 +3,9 @@ import { Moon } from 'lucide-react'
 import { BaseModal } from './BaseModal'
 import { CompositionBar } from './CompositionBar'
 import Tooltip from './Tooltip'
-import { createCSSInjector } from './theme'
+import { createCSSInjector, SLEEP_COLORS } from './theme'
 import { DURATION, initMotion } from './motion'
 
-const SLEEP_COLORS = { deep: '#1e40af', light: '#60a5fa', rem: '#06b6d4', awake: '#f59e0b' }
 const STAGE_ORDER = ['deep', 'rem', 'light', 'awake']
 const STAGE_LABEL = { deep: 'Deep', rem: 'REM', light: 'Light', awake: 'Awake' }
 
@@ -109,7 +108,7 @@ export default function NightDetailModal({ onClose, pv, recordedAt }) {
                           width: `${Math.max(widthPct, 0.25)}%`,
                           top: `${topPct + 2}%`,
                           height: '21%',
-                          background: SLEEP_COLORS[seg.s] || '#444',
+                          background: SLEEP_COLORS[seg.s] || 'var(--text-muted)',
                         }}
                       />
                     </Tooltip>

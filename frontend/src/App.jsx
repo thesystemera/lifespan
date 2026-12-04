@@ -1,16 +1,28 @@
+import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import { DocumentTypesProvider } from './context/DocumentTypesContext'
-import Layout from './components/Layout'
 import ErrorBoundary from './components/ErrorBoundary'
+import LoadingState from './design-language/LoadingState'
 import Login from './pages/Login'
-import Dashboard from './pages/Dashboard'
-import About from './pages/About'
 import './index.css'
+
+const Layout = lazy(() => import('./components/Layout'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const About = lazy(() => import('./pages/About'))
 
 function PrivateRoute({ children }) {
   const { token } = useAuth()
-  return token ? <DocumentTypesProvider><Layout>{children}</Layout></DocumentTypesProvider> : <Navigate to="/login" />
+  if (!token) return <Navigate to="/login" />
+  return (
+    <DocumentTypesProvider>
+      <Suspense fallback={<LoadingState />}>
+        <Layout>
+          <Suspense fallback={<LoadingState />}>{children}</Suspense>
+        </Layout>
+      </Suspense>
+    </DocumentTypesProvider>
+  )
 }
 
 function App() {

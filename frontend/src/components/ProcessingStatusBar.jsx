@@ -1,4 +1,4 @@
-import { statusForAction, sortGroupItems, titleFromGroup, summaryForGroup, getStageLabel, getJobProgress, mutationCopy } from '../utils/processing'
+import { statusForAction, sortGroupItems, titleFromGroup, summaryForGroup, getStageLabel, getJobProgress } from '../utils/processing'
 import { getGroupMeta, getActionMeta, getStageMeta, createCSSInjector } from '../design-language/theme'
 
 const CSS = `
@@ -58,7 +58,7 @@ function ToastThumb({ groupKey, action, stage, status, isGroup }) {
   )
 }
 
-export default function ProcessingStatusBar({ actions, connected: _connected }) {
+export default function ProcessingStatusBar({ actions }) {
   inject()
   const visible = actions
     .filter((j) => j && j.title)
@@ -66,7 +66,7 @@ export default function ProcessingStatusBar({ actions, connected: _connected }) 
     .sort((a, b) => {
       if (a._status === 'active' && b._status !== 'active') return -1
       if (a._status !== 'active' && b._status === 'active') return 1
-      return (b.timestamp || 0) - (a.timestamp || 0)
+      return (b._createdAt || 0) - (a._createdAt || 0)
     })
 
   if (visible.length === 0) return null
@@ -93,7 +93,7 @@ export default function ProcessingStatusBar({ actions, connected: _connected }) 
           ? Math.round(items.reduce((sum, j) => sum + getJobProgress(j), 0) / items.length)
           : getJobProgress(primary)
         const rows = items.slice(0, 6)
-        const overflow = items.length - rows
+        const overflow = items.length - rows.length
 
         return (
           <div key={key} className={`job-toast ${status} toast-${variant}${status !== 'active' ? ' toast-flash' : ''}${isGroup ? ' grouped' : ''}`}>

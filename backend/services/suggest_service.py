@@ -5,41 +5,38 @@ import re as _re
 import time
 import aiofiles
 import numpy as np
-import torch
 
 from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, Field
 from sentence_transformers import SentenceTransformer
-from sqlalchemy import select, func
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
+from core.gpu import torch_device
 from core.background import spawn
 from services.llm_service import LLMTask, llm_generate, get_system_cache
 from db.database import async_session_maker
 from models import health_record as health_models
 from models.suggest import SuggestCache
 from services import logger
-from services.health_utils import normalise_name
-from services.semantic_cache import embed_text, match_semantic, md5_hex, trigram_similarity
+from services.health_utils import normalise_name, research_records_map, suggest_query_hash
+from services.semantic_cache import embed_text, match_semantic, trigram_similarity
 from services.vector_index import AnnoyVectorIndex
 
 def _parse_dosage_hints(research) -> tuple[str | None, float | None, str | None]:
     if isinstance(research, dict):
-        formulations = research.get("formulations", [])
-        dosage_text = research.get("typical_dosage", "")
-        form = None
-        if formulations and len(formulations) > 0:
-            form = formulations[0].get("form") if isinstance(formulations[0], dict) else None
+        formulations = research.get("formulations") or []
+        dosage_text = research.get("typical_dosage") or ""
     else:
-        formulations = research.formulations
-        dosage_text = research.typical_dosage or ""
-        form = None
-        if formulations and len(formulations) > 0:
-            form = formulations[0].get("form")
+        formulations = getattr(research, "formulations", None) or []
+        dosage_text = getattr(research, "typical_dosage", None) or ""
+    first = formulations[0] if isinstance(formulations, list) and formulations else None
+    form = first.get("form") if isinstance(first, dict) else None
 
     dose_mg = None
     freq = None
@@ -173,6 +170,7 @@ class SuggestService:
         self.trigram_hits = 0
         self.llm_calls = 0
         self._write_lock = asyncio.Lock()
+        self._inflight: dict[str, asyncio.Future] = {}
         self._initialized = False
 
     def _get_index(self, category: str) -> AnnoyVectorIndex:
@@ -211,7 +209,7 @@ class SuggestService:
             self.model = embed_model
             logger.cache("SuggestService: using shared embed model")
         else:
-            device = str(torch.device('cuda'))
+            device = await asyncio.to_thread(torch_device)
             logger.cache("SuggestService: loading %s on %s...", _settings.SUGGEST_EMBED_MODEL, device)
             self.model = await asyncio.to_thread(
                 SentenceTransformer, _settings.SUGGEST_EMBED_MODEL, device=device
@@ -264,9 +262,11 @@ class SuggestService:
         for filename in files:
             filepath = os.path.join(cache_dir, filename)
             try:
-                with open(filepath, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except (OSError, ValueError, json.JSONDecodeError):
+                async with aiofiles.open(filepath, "r", encoding="utf-8") as f:
+                    data = json.loads(await f.read())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
                 continue
 
             query_text = data.get("query_text", "")
@@ -299,7 +299,7 @@ class SuggestService:
         return await embed_text(self.model, text)
 
     def _hash_query(self, query: str, category: str) -> str:
-        return md5_hex(f"{category}:{normalise_name(query)}")
+        return suggest_query_hash(query, category)
 
     async def suggest(
         self,
@@ -407,10 +407,12 @@ class SuggestService:
                     }
                 return {"suggestions": enriched[:limit], "meta": meta}
 
-        self.llm_calls += 1
-        suggestions, llm_provider = await self._llm_generate(norm, category, cfg, limit)
-
-        await self._save_to_cache(norm, category, suggestions, db, source=llm_provider)
+        suggestions = await self._generate_once(query_hash, norm, category, cfg, limit)
+        if suggestions is None:
+            return {
+                "suggestions": [],
+                "meta": {"source": "llm_failed", "query_ms": round((time.perf_counter() - t0) * 1000, 1)},
+            }
 
         enriched = await self._enrich_with_research(suggestions, category, db)
         self._log_stats()
@@ -453,13 +455,25 @@ class SuggestService:
                     })
         return suggestions[:limit]
 
-    async def _llm_generate(self, query: str, category: str, cfg: dict, limit: int) -> tuple[list[dict], str]:
-        _settings = get_settings()
-        suggestions = await self._run_suggest_research(query, category, cfg, limit)
-        return suggestions, "llm_suggest"
+    async def _generate_once(self, query_hash: str, query: str, category: str, cfg: dict, limit: int) -> list[dict] | None:
+        pending = self._inflight.get(query_hash)
+        if pending is not None:
+            return await asyncio.shield(pending)
+        future = asyncio.get_running_loop().create_future()
+        self._inflight[query_hash] = future
+        try:
+            self.llm_calls += 1
+            suggestions = await self._run_suggest_research(query, category, cfg, limit)
+            if suggestions is not None:
+                await self._save_to_cache(query, category, suggestions, source="llm_suggest")
+            future.set_result(suggestions)
+            return suggestions
+        finally:
+            self._inflight.pop(query_hash, None)
+            if not future.done():
+                future.set_result(None)
 
-    async def _run_suggest_research(self, query: str, category: str, cfg: dict, limit: int) -> list[dict]:
-        _settings = get_settings()
+    async def _run_suggest_research(self, query: str, category: str, cfg: dict, limit: int) -> list[dict] | None:
         system_prompt = cfg["system_prompt"]
         category_label = {
             "supplements": "supplement",
@@ -482,10 +496,10 @@ class SuggestService:
 
             text = raw.strip() if raw else ""
             if not text:
-                return []
+                return None
 
             data = json.loads(text)
-            raw_suggestions = data.get("suggestions", [])
+            raw_suggestions = (data.get("suggestions") or []) if isinstance(data, dict) else []
             return [
                 {
                     "name": s.get("name", s.get("canonical", "")),
@@ -498,15 +512,44 @@ class SuggestService:
                     "suggested_frequency": s.get("suggested_frequency"),
                 }
                 for s in raw_suggestions[:limit]
+                if isinstance(s, dict)
             ]
 
-        except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as e:
+        except (OSError, ValueError, RuntimeError) as e:
             logger.error("SuggestService LLM failed: %s", e)
-            return []
+            return None
 
-    async def _save_to_cache(
-        self, query: str, category: str, suggestions: list[dict], db: AsyncSession, source: str = "llm"
-    ):
+    async def _persist_entry(self, query_hash: str, query: str, category: str, embedding, suggestions: list[dict], source: str, current_time: float) -> None:
+        emb_bytes = embedding.tobytes() if embedding is not None else None
+        stmt = pg_insert(SuggestCache).values(
+            query_hash=query_hash,
+            query_text=query,
+            category=category,
+            embedding=emb_bytes,
+            suggestions=suggestions,
+            source=source,
+            created_at=current_time,
+            times_reused=0,
+            last_used=current_time,
+        ).on_conflict_do_update(
+            index_elements=["query_hash"],
+            set_={
+                "query_text": query,
+                "category": category,
+                "embedding": emb_bytes,
+                "suggestions": suggestions,
+                "source": source,
+                "last_used": current_time,
+            },
+        )
+        try:
+            async with async_session_maker() as db:
+                await db.execute(stmt)
+                await db.commit()
+        except (SQLAlchemyError, OSError) as e:
+            logger.error("SuggestService cache save failed for %s: %s", logger.preview(query, limit=60), e)
+
+    async def _save_to_cache(self, query: str, category: str, suggestions: list[dict], source: str, backup: bool = True):
         _settings = get_settings()
         query_hash = self._hash_query(query, category)
         current_time = time.time()
@@ -531,38 +574,9 @@ class SuggestService:
         if embedding is not None:
             await self._get_index(category).add_async(query_hash, embedding)
 
-        try:
-            stmt = pg_insert(SuggestCache).values(
-                query_hash=query_hash,
-                query_text=query,
-                category=category,
-                embedding=embedding.tobytes() if embedding is not None else None,
-                suggestions=suggestions,
-                source=source,
-                created_at=current_time,
-                times_reused=0,
-                last_used=current_time,
-            ).on_conflict_do_update(
-                index_elements=["query_hash"],
-                set_={
-                    "query_text": query,
-                    "category": category,
-                    "embedding": embedding.tobytes() if embedding is not None else None,
-                    "suggestions": suggestions,
-                    "source": source,
-                    "last_used": current_time,
-                },
-            )
-            await db.execute(stmt)
-            await db.commit()
-        except Exception as e:
-            try:
-                await db.rollback()
-            except (OSError, RuntimeError):
-                pass
-            logger.error("SuggestService cache save failed for %s: %s", logger.preview(query, limit=60), e)
+        await self._persist_entry(query_hash, query, category, embedding, suggestions, source, current_time)
 
-        if _settings.SUGGEST_JSON_BACKUPS_ENABLED:
+        if backup and _settings.SUGGEST_JSON_BACKUPS_ENABLED:
             await self._save_json_backup(query_hash, query, category, suggestions, current_time)
 
         logger.cache("SuggestService: cached %s -> %d suggestions", logger.preview(query, limit=60), len(suggestions))
@@ -614,30 +628,7 @@ class SuggestService:
                 for s in suggestions
             ]
 
-        normalised_col = func.regexp_replace(
-            func.regexp_replace(
-                func.lower(model.canonical_name),
-                '[^a-z0-9\\s]', '', 'g'
-            ),
-            '\\s+', ' ', 'g'
-        )
-        try:
-            result = await db.execute(
-                select(model).where(normalised_col.in_(canonicals_norm))
-            )
-            rows = result.scalars().all()
-        except (OSError, ValueError, RuntimeError):
-            rows = []
-
-        research_map = {}
-        for r in rows:
-            key = normalise_name(r.canonical_name)
-            if key:
-                research_map[key] = r
-            for alias in (r.aliases or []):
-                alias_key = normalise_name(alias)
-                if alias_key:
-                    research_map[alias_key] = r
+        research_map = await research_records_map(db, model, canonicals_norm)
 
         enriched = []
         for s in suggestions:
@@ -662,7 +653,7 @@ class SuggestService:
                     "name": s["name"],
                     "canonical": s["canonical"],
                     "aliases": merged_aliases,
-                    "description": s.get("description", research.quick_summary or ""),
+                    "description": s.get("description") or research.quick_summary or "",
                     "scientific_rating": rating_value,
                     "rating_source": rating_source,
                     "quick_summary": research.quick_summary,
@@ -691,17 +682,13 @@ class SuggestService:
         async def _update():
             try:
                 async with async_session_maker() as db:
-                    result = await db.execute(
-                        select(SuggestCache).where(
-                            SuggestCache.query_hash == query_hash
-                        )
+                    await db.execute(
+                        update(SuggestCache)
+                        .where(SuggestCache.query_hash == query_hash)
+                        .values(times_reused=cached["times_reused"], last_used=cached["last_used"])
                     )
-                    row = result.scalar_one_or_none()
-                    if row:
-                        row.times_reused = cached["times_reused"]
-                        row.last_used = cached["last_used"]
-                        await db.commit()
-            except (OSError, ValueError, RuntimeError):
+                    await db.commit()
+            except (SQLAlchemyError, OSError):
                 pass
 
         spawn(_update())
@@ -720,11 +707,10 @@ class SuggestService:
 
     async def push_research(
         self, canonical_name: str, aliases: list[str], rating: str | None,
-        quick_summary: str | None, category: str, db: AsyncSession,
+        quick_summary: str | None, category: str,
         form: str | None = None, dose_mg: float | None = None,
         frequency: str | None = None,
     ):
-
         norm = normalise_name(canonical_name)
         if not norm:
             return
@@ -742,58 +728,7 @@ class SuggestService:
             "suggested_frequency": frequency,
             "in_research_db": True,
         }]
-
-        current_time = time.time()
-        embedding = None
-        if self.model:
-            embedding = await self._embed(norm)
-
-        entry = {
-            "query_text": norm,
-            "category": category,
-            "embedding": embedding,
-            "suggestions": suggestions,
-            "source": "research",
-            "created_at": current_time,
-            "times_reused": 0,
-            "last_used": current_time,
-        }
-
-        query_hash = self._hash_query(norm, category)
-        async with self._write_lock:
-            self.cache[query_hash] = entry
-        if embedding is not None:
-            await self._get_index(category).add_async(query_hash, embedding)
-
-        try:
-            stmt = pg_insert(SuggestCache).values(
-                query_hash=query_hash,
-                query_text=norm,
-                category=category,
-                embedding=embedding.tobytes() if embedding is not None else None,
-                suggestions=suggestions,
-                source="research",
-                created_at=current_time,
-                times_reused=0,
-                last_used=current_time,
-            ).on_conflict_do_update(
-                index_elements=["query_hash"],
-                set_={
-                    "query_text": norm,
-                    "category": category,
-                    "embedding": embedding.tobytes() if embedding is not None else None,
-                    "suggestions": suggestions,
-                    "source": "research",
-                    "last_used": current_time,
-                },
-            )
-            await db.execute(stmt)
-            await db.commit()
-        except (OSError, ValueError, RuntimeError):
-            try:
-                await db.rollback()
-            except (OSError, RuntimeError):
-                pass
+        await self._save_to_cache(norm, category, suggestions, source="research", backup=False)
 
         parts = [f"rating={rating}"]
         if form:
@@ -804,9 +739,9 @@ class SuggestService:
             parts.append(f"freq={frequency}")
         logger.cache("SuggestService: research push name=%s %s", canonical_name, ", ".join(parts))
 
-    def get_stats(self) -> dict:
+    def get_stats(self, include_queries: bool = False) -> dict:
         total = self.exact_hits + self.semantic_hits + self.trigram_hits + self.llm_calls
-        return {
+        stats = {
             "cached_entries": len(self.cache),
             "exact_hits": self.exact_hits,
             "semantic_hits": self.semantic_hits,
@@ -815,11 +750,13 @@ class SuggestService:
             "hit_rate": round(
                 ((self.exact_hits + self.semantic_hits + self.trigram_hits) / total) * 100, 1
             ) if total > 0 else 0,
-            "popular_queries": sorted(
+        }
+        if include_queries:
+            stats["popular_queries"] = sorted(
                 [(v["query_text"], v["times_reused"]) for v in self.cache.values()],
                 key=lambda x: x[1],
                 reverse=True,
-            )[:10],
-        }
+            )[:10]
+        return stats
 
 suggest_service = SuggestService()

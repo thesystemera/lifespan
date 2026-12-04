@@ -1,4 +1,5 @@
 from collections import defaultdict
+from datetime import tzinfo
 from typing import Any
 
 from services.health_utils import normalise_name
@@ -28,11 +29,11 @@ def score_label(pct: float | None) -> str:
 def metric_rows_to_output(rows: list[tuple]) -> list[dict[str, Any]]:
     return [metric_row_to_dict(row) for row in rows]
 
-def vitals_score_from_rows(rows: list[tuple], norms: dict | None = None) -> dict[str, Any]:
+def vitals_score_from_rows(rows: list[tuple], norms: dict | None = None, tz: tzinfo | None = None) -> dict[str, Any]:
     if not rows:
         return {"score": None, "contributors": 0, "label": score_label(None)}
 
-    normalized = normalize_metrics_data(rows, smooth_days=14, norms=norms)
+    normalized = normalize_metrics_data(rows, smooth_days=14, norms=norms, tz=tz)
     composite = normalized.get("composite") or []
     if not composite:
         return {"score": None, "contributors": len(set(metric_row_attr(r, "metric_type") for r in rows)), "label": score_label(None)}
@@ -96,7 +97,9 @@ def labs_score_from_rows(rows: list[tuple]) -> dict[str, Any]:
 def build_sources_from_rows(
     sources: dict[str, Any],
     metric_type_rows: list[tuple],
-    doc_rows: list[tuple],
+    doc_count_rows: list[tuple],
+    recent_doc_rows: list[tuple],
+    key_doc_rows: list[tuple],
     supp_rows: list[tuple],
     med_rows: list[tuple],
     diag_rows: list[tuple],
@@ -104,19 +107,23 @@ def build_sources_from_rows(
     calendar_rows: list[tuple],
 ) -> dict[str, Any]:
     sources["metrics"]["types"] = [r[0] for r in metric_type_rows]
-    sources["documents"]["count"] = len(doc_rows)
+
+    by_cat: dict[str, int] = defaultdict(int)
+    for document_type, count in doc_count_rows:
+        by_cat[document_type or "other"] += count
+    sources["documents"]["count"] = sum(by_cat.values())
+    sources["documents"]["by_category"] = dict(by_cat)
+    sources["documents"]["recent_dates"] = [
+        recorded_at.isoformat() if recorded_at else None for recorded_at, in recent_doc_rows
+    ]
 
     key_metrics = []
-    by_cat = {}
-    recent_dates = []
-    for document_type, recorded_at, extracted_data in doc_rows:
+    for document_type, extracted in key_doc_rows:
         cat = document_type or "other"
-        by_cat[cat] = by_cat.get(cat, 0) + 1
-        recent_dates.append(recorded_at.isoformat() if recorded_at else None)
-
-        ext = extracted_data or {}
-        extracted = ext.get("extracted") or {}
-        for m in extracted.get("metrics", [])[:5]:
+        extracted = extracted if isinstance(extracted, dict) else {}
+        for m in (extracted.get("metrics") or [])[:5]:
+            if not isinstance(m, dict):
+                continue
             key_metrics.append({
                 "name": m.get("name"),
                 "value": m.get("value"),
@@ -125,23 +132,26 @@ def build_sources_from_rows(
                 "date": m.get("date"),
                 "source_doc": cat,
             })
-        for diag in extracted.get("diagnoses", [])[:3]:
+        for diag in (extracted.get("diagnoses") or [])[:3]:
+            if not isinstance(diag, dict):
+                continue
             key_metrics.append({
                 "type": "diagnosis",
                 "condition": diag.get("condition"),
                 "status": diag.get("status"),
                 "source_doc": cat,
             })
-        for med in extracted.get("medications", [])[:3]:
+        for med in (extracted.get("medications") or [])[:3]:
+            if not isinstance(med, dict):
+                continue
             key_metrics.append({
                 "type": "medication",
                 "name": med.get("name"),
                 "dosage": med.get("dosage"),
                 "source_doc": cat,
             })
-
-    sources["documents"]["by_category"] = by_cat
-    sources["documents"]["recent_dates"] = recent_dates[:5]
+        if len(key_metrics) >= 15:
+            break
     sources["documents"]["key_metrics"] = key_metrics[:15]
 
     supp_seen = set()

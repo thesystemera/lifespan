@@ -20,15 +20,15 @@ const CSS = `
 .extracted-section{margin-top:1.25rem;padding-top:1.25rem;border-top:1px solid var(--border)}
 .extracted-section h4{font-size:.85rem;text-transform:uppercase;letter-spacing:.03em;color:var(--text-muted);margin-bottom:.75rem;display:flex;align-items:center;gap:.4rem}
 .flag{display:inline-block;font-size:.7rem;font-weight:700;text-transform:uppercase;padding:.1rem .45rem;border-radius:var(--radius-sm)}
-.flag.normal{color:var(--success);background:rgba(52,211,153,.1)}
+.flag.normal{color:var(--success);background:color-mix(in srgb,var(--success) 10%,transparent)}
 .flag.high,.flag.low{color:var(--warning-text);background:var(--warning-surface)}
 .flag.critical{color:var(--danger-text);background:var(--danger-surface)}
 .diagnosis-list{list-style:none}
 .diagnosis-list li{display:flex;align-items:center;gap:.75rem;padding:.4rem 0;font-size:.9rem}
 .diagnosis-list .status{font-size:.7rem;font-weight:700;text-transform:uppercase;padding:.1rem .4rem;border-radius:var(--radius-sm)}
 .diagnosis-list .status.active{color:var(--accent);background:var(--accent-dim)}
-.diagnosis-list .status.chronic{color:var(--warning);background:rgba(245,158,11,.1)}
-.diagnosis-list .status.resolved{color:var(--success);background:rgba(34,197,94,.1)}
+.diagnosis-list .status.chronic{color:var(--warning);background:var(--warning-surface)}
+.diagnosis-list .status.resolved{color:var(--success);background:color-mix(in srgb,var(--success) 10%,transparent)}
 .diagnosis-list .date{color:var(--text-muted);font-size:.8rem;margin-left:auto}
 .patient-info{display:flex;gap:1rem;flex-wrap:wrap;font-size:.9rem;color:var(--text-secondary)}
 .provider{font-size:.9rem;color:var(--text-secondary)}
@@ -45,9 +45,9 @@ const CSS = `
 .insight-flag-card .flag-metric{font-size:.85rem;font-weight:600;color:var(--text);margin-bottom:.25rem}
 .insight-flag-card .flag-values{display:flex;gap:1rem;flex-wrap:wrap;font-size:.78rem;color:var(--text-secondary);margin-bottom:.35rem}
 .insight-flag-card .flag-note{font-size:.8rem;color:var(--text-muted);line-height:1.45}
-.insight-flag-card .sev-high{border-left:3px solid var(--danger)}
-.insight-flag-card .sev-medium{border-left:3px solid var(--warning)}
-.insight-flag-card .sev-low{border-left:3px solid var(--accent)}
+.insight-flag-card.sev-high{border-left:3px solid var(--danger)}
+.insight-flag-card.sev-medium{border-left:3px solid var(--warning)}
+.insight-flag-card.sev-low{border-left:3px solid var(--accent)}
 .insight-trend{display:flex;align-items:flex-start;gap:.5rem;padding:.35rem 0;font-size:.85rem;color:var(--text-secondary);line-height:1.45}
 .insight-trend .trend-arrow{flex-shrink:0;font-weight:700;font-size:.9rem;min-width:1.2rem}
 .insight-trend .trend-metric{color:var(--text);font-weight:600}
@@ -336,7 +336,7 @@ function ResearchSections({ research }) {
         <div className="extracted-section">
           {research.scientific_rating && (
             <div className="research-rating-row">
-              <span className="evidence-dot" data-rating={ratingClass} />
+              <span className={`evidence-dot ${ratingClass}`.trim()} />
               <strong>Scientific evidence:</strong> {research.scientific_rating}
               {research.rating_source && (
                 <span className="evidence-level">
@@ -493,6 +493,8 @@ export default function DocumentViewer({ title, content, extractions, researchSe
   const showPdf = !!(onPrint || documentId || hasMarkdown)
   const showThumbnail = !!thumbnailUrl && !scratchPadVisual
   const showRawJson = hasExtractions && !scratchPadVisual
+  const extractionsJson = useMemo(() => (showRawJson ? JSON.stringify(extractions, null, 2) : ''), [showRawJson, extractions])
+  const researchJson = useMemo(() => (hasResearch ? JSON.stringify(researchSections, null, 2) : ''), [hasResearch, researchSections])
 
   const actions = useMemo(() => (
     <>
@@ -527,13 +529,13 @@ export default function DocumentViewer({ title, content, extractions, researchSe
       {showRawJson && (
         <details className="raw-json-section">
           <summary>Raw JSON{hasResearch ? ' (record)' : ''}</summary>
-          <pre className="raw-json">{JSON.stringify(extractions, null, 2)}</pre>
+          <pre className="raw-json">{extractionsJson}</pre>
         </details>
       )}
       {hasResearch && (
         <details className="raw-json-section">
           <summary>Raw JSON (research)</summary>
-          <pre className="raw-json">{JSON.stringify(researchSections, null, 2)}</pre>
+          <pre className="raw-json">{researchJson}</pre>
         </details>
       )}
       {!hasMarkdown && !hasExtractions && !hasResearch && (

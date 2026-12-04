@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -5,18 +6,18 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.config import get_settings
 from services.analysis_common import check_cooldown
-from services.llm_service import LLMTask, parse_llm_json
+from services.llm_service import LLMTask
 from models.document import HealthDocument
-from models.health_record import SupplementStack, MedicationStack, DiagnosisList
+from models.health_record import SupplementStack, SupplementResearch, MedicationStack, DiagnosisList
 from models.report import HealthReport
 from services.document_ingest import create_generated_document
 from services.progress_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
-from services.research_service import find_canonical as find_supplement_canonical
+from services.health_utils import normalise_name, research_records_map
 from services.chat_tool_loop import run_tool_loop
+from services.chat_tools import register_tool
 
-settings = get_settings()
+_FENCED_RE = re.compile(r"^```[\w-]*\s*\n(.*?)\n?```$", re.DOTALL)
 
 REPORT_TYPES: dict[str, dict[str, str]] = {
     "doctor_visit": {
@@ -216,7 +217,7 @@ async def generate_report(
     on_llm_activity=None,
 ) -> dict[str, Any]:
 
-    type_config = REPORT_TYPES.get(report_type, REPORT_TYPES["doctor_visit"])
+    type_config = REPORT_TYPES[report_type]
 
     if report_type == "emergency_card":
         return await _build_emergency_card(user_id, db)
@@ -246,11 +247,12 @@ async def generate_report(
         on_llm_activity=on_llm_activity,
     )
 
-    content_md = result["final_text"].strip()
-    if content_md.startswith("```"):
-        content_md = parse_llm_json(content_md)
-        if isinstance(content_md, dict):
-            content_md = content_md.get("content", "") or content_md.get("report", "") or str(content_md)
+    content_md = (result.get("final_text") or "").strip()
+    fenced = _FENCED_RE.match(content_md)
+    if fenced:
+        content_md = fenced.group(1).strip()
+    if not content_md:
+        raise ValueError(f"{type_config['label']} generation returned no content")
 
     return {
         "report_type": report_type,
@@ -267,13 +269,15 @@ async def _build_emergency_card(user_id: str, db: AsyncSession) -> dict[str, Any
         )
     )).scalars().all()
 
+    supp_keys = {s.id: s.canonical_key or normalise_name(s.canonical_name or s.supplement_name) for s in active_supps}
+    research_map = await research_records_map(db, SupplementResearch, supp_keys.values())
     supp_lines = []
     for s in active_supps:
-        research = await find_supplement_canonical(db, s.supplement_name)
+        research = research_map.get(supp_keys[s.id])
         dose = f"{float(s.dose_mg)}mg" if s.dose_mg else "—"
-        supply = f"{s.quantity} count" if s.quantity else "—"
-        rating = research.scientific_rating if research else "—"
-        supp_lines.append(f"| {s.supplement_name} | {dose} | {supply} | {rating} |")
+        freq = s.frequency or "—"
+        rating = (research.scientific_rating if research else None) or "—"
+        supp_lines.append(f"| {s.supplement_name} | {dose} | {freq} | {rating} |")
 
     supp_table = "\n".join(supp_lines) if supp_lines else "| — | — | — | — |"
 
@@ -318,16 +322,20 @@ async def _build_emergency_card(user_id: str, db: AsyncSession) -> dict[str, Any
     for d in latest_docs:
         ext = d.extracted_data or {}
         extracted = ext.get("extracted") or {}
-        for diag in extracted.get("diagnoses", []):
-            if diag.get("status") == "active":
-                conditions.append(diag.get("name") or diag.get("condition"))
-        for allergy in extracted.get("allergies", []):
+        for diag in extracted.get("diagnoses") or []:
+            if isinstance(diag, dict) and diag.get("status") == "active":
+                condition = diag.get("name") or diag.get("condition")
+                if condition:
+                    conditions.append(str(condition))
+        for allergy in extracted.get("allergies") or []:
             if isinstance(allergy, str):
                 allergies.append(allergy)
             elif isinstance(allergy, dict):
                 allergies.append(allergy.get("name") or allergy.get("substance") or str(allergy))
-        for lab in extracted.get("metrics", []):
-            if (lab.get("name") or "").lower() in ("blood type", "blood_type", "abo", "abo_group"):
+        for lab in extracted.get("metrics") or []:
+            if not isinstance(lab, dict):
+                continue
+            if blood_type == "Unknown" and str(lab.get("name") or "").lower() in ("blood type", "blood_type", "abo", "abo_group"):
                 blood_type = lab.get("value") or "Unknown"
 
     conditions_str = ", ".join(set(conditions)) if conditions else "None recorded"
@@ -370,10 +378,75 @@ async def _build_emergency_card(user_id: str, db: AsyncSession) -> dict[str, Any
         "tool_calls": [],
     }
 
+async def run_report_job(
+    report_type: str,
+    user_id: str,
+    db: AsyncSession,
+    specialty: str | None = None,
+) -> tuple[dict[str, Any], HealthReport]:
+    type_config = REPORT_TYPES[report_type]
+    label = type_config["label"]
+    tracker = ProgressTracker(
+        user_id=user_id,
+        job_id=f"report_{uuid.uuid4().hex[:8]}",
+        job_type="report",
+        title=label,
+        group_key=make_group_key("task", "report"),
+    )
+    await tracker.started()
+    async with tracker.guard():
+        data = await generate_report(
+            report_type=report_type,
+            user_id=user_id,
+            db=db,
+            specialty=specialty,
+            on_thinking=make_thinking_callback(tracker),
+            on_tool_start=make_tool_start_callback(tracker),
+            on_llm_activity=make_llm_activity_callback(tracker),
+        )
+
+        report = HealthReport(
+            user_id=user_id,
+            report_type=report_type,
+            title=data["title"],
+            content_md=data["content_md"],
+            metadata_={"specialty": specialty} if specialty else None,
+        )
+        db.add(report)
+        await db.flush()
+
+        generated_at = datetime.now(timezone.utc)
+        await create_generated_document(db,
+            user_id=user_id,
+            document_type="analysis_report",
+            title=data["title"],
+            extracted_data={
+                "document_category": "analysis_report",
+                "report_type": report_type,
+                "title": data["title"],
+                "content_md": data["content_md"],
+                "raw_summary": data["title"],
+                "_report_id": str(report.id),
+            },
+            content_md=data["content_md"],
+            raw_notes=f"{label} generated on {generated_at.strftime('%Y-%m-%d %H:%M')}",
+            recorded_at=generated_at,
+        )
+        await db.commit()
+        await db.refresh(report)
+
+        await tracker.completed({
+            "report_type": report_type,
+            "report_id": str(report.id),
+            "message": f"{label} ready",
+        }, stage=f"{label} ready")
+    return data, report
+
 async def _create_report(args: dict, user_id: str, db: AsyncSession) -> dict:
-    report_type = args.get("report_type", "doctor_visit")
-    specialty = args.get("specialty")
-    type_config = REPORT_TYPES.get(report_type, REPORT_TYPES["doctor_visit"])
+    report_type = args.get("report_type") or "doctor_visit"
+    if report_type not in REPORT_TYPES:
+        raise ValueError(f"Unknown report_type: {report_type}. Valid: {', '.join(REPORT_TYPES)}")
+    type_config = REPORT_TYPES[report_type]
 
     if not args.get("force"):
         status = await check_cooldown(
@@ -392,75 +465,12 @@ async def _create_report(args: dict, user_id: str, db: AsyncSession) -> dict:
                 "report_type": report_type,
             }
 
-    job_id = f"report_{str(uuid.uuid4())[:8]}"
-    tracker = ProgressTracker(
-        user_id=user_id,
-        job_id=job_id,
-        job_type="report",
-        title=type_config["label"],
-        group_key=make_group_key("task", "report"),
-    )
-    await tracker.started()
-    _on_tool_start = make_tool_start_callback(tracker)
-    _on_thinking = make_thinking_callback(tracker)
-    _on_llm_activity = make_llm_activity_callback(tracker)
+    data, report = await run_report_job(report_type, user_id, db, args.get("specialty"))
+    return {
+        "report_id": str(report.id),
+        "report_type": report_type,
+        "title": data["title"],
+        "content_md": data["content_md"],
+    }
 
-    try:
-        data = await generate_report(
-            report_type=report_type,
-            user_id=user_id,
-            db=db,
-            specialty=specialty,
-            on_thinking=_on_thinking,
-            on_tool_start=_on_tool_start,
-            on_llm_activity=_on_llm_activity,
-        )
-
-        report = HealthReport(
-            user_id=user_id,
-            report_type=report_type,
-            title=data["title"],
-            content_md=data["content_md"],
-            metadata_=specialty or None,
-        )
-        db.add(report)
-        await db.commit()
-        await db.refresh(report)
-
-        generated_at = datetime.now(timezone.utc)
-        await create_generated_document(db,
-            user_id=user_id,
-            document_type="analysis_report",
-            title=data["title"],
-            extracted_data={
-                "document_category": "analysis_report",
-                "report_type": report_type,
-                "title": data["title"],
-                "content_md": data["content_md"],
-                "raw_summary": data["title"],
-                "_report_id": str(report.id),
-            },
-            content_md=data["content_md"],
-            raw_notes=f"{type_config['label']} generated on {generated_at.strftime('%Y-%m-%d %H:%M')}",
-            recorded_at=generated_at,
-        )
-        await db.commit()
-
-        await tracker.completed({
-            "report_type": report_type,
-            "report_id": str(report.id),
-            "message": f"{type_config['label']} ready",
-        }, stage=f"{type_config['label']} ready")
-
-        return {
-            "report_id": str(report.id),
-            "report_type": report_type,
-            "title": data["title"],
-            "content_md": data["content_md"],
-        }
-    except (ValueError, RuntimeError, OSError) as e:
-        await tracker.failed(str(e))
-        raise
-
-from services.chat_tools import register_tool
 register_tool("generate_report", _create_report)

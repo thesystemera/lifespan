@@ -14,6 +14,8 @@ for extra_path in os.environ.get("SCRAPER_EXTRA_SITE_PACKAGES", "").split(os.pat
     if extra_path:
         site.addsitedir(extra_path)
 
+import httpx
+
 from core.scraper_transport import RenderedScraperUnavailableError, ScraperBlockedError, ScraperTransport
 from services.procurement.registry import get_provider, known_providers
 
@@ -58,7 +60,7 @@ async def _probe_detail(provider, products: list[dict[str, Any]], locale: str, m
         response = await provider.transport.fetch_text(
             url, locale=locale, blocked_markers=getattr(provider, "blocked_markers", ()), mode=mode,
         )
-    except (ScraperBlockedError, RenderedScraperUnavailableError, OSError, RuntimeError, ValueError) as e:
+    except (ScraperBlockedError, RenderedScraperUnavailableError, httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
         return {"product_id": product_id, "url": url, "status": e.__class__.__name__, "error": str(e)}
     parsed = provider._parse_detail(response.text, product_id, locale)
     detail_data = parsed.get("detail_data") or {}
@@ -96,7 +98,7 @@ async def probe(provider_name: str, query: str, locale: str, pages: int, sample:
         except RenderedScraperUnavailableError as e:
             page_results.append({"page": page, "url": url, "status": "rendered_unavailable", "error": str(e)})
             break
-        except (OSError, RuntimeError, ValueError) as e:
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
             page_results.append({"page": page, "url": url, "status": "error", "error": str(e)})
             break
         products = provider._parse_search(response.text, query, locale, page)
@@ -190,6 +192,7 @@ def main():
                 results.append(await probe(name, args.query, locale, max(1, args.pages), max(0, args.sample), args.mode, args.detail))
         finally:
             await ScraperTransport.close_rendered_browser()
+            await ScraperTransport.close_http_clients()
         return results
 
     results = asyncio.run(run())

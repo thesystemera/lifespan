@@ -8,16 +8,18 @@ import time
 import urllib.error
 import urllib.request
 from typing import Optional
+from urllib.parse import urlparse
 
 from core.config import get_settings
 _settings = get_settings()
 from services import logger
 
+_SERVER_PORT = urlparse(_settings.TTS_SERVER_URL).port or 8080
 _SERVER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tts_server_orpheus.py")
 _backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _proc: Optional[subprocess.Popen] = None
-_ready_evt = threading.Event()
 _lock = threading.Lock()
+_atexit_registered = False
 
 def _kill_any_existing():
     if os.name == "nt":
@@ -50,7 +52,7 @@ def _kill_any_existing_windows():
         f"Select-Object -ExpandProperty ProcessId"
     ))
     _kill_pids(_ps_query(
-        f"Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | "
+        f"Get-NetTCPConnection -LocalPort {_SERVER_PORT} -State Listen -ErrorAction SilentlyContinue | "
         f"Select-Object -ExpandProperty OwningProcess"
     ))
     time.sleep(0.5)
@@ -58,7 +60,7 @@ def _kill_any_existing_windows():
 def _kill_any_existing_linux():
     try:
         out = subprocess.check_output(
-            ["lsof", "-ti", ":8080"], text=True, stderr=subprocess.DEVNULL, timeout=5
+            ["lsof", "-ti", f":{_SERVER_PORT}"], text=True, stderr=subprocess.DEVNULL, timeout=5
         )
         for line in out.splitlines():
             pid = line.strip()
@@ -75,9 +77,12 @@ def _kill_any_existing_linux():
         pass
     time.sleep(0.5)
 
-def _poll_health(timeout=180):
+def _poll_health(timeout=180, proc: Optional[subprocess.Popen] = None):
     t0 = time.time()
     while time.time() - t0 < timeout:
+        if proc is not None and proc.poll() is not None:
+            logger.error("TTS server exited with code %s before becoming ready.", proc.returncode)
+            return False
         try:
             with urllib.request.urlopen(f"{_settings.TTS_SERVER_URL}/health", timeout=1.5) as r:
                 if r.status == 200:
@@ -89,21 +94,18 @@ def _poll_health(timeout=180):
         time.sleep(0.5)
     return False
 
+def _watch(proc: Optional[subprocess.Popen]):
+    if _poll_health(proc=proc):
+        logger.info("TTS server is ready (bootstrap /health ok).")
+    else:
+        logger.error("TTS server FAILED to become ready.")
+
 def start():
-    global _proc
+    global _proc, _atexit_registered
 
     if _settings.TTS_SERVER_EXTERNAL:
         logger.info("TTS bootstrap: external server mode -> %s", _settings.TTS_SERVER_URL)
-        _ready_evt.clear()
-
-        def _external_watcher():
-            if _poll_health():
-                logger.info("TTS server is ready (bootstrap /health ok).")
-                _ready_evt.set()
-            else:
-                logger.error("TTS server FAILED to become ready within 180s.")
-
-        threading.Thread(target=_external_watcher, daemon=True, name="tts-bootstrap-external").start()
+        threading.Thread(target=_watch, args=(None,), daemon=True, name="tts-bootstrap-external").start()
         return
 
     with _lock:
@@ -111,7 +113,7 @@ def start():
             return
 
         _kill_any_existing()
-        logger.info("TTS bootstrap launching Orpheus subprocess...")
+        logger.info("TTS bootstrap launching Orpheus subprocess on %s:%s...", _settings.TTS_SERVER_HOST, _SERVER_PORT)
         creationflags = 0
         if os.name == "nt":
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -123,23 +125,12 @@ def start():
             env=env,
             creationflags=creationflags,
         )
-        _ready_evt.clear()
+        launched = _proc
 
-    def _watcher():
-        if _poll_health():
-            logger.info("TTS server is ready (bootstrap /health ok).")
-            _ready_evt.set()
-        else:
-            logger.error("TTS server FAILED to become ready within 180s.")
-
-    threading.Thread(target=_watcher, daemon=True, name="tts-bootstrap").start()
-    atexit.register(stop)
-
-def wait_ready(timeout=180):
-    return _ready_evt.wait(timeout=timeout)
-
-def is_ready():
-    return _ready_evt.is_set()
+    threading.Thread(target=_watch, args=(launched,), daemon=True, name="tts-bootstrap").start()
+    if not _atexit_registered:
+        atexit.register(stop)
+        _atexit_registered = True
 
 def stop():
     if _settings.TTS_SERVER_EXTERNAL:
@@ -154,7 +145,3 @@ def stop():
                 _proc.kill()
         _proc = None
         _kill_any_existing()
-
-def restart():
-    stop()
-    start()

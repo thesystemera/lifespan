@@ -16,7 +16,7 @@ Lifespan.live is a personal health data platform. Users upload blood results, GP
 | Storage | Local filesystem (dev, aiofiles) / S3-compatible (prod, boto3 via asyncio.to_thread) |
 | Auth | JWT + OAuth2 (access + refresh tokens) |
 | Containerisation | Docker + Docker Compose |
-| Voice | Orpheus TTS + Whisper STT + Gemini brain. Dual WebSocket: `/ws/voice` (mic/control), `/ws/voice/audio` (TTS bytes). See `docs/voice-system-reference.md` |
+| Voice | Orpheus TTS (single-model BatchEngine) + Whisper STT (int8) + Gemini brain. Per-user `VoiceSession`s share the heavy models. Dual WebSocket: `/ws/voice` (mic/control), `/ws/voice/audio` (TTS bytes). See `docs/voice-system-reference.md` |
 | Name Resolution | `normalise_name()` → `find_canonical()` → `suggest_service.suggest()` → `get_or_research()`. See `docs/unified-name-resolution.md` |
 
 ## Architecture Principles (non-negotiable)
@@ -40,7 +40,7 @@ HealthDocument is the universal event log. Every health event → HealthDocument
 
 Two byte-to-document paths in `services/document_ingest.py`:
 - `ingest_document_bytes()` — generic files (manual uploads, Gmail, Drive): storage, SHA-256 dedup, thumbnail, classification, redaction, AI extraction, other detection, `create_health_document()`.
-- `ingest_wearable_export_bytes()` — Samsung Health, Fitbit, Health Connect: same lifecycle wrapper (store/hash/dedup/create/link/metadata) with format-specific parsers. Do not collapse into generic AI extraction.
+- `ingest_wearable_export_file()` — Samsung Health, Fitbit, Health Connect: same lifecycle wrapper (store/hash/dedup/create/link/metadata) with format-specific parsers. Do not collapse into generic AI extraction.
 
 `create_health_document()` is valid directly for synthetic documents and manual domain events (metrics, supplements, medications, diagnoses, reports, insights, memories). It validates against `core/document_filesystem.py` — three spaces: `user`, `system`, `shared`. Unknown directories are errors, not fallbacks. Do not hand-roll HealthDocument rows.
 
@@ -157,7 +157,7 @@ There is exactly one tool loop: `services/chat_tool_loop.run_tool_loop()`. Chat,
 
 **Loading history back:** `_message_to_content()` text-encodes saved calls/results as user-role parts. Do NOT replay as live `Part.from_function_call()` — that pretends to Gemini that historical calls are active in this turn, breaking reasoning.
 
-**Provider fallback:** if DeepSeek fails and `LLM_FALLBACK_ENABLED`, restart once with Gemini. If both fail, raise.
+**Provider fallback:** if DeepSeek fails and `LLM_FALLBACK_ENABLED`, continue once on the fallback provider with the completed tool rounds replayed (tools never re-run); the stream emits `restart` so the client drops the failed round's partial text. If both fail, raise.
 
 **Round exhaustion:** return what we have. No wrap-up nudges. Adjust `LLM_TOOL_LOOP_MAX_ROUNDS` or the system prompt.
 
@@ -189,7 +189,7 @@ All logging goes through `services/logger.py`. No `print()`, no `logging.getLogg
 | `INTEGRATION` | Gmail, Drive, wearables sync |
 | `DB` | Database migrations, pool |
 | `SERVER` | Orpheus TTS subprocess |
-| `SHOPPING` | Procurement search, cache, ranking |
+| `PROCUREMENT` | Procurement search, cache, ranking |
 | `INFO`, `WARNING`, `ERROR` | General |
 
 Add categories to `services/logger.py` if a new domain needs its own log prefix. Consumers import `from services import logger` directly.
@@ -325,9 +325,9 @@ A chat tool must call the **same service-layer function the UI/router uses** —
 
 The system is **optimistic**: extract the best guess now, let research/autocorrect and the user improve it later. The feedback loop is the point — extraction is allowed to be incomplete or wrong because **research enhances the document in place** and the user has the final say. The seatbelt that makes aggressive guessing feel like magic instead of lying is **per-field provenance**.
 
-- **Every stored value carries its source**, ordered low→high trust: `default < estimated < researched < extracted < user` (`document_schemas.py`: `PROVENANCE_ORDER`, `provenance_rank`, `provenance_outranks`, `stamp_provenance`). The precedence **is** the merge rule: a value is overwritten only by a source at least as trusted (fill-if-empty otherwise). So research improves a guess but **never clobbers a printed fact or a user edit**, and a re-upload's guesses never overwrite confirmed data.
+- **Every stored value carries its source**, ordered low→high trust: `default < inferred < researched < extracted < user` (`document_schemas.py`: `PROVENANCE_ORDER`, `provenance_rank`, `provenance_outranks`, `stamp_provenance`). The precedence **is** the merge rule: a value is overwritten only by a source at least as trusted (fill-if-empty otherwise). So research improves a guess but **never clobbers a printed fact or a user edit**, and a re-upload's guesses never overwrite confirmed data.
 - **Per-field, single column.** Provenance is per-field semantically, stored as ONE `field_provenance` JSONB map keyed by the registry's field names (e.g. `{"started_at":"user","dose_mg":"extracted","form":"researched"}`) — never a `*_source` column per field. Editing one field flips only that field's source.
-- **Stamp at every write path:** promotion (`_build_*_row` → extracted/researched/estimated/default), re-upload merge (`_set_attr`/`_owns_field`/`_merge_supply` — precedence-aware + user-guarded), manual create (`create_tracked_record`) and update (`apply_field_updates`/`mark_user` router, `_update_tracked` chat) → user, research (`_enrich_document_identity`) → researched. Expose `field_provenance` in API + chat tool output so the UI renders by source (estimated dim/italic, user/extracted solid) and the AI knows fact vs guess.
+- **Stamp at every write path:** promotion (`_build_*_row` → extracted/researched/inferred/default), re-upload merge (`_set_attr`/`_owns_field`/`_merge_supply` — precedence-aware + user-guarded), manual create (`create_tracked_record`) and update (`apply_field_updates`/`mark_user` router, `_update_tracked` chat) → user, research (`_enrich_document_identity`) → researched. Expose `field_provenance` in API + chat tool output so the UI renders by source (inferred dim/italic, user/extracted solid) and the AI knows fact vs guess.
 - **Currently scoped to the three tracker types** (supplements/medications/diagnoses). The helpers are domain-agnostic; the end state is universal — stamp metrics and every document's extracted fields too. Identity (`canonical_name`/`canonical_key`) is research-owned and NOT provenance-tracked.
 
 **Research feedback loop writes back into the document.** When research resolves an entity, `research_base._enrich_document_identity` (via `link_research_identity`, generic over `domain.category`) writes `scientific_name` + `aliases` into the source document's extracted item — additive, never overwriting the readable `name`. A document should be self-contained when the AI reads it. `scientific_name`/`aliases` are research-injected doc keys, deliberately NOT registry extraction fields (Rule 27).
@@ -335,6 +335,24 @@ The system is **optimistic**: extract the best guess now, let research/autocorre
 **Readable name vs scientific name.** Extraction keeps the **common name the product is sold under** ("TMG", "NAC") — it does NOT expand to the scientific name. The scientific/canonical name is research-owned (`canonical_name`). Cards show readable name with the scientific name underneath.
 
 **Separate fields, never downstream filters.** When two concepts share a field, split them in the registry so the AI sorts them at extraction — do NOT hardwire regex/keyword filters to strip one out later. Example: `form` = chemical form/variant ONLY (MK-7, glycinate, HCl); `delivery_format` = physical format (Vegetable Capsules, Softgel). Procurement search uses `form` and the delivery format simply isn't in the query because it's a different field. The AI has boxes; use them.
+
+### 33. Scheduler — One Generic Engine, Jobs Registered From main.py
+
+`services/scheduler.py` is the single in-process scheduler. The engine is **generic** — it imports only `core/`, `db/`, `models/`, `progress_hub`, `logger`. It must NEVER import a domain service (that's service→service, Rule 1). Concrete jobs are registered from `main.py` lifespan via `register(ScheduledJob(...))` + `start_scheduler()` — the coordinator is the only place allowed to import job callables and wire them in.
+
+- **`ScheduledJob`**: `name`, `fn(tracker)`, `interval_minutes()` + `enabled()` (live config reads), `title`, `group_key`, `scope`, `run_on_startup`. Adding a scheduled task = one `register()` call + its config fields (`*_ENABLED`, `*_INTERVAL_MINUTES`) — never a second loop or a parallel cron.
+- **Run record**: `models.health_record.ScheduledJobRun` (`name`, `last_run_at`, `last_status`, `last_error`, `locked_until`). `_claim_if_due()` uses `SELECT … FOR UPDATE SKIP LOCKED` + a `locked_until` lease so cadence persists across restarts and is multi-instance safe. `_startup_report()` clears stale leases left by an ungraceful shutdown and logs each job's state.
+- **`run_on_startup=True`** = run once per process boot (bypasses the interval on the first tick, then settles into the cadence). Use it for cheap idempotent jobs; set `False` for expensive jobs that must honour the interval strictly.
+- **Failure handling**: `_run_job()` wraps `fn` in a broad `except Exception` (NOT a narrow tuple — httpx/provider errors must be caught) → marks the toast failed, releases the lease, records the error, retries next interval.
+- **Transparency**: jobs run through a broadcast `ProgressTracker` (`SCHEDULER_BROADCAST_TOASTS`, dev True / prod False) + the `SCHEDULER` logger category. Toast identity is unified: set `group_key` on the job, add one `GROUP_META` entry in `theme.js` (Rule 21a — `group_key` is display-only; the live stream is keyed by `job_id`). Thinking streams to the toast when the job passes `make_thinking_callback(tracker)` into its LLM call.
+
+### 34. Population Norms — System-Wide Cache, Baseline Swept + Demographics Lazy
+
+`MetricNorm` (`metric_type` × `age_bracket` × `sex`, unique) is a **system-wide** cache, not per-user — one user's research fills it for everyone, forever. `services/norms_service.py` is the SSOT for research/save (`research_and_save_norms()`, extracted from `chat_norms.py` so both the chat tool and the scheduler call it — Rule 31).
+
+- **Baseline tier** (`age_bracket="all"`, `sex="all"`, `NORM_BASELINE_BRACKET`/`NORM_BASELINE_SEX` in `health_utils`): the demographic-agnostic norms that render before a user gives age/sex. The scheduled `norms_baseline_sweep` (Rule 33) fills **only** the baseline, for every known series (`SERIES_REGISTRY` ∪ distinct `metric_type`s across **all** users), in batches of `NORMS_SWEEP_BATCH_SIZE` — each batch saved as it completes; failed series wait `NORMS_SWEEP_RETRY_BACKOFF_MINUTES`. It diffs first — does nothing when complete; picks up genuinely new metrics on the next tick.
+- **Demographic tiers** (the 4 brackets × 2 sexes) stay **lazy** — researched on demand only when a real user of that demographic asks, via `chat_norms._query_population_norms`. Never eagerly fan out all demographics (only research what's needed; the cache is the point).
+- **Read fallback**: `health_utils.fetch_user_norms_by_series()` always loads baseline, overlays the user's specific `(bracket, sex)` per-series when known, and returns baseline-only when demographics are absent — so charts/indicators always have bands. Feeds both `/health/norms` and `/health/metrics/correlation`.
 
 ## LLM Routing
 
@@ -361,8 +379,9 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `core/config.py` | All env vars via pydantic BaseSettings |
 | `core/security.py` | bcrypt, JWT create/decode, Fernet encrypt/decrypt |
-| `core/rate_limit.py` | `RateLimiter` FastAPI dependency |
-| `core/ws_tickets.py` | WebSocket ticket auth |
+| `core/rate_limit.py` | Redis quota counters (fail-open), `client_ip()` (trusts `X-Real-IP` only from `TRUSTED_PROXY_NETWORKS`), separate `login`/`refresh` auth buckets; the `RateLimiter` dependency lives in `routers/auth.py` |
+| `core/ws_tickets.py` | WebSocket ticket auth (single-use `jti`) |
+| `core/gpu.py` | `torch_device()` — `"cuda"` only when the torch build has kernels for the GPU (Pascal sm_61 safe), else `"cpu"`. Never hard-code `cuda:N` |
 | `core/document_filesystem.py` | Document spaces/directories/permissions registry and read/write filters |
 | `core/scraper_transport.py` | Shared HTTP/rendered scraper transport with rotation, pacing, in-flight dedupe, shared httpx clients, and Chromium worker loop |
 | `core/background.py` | `spawn()` — fire-and-forget asyncio tasks with strong references. Never bare `asyncio.create_task()` for unreferenced tasks |
@@ -379,10 +398,11 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 ### Backend Models
 | File | Purpose |
 |------|---------|
-| `models/user.py` | User |
-| `models/health_record.py` | HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList, SupplementResearch, MedicationResearch, DiagnosisResearch |
+| `models/user.py` | User (`token_version` = account-wide logout epoch) |
+| `models/session.py` | UserSession — per-login refresh-token family (rotating `refresh_jti`, reuse → revoke) |
+| `models/health_record.py` | HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList, SupplementResearch, MedicationResearch, DiagnosisResearch, MetricNorm (system-wide population norms cache), ScheduledJobRun (scheduler run records) |
 | `models/document.py` | HealthDocument — universal event log, JSONB extracted_data |
-| `models/integration.py` | UserIntegration, EmailSearchProfile, EmailArchive, CalendarEventArchive |
+| `models/integration.py` | UserIntegration (`sync_locked_until` DB lease), EmailSearchProfile, EmailArchive, CalendarEventArchive, CalendarSyncState (incremental `syncToken`) |
 | `models/procurement.py` | ProcurementProduct, ProcurementSearchCache, ProcurementRecommendation, ProcurementMasterProduct, ProcurementProviderPreference |
 | `models/chat.py` | Conversation, ChatMessage |
 | `models/report.py` | HealthReport |
@@ -391,12 +411,12 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 ### Backend Services — Core
 | File | Purpose |
 |------|---------|
-| `services/health_utils.py` | `normalise_name()`, `clean_text()`, `classify_file_ext()`, `parse_iso_date()`, `compute_supply_status()`, `build_research_preview_*()` |
+| `services/health_utils.py` | `normalise_name()`, `clean_text()`, `classify_file_ext()`, `parse_iso_date()`, `compute_supply_status()`, `build_research_preview_*()`, `research_records_map()` (alias-aware, GIN `alias_keys`), `suggest_query_hash()` / `suggest_ratings_map()` (pure suggest-cache reads, no LLM), `detect_export_format_from_path()`, `normalised_name_sql()` |
 | `services/logger.py` | Structured logger — all categories, toggleable flags |
 | `services/llm_service.py` | LLM provider abstraction — `parse_llm_json()`, `llm_json()`, `llm_generate()`, `get_system_cache()`, `resolve_llm()`, retry/circuit logic |
 | `services/llm_telemetry.py` | Per-task LLM usage telemetry |
 | `services/http_client.py` | `RetryingHttpClient` (shared httpx retry/backoff/timeout) + `GoogleApiClient` base |
-| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade. Used by `brain_context.py` (Brain) and `suggest_service.py` (suggest) |
+| `services/semantic_cache.py` | Embedding-cache primitives — `trigram_similarity()`, `embed_text()`, `md5_hex()`, `match_semantic()` two-tier cascade, and the shared embedding model (`set_embed_model()` / `get_embed_model()`). Used by `brain_context.py` (Brain) and `suggest_service.py` (suggest) |
 | `services/vector_index.py` | Vector index (SentenceTransformer + Annoy) |
 | `services/brain_context.py` | Brain context extraction — LLM-powered intent/entity/tool planning |
 
@@ -404,13 +424,13 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | File | Purpose |
 |------|---------|
 | `services/document_schemas.py` | **Master registry SSOT.** `CATEGORY_REGISTRY` (document types → label/icon/color/tier/arrays/guidance), `ITEM_REGISTRY` (`FieldSpec` per field per item type — every surface DERIVES from here: `build_extraction_contract()`, `chat_tool_properties()`, `collect_values()`, `manual_create_item()`, `tracker_field_values()`, `tracker_field_plan()`, `update_field_plan()`, `document_type_schema()`, `update_field_split()`). Also **field-provenance SSOT** (Rule 32): `PROVENANCE_ORDER`, `provenance_rank`, `provenance_outranks`, `stamp_provenance`. Startup drift guards: `assert_registry_matches_model`, `assert_request_model`. |
-| `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_bytes()` for wearable export containers |
-| `services/document_lifecycle.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers. Unified promotion: `_promote_tracked()` (one path for supp/med/diag — dedup-or-merge then insert, columns from registry), `_build_tracked_row()`, `_merge_tracked_row()`. SSOT dedup: `find_active_tracked()` / `tracked_active_clause()`. |
+| `services/document_ingest.py` | `ingest_document_bytes()` for generic files; `ingest_wearable_export_file()` for wearable export containers (spooled temp file path, zip caps); `reprocess_document()` — the single re-extract path (router + chat) |
+| `services/document_lifecycle.py` | `create_health_document()`, `is_duplicate_file()`, ORM watchers. Unified promotion: `_promote_tracked()` (one path for supp/med/diag — dedup-or-merge then insert, columns from registry), `_build_tracked_row()`, `_merge_tracked_row()`. SSOT dedup: `find_active_tracked()` / `tracked_active_clause()`. `delete_health_document()` — SSOT delete (router + `admin_records`). `set_identity_resolver()` — wired from main.py to `tracked_entity.resolve_entity_identity`. |
 | `services/document_processor.py` | `process_multimodal()` — AI extraction with other-document detection |
 | `services/document_extraction_tool_loop.py` | Tool-based extraction recovery loop |
 | `services/document_redaction.py` | PII redaction pipeline before AI extraction |
-| `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail_from_storage()`, `generate_filetype_svg()` |
-| `services/storage_service.py` | `upload()`, `upload_bytes()`, `delete_user_files()` |
+| `services/thumbnail_service.py` | `ensure_thumbnail_from_bytes()`, `ensure_thumbnail(..., read_bytes=)` (local + S3, cached locally), `generate_filetype_svg()` |
+| `services/storage_service.py` | `upload_bytes()`, `read_bytes()`, `delete_file()`, `delete_user_files()` |
 | `services/legal_documents.py` | Legal document seeding |
 | `services/pdf_export.py` | PDF report generation |
 
@@ -437,9 +457,9 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `services/health_scorecard.py` | Composite health scoring — `_entity_score()` (generic over TRACKED_DOMAINS for supp/med), `_diagnoses_score()`, `_vitals_score()`, `_labs_score()` |
 | `services/dashboard_nuggets.py` | `build_nuggets()` — generic loop over TRACKED_DOMAINS for dashboard nuggets |
 | `services/dashboard_cpu.py` | `build_sources_from_rows()`, `vitals_score_from_rows()`, `labs_score_from_rows()` — CPU-bound metric processing |
-| `services/metric_normalizer.py` | `normalize_metrics_data()`, `METRIC_ROW_COLUMNS` |
+| `services/metric_normalizer.py` | `normalize_metrics_data(..., tz=)` (buckets in the user's local day; UTC-midnight rows are date-only), `bucket_metrics_data()` (weekly/monthly aggregates — never Nth-point sampling), `fetch_user_timezone()`, `METRIC_ROW_COLUMNS`. Category resolution: `get_series_category()` reads `SERIES_REGISTRY`; `_resolve_category(key, source, panel)` resolves lab metrics (registry `"other"` + `source === "lab_document"`) to their **panel slug** (`record_metadata.panel`, e.g. `cbc`/`liver_function`/`thyroid`) so labs group by panel exactly like the Dashboard, falling back to `"labs"`. `source` and `panel` are tracked per series_key from the raw metric row — do not lose them during expansion. |
 | `services/metric_rows.py` | Metric row processing and formatting |
-| `services/metric_lens.py` | Metric lens/aggregation views |
+| `services/metric_lens.py` | `LENSES` (`Lens(expand, series)`) is the SSOT for series families / primary series. `SERIES_REGISTRY` SSOT — category, weight, label, direction, optimal range per series key. `expand_metric_row()` expands raw metric types into series keys. Lab metric types not in `LENSES` pass through as their own series key. `get_series_category()` returns `"other"` for keys not in the registry; `_resolve_category()` in `metric_normalizer.py` upgrades these to the lab **panel slug** (or `"labs"`) when the original metric's source was `lab_document`. |
 | `services/metric_unit_normalizer.py` | Unit standardization and conversion |
 | `services/metric_anomaly.py` | Anomaly detection on metric time series |
 
@@ -454,8 +474,8 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 ### Backend Services — Integrations
 | File | Purpose |
 |------|---------|
-| `services/integration_helpers.py` | Integration lifecycle SSOT — `upsert_integration()`, `active_integration()`, `integration_status()`, `deactivate_provider_integrations()`, `disconnect_integration_for_user()` |
-| `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `handle_callback()` (shared gmail/drive/calendar callback), `refresh_integration_credentials()` |
+| `services/integration_helpers.py` | Integration lifecycle SSOT — `upsert_integration()`, `active_integration()`, `integration_status()`, `deactivate_provider_integrations()`, `disconnect_integration_for_user()`, OAuth state + browser binding (`begin_oauth()`, `bind_oauth_browser()`, `read_oauth_state()`, `clear_oauth_binding()`), `exclusive_sync()` (DB-leased), `locked_integration()` (row-locked token refresh) |
+| `services/google_oauth.py` | Google OAuth2 — `create_flow()`, `exchange_code_safe()`, `start_authorization()`, `handle_callback()` (shared gmail/drive/calendar callback), `refresh_integration_credentials()`, `fresh_tokens_or_409()` |
 
 ### Backend Services — Procurement (Rule 29, entity-agnostic)
 | File | Purpose |
@@ -476,7 +496,9 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 ### Backend Services — Processing & Infrastructure
 | File | Purpose |
 |------|---------|
-| `services/progress_hub.py` | `ProgressTracker`, `ConnectionManager`, `stage_to_human()`, `make_group_key()`, `emit_data_changed()`, model scopes for refresh |
+| `services/progress_hub.py` | `ProgressTracker` (`broadcast` mode for system jobs), `ConnectionManager` (`emit`/`broadcast`), `make_thinking_callback()`, `stage_to_human()`, `make_group_key()`, `emit_data_changed()`/`broadcast_data_changed()`, model scopes for refresh |
+| `services/scheduler.py` | Generic in-process scheduler (Rule 33) — `ScheduledJob`, `register()`, `start_scheduler()`, `_driver`/`_tick`/`_claim_if_due`/`_run_job`. Jobs registered from `main.py`. |
+| `services/norms_service.py` | Population-norms SSOT (Rule 34) — `research_and_save_norms()`, `run_norms_sweep()` (baseline-only sweep job), `all_known_series()`, `format_norm()`, `BASELINE_LABEL`. Shared by `chat_norms` and the scheduler. |
 
 ### Chat Tools
 | File | Purpose |
@@ -489,7 +511,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `chat_tools/chat_tracked.py` | `query_tracked` + `manage_tracked` — ONE config-driven module (`TRACKED_DOMAINS`) for supplements/medications/diagnoses, keyed by `kind`. Also `tracked_research()` backing `query_entity_research`. |
 | `chat_tools/chat_entity_research.py` | `query_entity_research` — unified research lookup (delegates to `chat_tracked.tracked_research`) |
 | `chat_tools/chat_procurement.py` | `query_procurement` + `manage_procurement` — product search, best product, next purchases, saved recommendations |
-| `chat_tools/chat_norms.py` | `query_metric_norms` — percentile distributions for age/sex |
+| `chat_tools/chat_norms.py` | `query_metric_norms` — percentile distributions for age/sex (thin wrapper; research/save delegated to `services/norms_service.py`, Rule 34) |
 | `chat_tools/chat_anomalies.py` | `query_metric_anomalies` — metric anomaly detection |
 | `chat_tools/chat_system.py` | `admin_records` — describe/get/update/delete records by table |
 | `chat_tools/chat_visual.py` | `show_visual` (chart/table/note) |
@@ -503,16 +525,16 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 ### Backend Routers
 | File | Purpose |
 |------|---------|
-| `routers/auth.py` | `/auth` — login, register, refresh, ws-ticket |
+| `routers/auth.py` | `/auth` — login, register, refresh, logout, logout-all, signup-options, ws-ticket; `uploads_router` serves `/api/uploads/{key}` (Bearer auth, caller's own folder only — use authenticated fetch, never raw `<img src>`) |
 | `routers/documents.py` | `/documents` — upload, list, thumbnail, delete |
 | `routers/health_data.py` | `/health` — metrics, supplements, medications, diagnoses, scorecard, norms. 6 generic read/output functions keyed by `TRACKED_DOMAINS`. |
-| `routers/analysis.py` | `/analysis` — insights, sources, norms setup-chat |
+| `routers/analysis.py` | `/analysis` — insights, `/insights/latest` (latest run per type), sources, norms setup-chat |
 | `routers/integrations.py` | `/integrations` — status, sync-stale, disconnect |
 | `routers/gmail.py` | `/integrations/gmail` — OAuth, search, status, setup-chat |
 | `routers/drive.py` | `/integrations/drive` — OAuth, search, status, setup-chat |
 | `routers/calendar.py` | `/integrations/calendar` — OAuth, status, sync, event archive |
 | `routers/procurement.py` | `/procurement` — product search, ranking, next purchases, recommendations |
-| `routers/reports.py` | `/reports` — generate, list, delete |
+| `routers/reports.py` | `/reports` — generate, list, `/latest`, delete |
 | `routers/chat.py` | `/chat` — send, stream, conversations, messages |
 | `routers/voice.py` | `/ws/voice` + `/ws/voice/audio` — WebSocket voice streaming (dual socket by design) |
 | `routers/ws.py` | `/ws/processing` — WebSocket progress notifications |
@@ -603,7 +625,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `design-language/ChartShell.jsx` | Chart wrapper shell |
 | `design-language/MarkdownRenderer.jsx` | Markdown→HTML — headings, lists, bold, pipe tables |
 | `design-language/TableRenderer.jsx` | Structured table — columns/rows |
-| `design-language/ChipSelector.jsx` | Chip/filter selector |
+| `design-language/StepSelector.jsx` | Compact range/smoothing selector — ‹ value ▾ › with arrows, click-to-open inline menu, and touch swipe. SSOT for date-range/smoothing controls across all charts (correlation, metric tiles, ChartCard). |
 | `design-language/ChartSection.jsx` | Chart with header + chip controls |
 | `design-language/BodyCompositionTile.jsx` | Body composition visualization |
 | `design-language/CompositionBar.jsx` | Stacked composition bar |
@@ -625,7 +647,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `design-language/UploadProgressList.jsx` | Upload progress list |
 | `design-language/UploadResultTile.jsx` | Upload result card |
 | `design-language/UploadResultsTray.jsx` | Upload results tray |
-| `design-language/SuggestInput.jsx` | Debounced suggest with mini info cards |
+| `design-language/AutocompleteInput.jsx` | Debounced suggest with mini info cards |
 | `design-language/MetaStrip.jsx` | Metadata strip display |
 | `design-language/ProviderToggleTile.jsx` | Provider toggle for procurement |
 | `design-language/RotatingWords.jsx` | Rotating word animation |
@@ -662,7 +684,8 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `hooks/useAnalysis.js` | Analysis/insight state management |
 | `hooks/useIsMobile.js` | Mobile breakpoint detection |
 | `hooks/useOnlineStatus.js` | Online/offline detection |
-| `hooks/useTileHoverExpansion.js` | Tile hover expansion behaviour |
+| `hooks/useHover.js` | Delayed mouse-only hover state for hover-expand tiles |
+| `hooks/useDragReorder.js` | Drag-to-reorder with localStorage persistence (ScratchPad) |
 | `hooks/useImagePalette.js` | Image color palette extraction |
 
 ### Frontend — Pages
@@ -670,7 +693,6 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 |------|---------|
 | `pages/Dashboard.jsx` | Main dashboard — tiles, upload dropzone, accordions |
 | `pages/Login.jsx` | Login/register page |
-| `pages/Chat.jsx` | Full-page chat view |
 | `pages/Insights.jsx` | AI insights — generate, list, view |
 | `pages/Stack.jsx` | Supplement stack management |
 | `pages/Medications.jsx` | Medication tracking |
@@ -698,7 +720,7 @@ LLM call sites pass the **domain field name** as `spec` (e.g. `spec="LLM_EXTRACT
 | `utils/unitConvert.js` | Unit conversion utilities |
 | `utils/clientIds.js` | OAuth client ID configuration |
 | `utils/analysis.js` | Analysis/shared insight utilities |
-| `utils/chartMath.js` | Chart math/computation helpers |
+| `utils/chartMath.js` | Chart math/computation helpers. `timeAxisProps(data)` is the **universal X-axis SSOT** — every chart's `<XAxis>` spreads it. ≤95d: `preserveStartEnd` sampling, `13 Apr`. Longer: month-anchored `ticks` (monthly ≤18mo, quarterly beyond) labelled month-only with the year shown only at January (`Jan 2025`), so the year marker never gets thinned out. `fmtTimeTick`/`fmtChartDate` share one `parseTickDate`. |
 | `utils/processing.js` | Processing/progress utilities |
 | `utils/userEnvironment.js` | User environment detection |
 
@@ -714,7 +736,7 @@ Generic files (uploads, Gmail, Drive) → `ingest_document_bytes(db, user_id, co
 
 ### Thumbnail Pipeline
 
-Two async paths → same cache file `{upload_dir}/{user_id}/{doc_id}.thumb.jpg`. Upload path: fire-and-forget `asyncio.create_task(asyncio.to_thread(...ensure_thumbnail_from_bytes...))`. Universal path: `asyncio.to_thread(ensure_thumbnail_from_storage)`. `DocThumbnail` fetches via authenticated Axios — never raw `<img src>`.
+Two async paths → same cache file `{upload_dir}/{user_id}/{doc_id}.thumb.jpg`. Upload path: fire-and-forget `asyncio.create_task(asyncio.to_thread(...ensure_thumbnail_from_bytes...))`. Universal path: `await ensure_thumbnail(..., read_bytes=storage_service.read_bytes_or_none)` (works for S3). `DocThumbnail` fetches via authenticated Axios — never raw `<img src>`.
 
 ### Unified Upload — Two Dropzones
 
@@ -740,7 +762,7 @@ Three-tier lookup: exact hash (MD5, <1ms) → semantic (cosine ≥0.95, ~5ms) �
 
 Every card uses `Tile` + `TileGrid`. All tiles MUST pass a `category` prop. Widths: `quarter` (default), `half`, `full`. `TileGrid` accepts `minTileWidth` (default 280px) and `gap`. Optional `onRemove` (DeleteButton, hover-only) and `onClick`. Before writing any card, ask "Can this be a Tile?"
 
-**Hover-to-expand grids use `flow`.** Pass `flow` to `TileGrid` for any grid whose tiles grow on hover (e.g. metric tiles, TriggerTiles). `flow` switches the container from fixed grid tracks to a flex row so a tile can widen in place instead of grabbing a new column (which wraps the tile to a new row at the row edge — the cause of the perpetual hover/collapse flicker). The geometry is pure CSS: `.tile-grid-flow > .tile:hover` grows, and `.tile:hover ~ .tile` (only the siblings *after* the hovered tile, in source order) shrink their `flex-basis` to free real space. Shrinking only the following siblings means nothing to the left of the cursor ever moves, so the hovered tile's left edge stays pinned under the pointer and `:hover` can't drop. `useTileHoverExpansion` (JS) only gates the expanded *content* (the chart), with a short close delay to smooth micro-transits; it no longer drives geometry.
+**Hover-to-expand grids use `hoverable`.** Pass `hoverable` to `TileGrid` for any grid whose tiles grow on hover (metric tiles, document tiles, TriggerTiles). It switches the container to a no-wrap flex row (`.tile-grid-hoverable`) where every tile is `flex:1 1 0%`, so a tile widens in place instead of wrapping to a new row. The hovered tile gets `.tile-hovered` (from `useHover`, 300ms enter delay, mouse pointers only) which raises its `flex-grow`; siblings shrink proportionally. `useHover` also gates the expanded *content* (the chart). On mobile the hovered tile takes the full row.
 
 ### Content-Driven UI — Mute, Glow, Auto-Expand
 
@@ -786,7 +808,8 @@ Loading states must be shown for every async fetch. Error states must show a mes
 
 ## Key Reminders
 
-- Check wearable/drive sync function signatures before wiring — `start_integrations_drive_sync` and `start_integrations_fitbit_sync` differ in params.
+- Check sync function signatures before wiring — wearables take `(user_id, integration_id)`; Google syncs differ.
+- **GPU portability:** the stack must run on both the Quadro P6000 (Pascal sm_61) and Turing+. Whisper uses `WHISPER_COMPUTE_TYPE` (default int8), llama.cpp builds for `61;75;…`, torch stays on a build that ships sm_61 kernels (cu124), torch models pick their device via `core/gpu.torch_device()`, and GPUs are selected with `CUDA_DEVICE_ORDER=PCI_BUS_ID` + `LIFESPAN_GPU_DEVICE` / `TTS_CUDA_VISIBLE_DEVICES`. Never hard-code `cuda:N` or fp16.
 - WebSocket completion events fire AFTER `db.commit()`.
 - NamedTemporaryFile on Windows: `delete=False`, wrap `os.remove()` in try/except.
 - Accordion state: localStorage key `accordion-{id}`. **Muted sections are always collapsed regardless of localStorage.**

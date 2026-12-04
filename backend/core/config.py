@@ -1,5 +1,4 @@
 import os
-from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -28,42 +27,61 @@ class Settings(BaseSettings):
     LLM_EXTRACTION_TEMPERATURE:  float = 0.0
     LLM_EXTRACTION_MAX_TOKENS:   int   = 32768
     LLM_EXTRACTION_THINKING_BUDGET: int = -1
+    LLM_EXTRACTION_MAX_CONCURRENT: int = 4
 
     LLM_RESEARCH:              str   = "deepseek:deepseek-v4-pro,gemini:gemini-3.5-flash"
     LLM_RESEARCH_TEMPERATURE:  float = 0.2
     LLM_RESEARCH_MAX_TOKENS:   int   = 32768
+    LLM_RESEARCH_THINKING_BUDGET: int = -1
+    LLM_RESEARCH_MAX_CONCURRENT: int = 4
 
     LLM_SUGGEST:              str   = "gemini:gemini-2.5-flash-lite,deepseek:deepseek-v4-flash"
     LLM_SUGGEST_TEMPERATURE:  float = 0.3
     LLM_SUGGEST_MAX_TOKENS:   int   = 8192
+    LLM_SUGGEST_THINKING_BUDGET: int = -1
+    LLM_SUGGEST_MAX_CONCURRENT: int = 6
 
     LLM_CONTEXT:              str   = "gemini:gemini-3.5-flash,deepseek:deepseek-v4-pro"
     LLM_CONTEXT_TEMPERATURE:  float = 0.2
     LLM_CONTEXT_MAX_TOKENS:   int   = 8192
+    LLM_CONTEXT_THINKING_BUDGET: int = -1
+    LLM_CONTEXT_MAX_CONCURRENT: int = 6
 
     LLM_CONTEXT_ENRICH:              str   = "gemini:gemini-2.5-flash-lite"
     LLM_CONTEXT_ENRICH_TEMPERATURE:  float = 0.3
     LLM_CONTEXT_ENRICH_MAX_TOKENS:   int   = 2048
+    LLM_CONTEXT_ENRICH_THINKING_BUDGET: int = 0
+    LLM_CONTEXT_ENRICH_MAX_CONCURRENT: int = 4
 
     LLM_ANALYSIS:              str   = "deepseek:deepseek-v4-pro,gemini:gemini-3.5-flash"
     LLM_ANALYSIS_TEMPERATURE:  float = 0.3
     LLM_ANALYSIS_MAX_TOKENS:   int   = 8192
+    LLM_ANALYSIS_THINKING_BUDGET: int = -1
+    LLM_ANALYSIS_MAX_CONCURRENT: int = 3
 
     LLM_VOICE:              str   = "gemini:gemini-2.5-flash-lite"
     LLM_VOICE_TEMPERATURE:  float = 0.7
     LLM_VOICE_MAX_TOKENS:   int   = 8192
+    LLM_VOICE_THINKING_BUDGET: int = 0
+    LLM_VOICE_MAX_CONCURRENT: int = 8
 
     LLM_CHAT:              str   = "gemini:gemini-2.5-flash,deepseek:deepseek-v4-flash"
     LLM_CHAT_TEMPERATURE:  float = 0.7
     LLM_CHAT_MAX_TOKENS:   int   = 16384
+    LLM_CHAT_THINKING_BUDGET: int = -1
+    LLM_CHAT_MAX_CONCURRENT: int = 8
 
     LLM_CHAT_LOW:              str   = "gemini:gemini-2.5-flash-lite,deepseek:deepseek-v4-flash"
     LLM_CHAT_LOW_TEMPERATURE:  float = 0.7
     LLM_CHAT_LOW_MAX_TOKENS:   int   = 16384
+    LLM_CHAT_LOW_THINKING_BUDGET: int = -1
+    LLM_CHAT_LOW_MAX_CONCURRENT: int = 8
 
     LLM_CHAT_HIGH:              str   = "gemini:gemini-3.5-flash,deepseek:deepseek-v4-pro"
     LLM_CHAT_HIGH_TEMPERATURE:  float = 0.7
     LLM_CHAT_HIGH_MAX_TOKENS:   int   = 16384
+    LLM_CHAT_HIGH_THINKING_BUDGET: int = -1
+    LLM_CHAT_HIGH_MAX_CONCURRENT: int = 4
 
     LLM_DOMAIN_LABELS: dict[str, str] = {
         "LLM_EXTRACTION": "Extraction model",
@@ -105,6 +123,8 @@ class Settings(BaseSettings):
     LLM_TOOL_LOOP_MAX_ROUNDS: int = 20
 
     CHAT_HISTORY_LOAD_LIMIT: int = 20
+    CHAT_MESSAGES_PAGE_LIMIT: int = 100
+    CHAT_MESSAGES_PAGE_MAX: int = 500
     CHAT_HISTORY_SEARCH_LIMIT: int = 2000
     CHAT_CONVERSATION_TITLE_CHARS: int = 60
     CHAT_EMBED_PRIOR_CONTEXT_CHARS: int = 300
@@ -132,7 +152,8 @@ class Settings(BaseSettings):
     GEMINI_HTTP_TIMEOUT: float = 45.0
     LLM_MAX_RETRIES: int = 0
 
-    LLM_MAX_CONCURRENT: int = 10
+    LLM_MAX_CONCURRENT: int = 40
+    LLM_DOMAIN_MAX_CONCURRENT: int = 4
     LLM_RETRY_BACKOFF_BASE: float = 1.5
     LLM_FALLBACK_ENABLED: bool = False
     LLM_CIRCUIT_FAILURE_THRESHOLD: int = 5
@@ -148,19 +169,21 @@ class Settings(BaseSettings):
     S3_ENDPOINT_URL: str = ""
     FRONTEND_URL: str = "http://localhost:5173"
     CORS_EXTRA_ORIGINS: str = ""
-    ADMIN_EMAIL_WHITELIST: list[str] = [
-        "thesystemera@gmail.com",
-        "simon@realityvirtual.co",
-        "info@realityvirtual.co",
-    ]
+    DEV_FRONTEND_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://localhost:8002"
+    ADMIN_EMAIL_WHITELIST: str = ""
+    TRUSTED_PROXY_NETWORKS: str = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
 
     DEEPSEEK_API_BASE_URL: str = "https://api.deepseek.com/v1/chat/completions"
 
     MAX_DOCUMENT_SIZE: int = 100 * 1024 * 1024
-    MAX_IMPORT_SIZE: int = 4 * 1024 * 1024 * 1024
+    MAX_IMPORT_SIZE: int = 1024 * 1024 * 1024
+    UPLOAD_CHUNK_SIZE: int = 1024 * 1024
+    ZIP_MAX_UNCOMPRESSED_BYTES: int = 8 * 1024 * 1024 * 1024
+    ZIP_MAX_MEMBERS: int = 200_000
     IMPORT_INSERT_BATCH_SIZE: int = 1000
     MAX_AVATAR_SIZE: int = 5 * 1024 * 1024
     EXTRACTION_TOOL_LOOP_ENABLED: bool = True
+    EXTRACTION_TOOL_LOOP_MIN_CONFIDENCE: float = 0.8
     EXTRACTION_TOOL_LOOP_MAX_ROUNDS: int = 5
     EXTRACTION_TOOL_LOOP_MAX_CALLS: int = 8
     EXTRACTION_TOOL_LOOP_MAX_CROPS: int = 8
@@ -176,19 +199,27 @@ class Settings(BaseSettings):
 
     GMAIL_CLIENT_ID: str = ""
     GMAIL_CLIENT_SECRET: str = ""
-    GMAIL_REDIRECT_URI: str = "http://localhost:8000/integrations/gmail/callback"
+    GMAIL_REDIRECT_URI: str = "http://localhost:8000/api/integrations/gmail/callback"
     GMAIL_DEFAULT_LOOKBACK_DAYS: int = 1825  # 5 years
-    DRIVE_REDIRECT_URI: str = "http://localhost:8000/integrations/drive/callback"
-    CALENDAR_REDIRECT_URI: str = "http://localhost:8000/integrations/calendar/callback"
+    DRIVE_REDIRECT_URI: str = "http://localhost:8000/api/integrations/drive/callback"
+    CALENDAR_REDIRECT_URI: str = "http://localhost:8000/api/integrations/calendar/callback"
     CALENDAR_SYNC_LOOKBACK_DAYS: int = 730
     CALENDAR_SYNC_LOOKAHEAD_DAYS: int = 90
     SYNC_STALE_HOURS: int = 6
     SYNC_HEARTBEAT_MINUTES: int = 30
+    INTEGRATION_SYNC_LEASE_MINUTES: int = 30
+    SCHEDULER_ENABLED: bool = True
+    SCHEDULER_TICK_SECONDS: int = 30
+    SCHEDULER_BROADCAST_TOASTS: bool = True
+    NORMS_SWEEP_ENABLED: bool = True
+    NORMS_SWEEP_INTERVAL_MINUTES: int = 5
+    NORMS_SWEEP_BATCH_SIZE: int = 12
+    NORMS_SWEEP_RETRY_BACKOFF_MINUTES: int = 360
     SYNC_MAX_EMAILS_PER_RUN: int = 50
     SYNC_MAX_DRIVE_FILES_PER_RUN: int = 50
     SYNC_MAX_CALENDAR_EVENTS_PER_RUN: int = 500
-    DB_POOL_SIZE: int = 25
-    DB_POOL_OVERFLOW: int = 50
+    DB_POOL_SIZE: int = 10
+    DB_POOL_OVERFLOW: int = 20
     CPU_PROCESS_WORKERS: int = 4
     EVENT_LOOP_WATCHDOG_ENABLED: bool = False
     SCRAPER_HTTP_TIMEOUT: float = 20.0
@@ -239,20 +270,22 @@ class Settings(BaseSettings):
     REDIS_RETRY_INTERVAL: int = 30
     AUTH_ATTEMPTS_MAX: int = 10
     AUTH_ATTEMPTS_WINDOW: int = 900
+    AUTH_REFRESH_ATTEMPTS_MAX: int = 120
+    AUTH_REFRESH_ATTEMPTS_WINDOW: int = 900
 
     WS_TICKET_TTL_SECONDS: int = 30
 
     FITBIT_CLIENT_ID: str = ""
     FITBIT_CLIENT_SECRET: str = ""
-    FITBIT_REDIRECT_URI: str = "http://localhost:8000/integrations/fitbit/callback"
+    FITBIT_REDIRECT_URI: str = "http://localhost:8000/api/integrations/fitbit/callback"
 
     OURA_CLIENT_ID: str = ""
     OURA_CLIENT_SECRET: str = ""
-    OURA_REDIRECT_URI: str = "http://localhost:8000/integrations/oura/callback"
+    OURA_REDIRECT_URI: str = "http://localhost:8000/api/integrations/oura/callback"
 
     WITHINGS_CLIENT_ID: str = ""
     WITHINGS_CLIENT_SECRET: str = ""
-    WITHINGS_REDIRECT_URI: str = "http://localhost:8000/integrations/withings/callback"
+    WITHINGS_REDIRECT_URI: str = "http://localhost:8000/api/integrations/withings/callback"
 
     DEEPSEEK_API_KEY: str = ""
 
@@ -265,6 +298,7 @@ class Settings(BaseSettings):
 
     VOICE_DATA_DIR: str = "data/voice"
     GEMINI_CACHE_TTL: str = "86400s"
+    GEMINI_CACHE_NEGATIVE_TTL_SECONDS: int = 600
     GEMINI_CACHE_MIN_TOKENS: int = 1024
     VOICE_EMBED_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     VOICE_EMBED_DIM: int = 384
@@ -288,7 +322,6 @@ class Settings(BaseSettings):
     TTS_NUM_WORKERS: int = 2
     TTS_SIMILARITY_THRESHOLD: float = 0.9
     TTS_CACHE_SIMILARITY_THRESHOLD: float = 0.6
-    TTS_TOKENS_PER_SECOND: int = 130
     VOICE_GENERATE_TTS: bool = True
     VOICE_GENERATE_IMPULSE_FOR_CACHE: bool = True
     VOICE_GENERATE_PARA_FOR_CACHE: bool = True
@@ -339,7 +372,6 @@ class Settings(BaseSettings):
     VOICE_SILENCE_CACHE_DURATION: float = 0.1
     VOICE_MAX_AUDIO_BUFFER_BYTES: int = 2 * 1024 * 1024
     VOICE_MAX_TASKS_PER_USER: int = 8
-    VOICE_TTS_CONCURRENCY: int = 2
     VOICE_BG_GEN_CONCURRENCY: int = 2
     VOICE_STREAMING_CONCURRENCY: int = 1
     TTS_REPEAT_PENALTY: float = 1.2
@@ -350,6 +382,22 @@ class Settings(BaseSettings):
     TTS_N_BATCH: int = 128
     TTS_N_UBATCH: int = 128
     TTS_REQUEST_MAX_TOKENS: int = 2000
+    TTS_SERVER_HOST: str = "0.0.0.0"
+    TTS_SERVER_TOKEN: str = ""
+    TTS_CUDA_VISIBLE_DEVICES: str = ""
+    TTS_FLASH_ATTN: bool = True
+    TTS_TEMPERATURE: float = 0.8
+    TTS_TOP_K: int = 40
+    TTS_MAX_QUEUE_DEPTH: int = 16
+    TTS_STOP_ON_END_OF_SPEECH: bool = True
+    TTS_DURATION_CAP: bool = True
+    TTS_DURATION_CAP_FLOOR_S: float = 5.0
+    TTS_DURATION_CAP_BASE_S: float = 3.0
+    TTS_DURATION_CAP_PER_WORD_S: float = 1.0
+    TTS_DURATION_CAP_PER_TAG_S: float = 2.0
+    TTS_TURN_PARALLEL_START: int = 1
+    WHISPER_COMPUTE_TYPE: str = "int8"
+    VOICE_SPATIAL_LIMITER: dict = {"ceiling": 0.95, "release_ms": 120.0}
 
     VOICE_SPATIAL_REVERB: dict = {"room_size": 0.35, "damping": 0.65, "wet_level": 0.05, "dry_near": 1.0, "dry_far": 0.15}
     VOICE_SPATIAL_COMPRESSOR: dict = {"threshold_db": -22, "ratio": 4.0, "attack_ms": 2.0, "release_ms": 50.0}
@@ -388,6 +436,7 @@ class Settings(BaseSettings):
     DOCUMENT_REDACTION_ENABLED: bool = True
     DOCUMENT_REDACTION_REPLACEMENT_NAME: str = "John Doe"
     DOCUMENT_REDACTION_SAVE_DIAGNOSTIC: bool = False
+    DOCUMENT_REDACTION_OCR_GPU: bool = True
 
     ANOMALY_MIN_BASELINE_WEEKS: int = 4
     ANOMALY_CLEAN_BASELINE_DISTANCE: float = 0.08
@@ -396,12 +445,17 @@ class Settings(BaseSettings):
     ANOMALY_FLAG_TREND_THRESHOLD: float = 0.3
     ANOMALY_TREND_EPSILON: float = 1e-6
 
-    @field_validator("ADMIN_EMAIL_WHITELIST", mode="before")
-    @classmethod
-    def _parse_admin_emails(cls, v):
-        if isinstance(v, str):
-            return [e.strip() for e in v.split(",") if e.strip()]
-        return v
+    SCORECARD_VITALS_WINDOW_DAYS: int = 365
+    SCORECARD_VITALS_CACHE_TTL_SECONDS: int = 600
+    SCORECARD_VITALS_CACHE_MAX_ENTRIES: int = 512
+
+    @property
+    def admin_emails(self) -> frozenset[str]:
+        return frozenset(e.strip().lower() for e in self.ADMIN_EMAIL_WHITELIST.split(",") if e.strip())
+
+    @property
+    def trusted_proxy_networks(self) -> tuple[str, ...]:
+        return tuple(n.strip() for n in self.TRUSTED_PROXY_NETWORKS.split(",") if n.strip())
 
     class Config:
         env_file = "../.env"

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import api from '../services/api'
+import { logger } from '../services/logger'
 import { getCategory, getIconComponent } from '../design-language/theme'
 
 const DocumentTypesContext = createContext(null)
@@ -17,7 +18,7 @@ export function DocumentTypesProvider({ children }) {
         }
       })
       setTypes(next)
-    }).catch(() => {})
+    }).catch((err) => logger.warn('Failed to load document types', err))
   }, [])
 
   const getDocumentType = useCallback((key) => {

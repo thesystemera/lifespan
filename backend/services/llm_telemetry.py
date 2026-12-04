@@ -1,4 +1,5 @@
 import time
+from contextvars import ContextVar, Token
 from typing import Any
 from services import logger
 
@@ -14,6 +15,13 @@ _USAGE: dict[tuple[str, str, str], dict[str, Any]] = {}
 _USAGE_BY_USER: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 _FALLBACKS: dict[str, int] = {}
 _STARTED_AT = time.time()
+_usage_user_id: ContextVar[str | None] = ContextVar("llm_usage_user_id", default=None)
+
+def set_usage_user(user_id: str | None) -> Token:
+    return _usage_user_id.set(str(user_id) if user_id else None)
+
+def reset_usage_user(token: Token) -> None:
+    _usage_user_id.reset(token)
 
 
 def _empty_row() -> dict[str, Any]:
@@ -57,6 +65,7 @@ def record_usage(
     ms: float = 0.0,
     error: bool = False,
 ) -> None:
+    user_id = user_id or _usage_user_id.get()
     call_usd = _estimate_usd(model, prompt_tokens, output_tokens, cached_tokens)
     global_row = _USAGE.setdefault((provider, model, task), _empty_row())
     _accumulate(global_row, prompt_tokens, output_tokens, cached_tokens, reasoning_tokens, ms, error, call_usd)
@@ -72,7 +81,7 @@ def record_gemini_usage(task: str, model: str, usage_metadata: Any, ms: float, e
     thoughts = int(getattr(um, "thoughts_token_count", 0) or 0) if um else 0
     record_usage(
         task=task, provider="gemini", model=model, user_id=user_id,
-        prompt_tokens=prompt, output_tokens=output,
+        prompt_tokens=prompt, output_tokens=output + thoughts,
         cached_tokens=cached, reasoning_tokens=thoughts,
         ms=ms, error=error,
     )

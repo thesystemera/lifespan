@@ -7,15 +7,18 @@ import zipfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
-from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.health_record import HealthMetric
+from core.process_pool import run_cpu_bound
 from services.export_parser.base_parser import BaseExportParser
-from services.export_parser.wearable_import import extract_zip_with_progress, write_temp_upload
-from services.health_utils import extract_scalar_value
+from services.export_parser.wearable_import import (
+    build_metric_insert_rows,
+    emit_import_stage,
+    extract_zip_with_progress,
+    metric_date_range,
+    persist_metric_rows,
+)
 
 _DAILY_SCALAR_PREFIXES = {
     "steps-": ("steps_daily", "steps"),
@@ -42,6 +45,9 @@ _ACTIVE_MINUTES_PREFIXES = {
 
 _COMPLEX_PREFIXES = ("heart_rate-", "sleep-", "exercise-", "activity-")
 
+def _is_json_member(name: str) -> bool:
+    return name.lower().endswith(".json")
+
 class FitbitParser(BaseExportParser):
     platform = "fitbit"
 
@@ -57,7 +63,7 @@ class FitbitParser(BaseExportParser):
         try:
             if os.path.isfile(path) and zipfile.is_zipfile(path):
                 extracted_dir = tempfile.mkdtemp(prefix="fitbit_")
-                await extract_zip_with_progress(path, extracted_dir, emit=emit, stages=stages)
+                await extract_zip_with_progress(path, extracted_dir, emit=emit, stages=stages, predicate=_is_json_member)
             else:
                 extracted_dir = path
                 await _emit("using_existing_dir", {"path": extracted_dir})
@@ -83,7 +89,7 @@ class FitbitParser(BaseExportParser):
             }
         finally:
             if extracted_dir and extracted_dir != path and os.path.isdir(extracted_dir):
-                shutil.rmtree(extracted_dir, ignore_errors=True)
+                await asyncio.to_thread(shutil.rmtree, extracted_dir, ignore_errors=True)
 
     @staticmethod
     def _index_jsons(root: str) -> dict[str, list[str]]:
@@ -385,7 +391,7 @@ class FitbitParser(BaseExportParser):
         return list(merged_by_day.values()) + passthrough
 
 async def import_fitbit_zip(
-    content: bytes,
+    path: str,
     user_id: str,
     db: AsyncSession,
     *,
@@ -393,107 +399,43 @@ async def import_fitbit_zip(
     dedup: bool = True,
     source_document_id: str | None = None,
 ) -> dict:
-    source_document_uuid = UUID(source_document_id) if source_document_id else None
+    parser = FitbitParser()
+    result = await parser.parse(
+        path,
+        user_id=user_id,
+        emit=emit,
+    )
 
-    tmp_path = await asyncio.to_thread(write_temp_upload, content, ".zip")
+    records = result.get("aggregated", result.get("records", []))
+    stages = result.setdefault("stages", [])
 
-    try:
-        parser = FitbitParser()
-        result = await parser.parse(
-            tmp_path,
-            user_id=user_id,
-            emit=emit,
-        )
+    await emit_import_stage(emit, stages, "building_rows_started", {"input_count": len(records)})
+    metric_rows = await run_cpu_bound(
+        build_metric_insert_rows,
+        records,
+        user_id,
+        source_document_id,
+        "fitbit",
+    )
+    await emit_import_stage(emit, stages, "rows_built", {"row_count": len(metric_rows)})
 
-        records = result.get("aggregated", result.get("records", []))
+    metric_rows, skipped = await persist_metric_rows(
+        db,
+        user_id,
+        "fitbit",
+        metric_rows,
+        dedup=dedup,
+        emit=emit,
+        stages=stages,
+    )
 
-        db_records = []
-        for rec in records:
-            raw_value = rec.get("value")
-            scalar_value = extract_scalar_value(raw_value, rec.get("metric_type", "unknown"))
+    date_range = await run_cpu_bound(metric_date_range, metric_rows)
 
-            unit = rec.get("unit", "")
-            if isinstance(raw_value, dict) and not unit:
-                unit = "mixed"
-
-            recorded_at = None
-            if rec.get("recorded_at"):
-                try:
-                    recorded_at = datetime.fromisoformat(rec["recorded_at"])
-                except (ValueError, TypeError):
-                    pass
-            if not recorded_at:
-                recorded_at = datetime.now(timezone.utc)
-
-            meta = {
-                "parsed_value": raw_value,
-                "parsed_unit": rec.get("unit"),
-                **(rec.get("record_metadata") or {}),
-            }
-            if source_document_id:
-                meta["_source_document_id"] = source_document_id
-            db_records.append(HealthMetric(
-                user_id=user_id,
-                metric_type=rec.get("metric_type", "unknown"),
-                value=scalar_value,
-                unit=unit,
-                source=rec.get("source", "fitbit"),
-                source_document_id=source_document_uuid,
-                recorded_at=recorded_at,
-                record_metadata=meta,
-            ))
-
-        skipped = 0
-        if dedup and db_records:
-            dates = [r.recorded_at for r in db_records if r.recorded_at]
-            if dates:
-                min_dt = min(dates)
-                max_dt = max(dates)
-                db_result = await db.execute(
-                    select(HealthMetric.user_id, HealthMetric.metric_type,
-                           HealthMetric.source, HealthMetric.recorded_at)
-                    .where(
-                        HealthMetric.user_id == user_id,
-                        HealthMetric.source == "fitbit",
-                        HealthMetric.recorded_at >= min_dt,
-                        HealthMetric.recorded_at <= max_dt,
-                    )
-                )
-                existing_keys = set()
-                for row in db_result.all():
-                    existing_keys.add((str(row[0]), row[1], row[2], row[3]))
-
-                new_records = []
-                for r in db_records:
-                    key = (str(r.user_id), r.metric_type, r.source, r.recorded_at)
-                    if key in existing_keys:
-                        skipped += 1
-                    else:
-                        new_records.append(r)
-                db_records = new_records
-
-        if db_records:
-            db.add_all(db_records)
-
-        dates = [r.recorded_at for r in db_records if r.recorded_at]
-        date_range = None
-        if dates:
-            date_range = {
-                "from": min(dates).isoformat(),
-                "to": max(dates).isoformat(),
-            }
-
-        return {
-            "platform": result["platform"],
-            "stages": result.get("stages", []),
-            "records_raw": len(records),
-            "metrics": db_records,
-            "skipped": skipped,
-            "date_range": date_range,
-        }
-    finally:
-        try:
-            if os.path.exists(tmp_path):
-                await asyncio.to_thread(os.remove, tmp_path)
-        except OSError:
-            pass
+    return {
+        "platform": result["platform"],
+        "stages": result.get("stages", []),
+        "records_raw": len(records),
+        "metrics": metric_rows,
+        "skipped": skipped,
+        "date_range": date_range,
+    }

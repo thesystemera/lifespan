@@ -19,9 +19,7 @@ class IHerbProvider(BaseHtmlProvider):
     default_currency = "USD"
     product_href_pattern = re.compile(r"/pr/(?:[^/?#]+/)?(\d+)(?:[/?#]|$)")
     search_link_selector = "a[href*='/pr/']"
-    # iHerb is Cloudflare-fronted and injects /cdn-cgi/challenge-platform/ on EVERY normal page,
-    # so the broad base markers (challenge-platform, cf-challenge) false-positive as a block.
-    # Narrow to markers that only appear on an actual challenge interstitial.
+    # Cloudflare injects challenge-platform on every iHerb page; only interstitial-specific markers mean a block.
     blocked_markers = ("challenge-error-text", "__cf_chl", "enable javascript and cookies")
 
     def search_url(self, query: str, locale: str, page: int = 1) -> str:

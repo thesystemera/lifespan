@@ -5,10 +5,14 @@ from noise import pnoise1  # type: ignore
 from core.config import get_settings
 _settings = get_settings()
 
+_LIMITER_BLOCK = 64
+
 class StreamingSpatialProcessor:
 
     def __init__(self, sample_rate: int, speaker: str = None, start_mix: float = 0.0):
         self.sample_rate = sample_rate
+        self.speaker = speaker
+        self.start_mix = float(start_mix)
         self.base_pan = _settings.VOICE_SPEAKER_PAN.get(speaker, 0.0) if speaker else 0.0
         self.current_mix = float(start_mix)
         self._pan_noise_idx = 0.0
@@ -25,8 +29,6 @@ class StreamingSpatialProcessor:
         self._src_next_mix = None
         self._src_duration = None
         self._ramp_ratio = 0.25
-
-        self.last_mix_values = {'spline': 0.0, 'effective': 0.0, 'pan': 0.0}
 
         fx = self.fx_cfg
         c_cfg = fx['compressor']
@@ -62,6 +64,16 @@ class StreamingSpatialProcessor:
             release_ms=c_cfg['release_ms'],
         )
         self.master_board.append(self.compressor)
+
+        l_cfg = _settings.VOICE_SPATIAL_LIMITER
+        self._limiter_ceiling = float(l_cfg['ceiling'])
+        block_s = _LIMITER_BLOCK / sample_rate
+        self._limiter_release = float(1.0 - np.exp(-block_s / (float(l_cfg['release_ms']) / 1000.0)))
+        self._limiter_gain = 1.0
+        self._limiter_ramp = (np.arange(_LIMITER_BLOCK, dtype=np.float32) + 1.0) / _LIMITER_BLOCK
+
+    def fork(self) -> "StreamingSpatialProcessor":
+        return StreamingSpatialProcessor(self.sample_rate, speaker=self.speaker, start_mix=self.start_mix)
 
     def set_target_mix(self, mix: float, next_mix: float = None, duration_hint: float = None):
         self._src_start_time = time.time()
@@ -104,12 +116,6 @@ class StreamingSpatialProcessor:
         effective_mix = np.clip(self.current_mix + mix_jitter, 0.0, 1.0)
         pan = np.clip(self.base_pan + pan_jitter, -1.0, 1.0)
 
-        self.last_mix_values = {
-            'spline': float(self.current_mix),
-            'effective': float(effective_mix),
-            'pan': float(pan),
-        }
-
         fx = self.fx_cfg
         self.high_shelf.gain_db = fx['eq']['high_cut_near'] + (fx['eq']['high_cut_far'] - fx['eq']['high_cut_near']) * effective_mix
         self.high_shelf.cutoff_frequency_hz = fx['eq']['high_cut_freq_near'] + (fx['eq']['high_cut_freq_far'] - fx['eq']['high_cut_freq_near']) * effective_mix
@@ -133,8 +139,35 @@ class StreamingSpatialProcessor:
         proc = self.master_board(mixed, sample_rate=self.sample_rate, reset=False)
         proc *= self.makeup_gain_linear
 
-        max_abs = np.max(np.abs(proc))
-        if max_abs > 1.0:
-            proc = proc / max_abs
+        proc = self._limit(proc)
         proc = (proc * 32767).astype(np.int16)
         return proc.tobytes()
+
+    def _limit(self, proc: np.ndarray) -> np.ndarray:
+        n = proc.shape[0]
+        if n == 0:
+            return proc
+        peaks = np.max(np.abs(proc), axis=1)
+        n_blocks = -(-n // _LIMITER_BLOCK)
+        padded = np.pad(peaks, (0, n_blocks * _LIMITER_BLOCK - n))
+        block_peaks = padded.reshape(n_blocks, _LIMITER_BLOCK).max(axis=1)
+        targets = np.minimum(1.0, self._limiter_ceiling / np.maximum(block_peaks, 1e-9))
+
+        gains = np.empty(n_blocks + 1, dtype=np.float32)
+        g = self._limiter_gain
+        gains[0] = g
+        release = self._limiter_release
+        for i, target in enumerate(targets.tolist()):
+            g = min(target, g + (1.0 - g) * release)
+            gains[i + 1] = g
+        envelope = (gains[:-1, None] + (gains[1:] - gains[:-1])[:, None] * self._limiter_ramp[None, :]).reshape(-1)[:n]
+        self._limiter_gain = float(envelope[-1])
+        proc = proc * envelope[:, None]
+
+        knee = self._limiter_ceiling
+        magnitude = np.abs(proc)
+        over = magnitude > knee
+        if over.any():
+            headroom = 1.0 - knee
+            proc[over] = np.sign(proc[over]) * (knee + headroom * np.tanh((magnitude[over] - knee) / headroom))
+        return proc

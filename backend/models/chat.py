@@ -36,11 +36,13 @@ class ChatMessage(Base):
     tool_results = Column(JSONB, nullable=True)
     context_intelligence = Column(JSONB, nullable=True)
     attachments = Column(JSONB, nullable=True)
+    client_message_id = Column(Text, nullable=True)
     embedding = Column(BYTEA, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
         Index("idx_chat_msg_conversation", "conversation_id", "created_at"),
+        Index("uq_chat_msg_client_id", "conversation_id", "client_message_id", unique=True),
     )
 
 class ContextCache(Base):

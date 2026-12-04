@@ -1,6 +1,7 @@
 import { ResponsiveContainer } from 'recharts'
-import { createCSSInjector, CHART_TOOLTIP_STYLE } from './theme'
-import { initMotion } from './motion'
+import { createCSSInjector, CHART, CHART_TOOLTIP_STYLE } from './theme'
+import { ANIM, initMotion } from './motion'
+import { timeAxisProps } from '../utils/chartMath'
 
 const CSS = `
 .chart-section{margin-top:2rem}
@@ -8,7 +9,7 @@ const CSS = `
 .chart-section-header{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.6rem;flex-wrap:wrap}
 .chart-section-title{font-size:.85rem;font-weight:600;color:var(--text)}
 .chart-section-controls{display:flex;align-items:center;justify-content:flex-end;gap:.4rem;flex-wrap:wrap}
-.chart-viewport{--chart-height:240px;width:100%;height:var(--chart-height);position:relative;animation:ls-fade-in .45s ease both}
+.chart-viewport{--chart-height:240px;width:100%;height:var(--chart-height);position:relative;animation:${ANIM.fadeIn} .45s ease both}
 @media (prefers-reduced-motion:reduce){.chart-viewport{animation:none}}
 .chart-stale-hint{font-size:.66rem;font-style:italic;font-weight:400;color:var(--text-muted);white-space:nowrap;text-transform:none;letter-spacing:0}
 .chart-viewport.tall{--chart-height:300px}
@@ -84,6 +85,32 @@ export function StaleDataHint({ lastDate, thresholdDays = 7 }) {
   )
 }
 
+function YearAwareTick({ x, y, payload, fmt }) {
+  const label = fmt ? fmt(payload.value) : payload.value
+  const isYear = /\d{4}/.test(String(label))
+  return (
+    <text
+      x={x}
+      y={y}
+      dy={14}
+      textAnchor="middle"
+      fontSize={isYear ? 12 : 11}
+      fontWeight={isYear ? 700 : 600}
+      fill={isYear ? 'var(--text)' : CHART.tickFill}
+    >
+      {label}
+    </text>
+  )
+}
+
+export function timeXAxisProps(data, opts) {
+  const { tickFormatter, ...rest } = timeAxisProps(data, opts)
+  return {
+    ...rest,
+    tick: (props) => <YearAwareTick {...props} fmt={tickFormatter} />,
+  }
+}
+
 export function chartTooltipProps({ contentStyle, ...props } = {}) {
   return {
     contentStyle: { ...CHART_TOOLTIP_STYLE, ...(contentStyle || {}) },
@@ -107,13 +134,18 @@ export function ChartLegend({ items = [] }) {
   if (!items.length) return null
   return (
     <div className="chart-legend">
-      {items.map((item) => (
-        <span key={item.key || item.label} className="chart-legend-item">
-          <span className="chart-legend-dot" style={{ background: item.color }} />
-          <span className="chart-legend-label">{item.label}</span>
-          {item.meta && <span className="chart-legend-meta">{item.meta}</span>}
-        </span>
-      ))}
+      {items.map((item) => {
+        const Icon = item.icon
+        return (
+          <span key={item.key || item.label} className="chart-legend-item">
+            {Icon
+              ? <Icon size={12} strokeWidth={2.25} style={{ color: item.color, flex: '0 0 auto' }} />
+              : <span className="chart-legend-dot" style={{ background: item.color }} />}
+            <span className="chart-legend-label">{item.label}</span>
+            {item.meta && <span className="chart-legend-meta">{item.meta}</span>}
+          </span>
+        )
+      })}
     </div>
   )
 }

@@ -1,11 +1,15 @@
 import asyncio
+import os
 import re as _re
 import uuid as _uuid
-from datetime import datetime, timezone
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete as sql_delete, event, or_, select
+import httpx
+from google.genai.errors import APIError
+from sqlalchemy import delete as sql_delete, event, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -24,14 +28,14 @@ from core.document_filesystem import (
 from db.database import async_session_maker
 from models.health_record import HealthMetric, MetricSnapshot, SupplementStack, MedicationStack, DiagnosisList
 from models.document import HealthDocument
+from models.report import HealthReport
 from services.document_schemas import (
     PROVENANCE_DEFAULT,
     PROVENANCE_INFERRED,
     PROVENANCE_EXTRACTED,
     PROVENANCE_RESEARCHED,
     PROVENANCE_USER,
-    provenance_rank,
-    stamp_provenance,
+    provenance_outranks,
     tracker_field_plan,
 )
 from services.health_utils import (
@@ -41,29 +45,43 @@ from services.health_utils import (
     parse_optional_float,
     parse_optional_int,
 )
+from services.progress_hub import document_deleted_change_payload, emit_data_changed
 from services.suggest_service import suggest_service
 from services.tracked_domains import TRACKED_DOMAINS
-from services import logger, thumbnail_service
+from services import logger, storage_service, thumbnail_service
 settings = get_settings()
 
-_pending_ids: set[str] = set()
+_PENDING_DOC_IDS_KEY = "document_lifecycle_pending_ids"
 
-@event.listens_for(HealthDocument, "after_insert")
-def _on_doc_inserted(_mapper, _connection, target):
-    _pending_ids.add(str(target.id))
+IdentityResolver = Callable[[str, str, AsyncSession, Callable[[AsyncSession, str], Awaitable[Any]]], Awaitable[dict[str, Any]]]
+_identity_resolver: IdentityResolver | None = None
+
+def set_identity_resolver(resolver: IdentityResolver) -> None:
+    global _identity_resolver
+    _identity_resolver = resolver
+
+async def _resolve_identity(kind: str, name: str, db: AsyncSession) -> dict[str, Any]:
+    if _identity_resolver is None:
+        return {"canonical_name": name, "canonical_key": normalise_name(name), "identity_source": "raw_name"}
+    return await _identity_resolver(name, kind, db, TRACKED_DOMAINS[kind]["find_fn"])
+
+@event.listens_for(Session, "after_flush")
+def _on_flush(session, _flush_context):
+    inserted = [str(obj.id) for obj in session.new if isinstance(obj, HealthDocument)]
+    if inserted:
+        session.info.setdefault(_PENDING_DOC_IDS_KEY, set()).update(inserted)
 
 @event.listens_for(Session, "after_commit")
-def _on_commit(_session):
-    if not _pending_ids:
+def _on_commit(session):
+    ids = session.info.pop(_PENDING_DOC_IDS_KEY, None)
+    if not ids:
         return
-    ids = _pending_ids.copy()
-    _pending_ids.clear()
     try:
-        loop = asyncio.get_running_loop()
-        for doc_id in ids:
-            loop.create_task(_process_document(doc_id))
+        asyncio.get_running_loop()
     except RuntimeError:
-        pass
+        return
+    for doc_id in ids:
+        spawn(_process_document(doc_id))
 
 async def _process_document(doc_id: str):
     async with async_session_maker() as db:
@@ -74,7 +92,7 @@ async def _process_document(doc_id: str):
             return
         try:
             await on_document_created(doc, db)
-        except (ValueError, RuntimeError, OSError, SQLAlchemyError):
+        except (ValueError, RuntimeError, OSError, SQLAlchemyError, httpx.HTTPError, APIError):
             await db.rollback()
             logger.exception("Document post-processing failed for %s", doc_id)
 
@@ -107,7 +125,6 @@ def _should_project_document(doc: HealthDocument, categories: set[str]) -> bool:
 
 async def delete_document_projections(db: AsyncSession, user_id: str | UUID, document_id: str | UUID) -> dict[str, int]:
     document_uuid = UUID(str(document_id))
-    document_id_text = str(document_uuid)
     deleted = {
         "metrics": 0,
         "metric_snapshots": 0,
@@ -116,21 +133,23 @@ async def delete_document_projections(db: AsyncSession, user_id: str | UUID, doc
         "diagnoses": 0,
     }
 
-    result = await db.execute(
-        sql_delete(HealthMetric).where(
-            HealthMetric.user_id == user_id,
-            or_(
-                HealthMetric.source_document_id == document_uuid,
-                HealthMetric.record_metadata["_source_document_id"].astext == document_id_text,
-                HealthMetric.record_metadata["document_id"].astext == document_id_text,
-            ),
-        )
+    metric_clause = (
+        HealthMetric.user_id == user_id,
+        HealthMetric.source_document_id == document_uuid,
     )
+    span = (await db.execute(
+        select(func.min(HealthMetric.recorded_at), func.max(HealthMetric.recorded_at)).where(*metric_clause)
+    )).one()
+    result = await db.execute(sql_delete(HealthMetric).where(*metric_clause))
     deleted["metrics"] = result.rowcount or 0
 
-    if deleted["metrics"]:
+    if deleted["metrics"] and span[0] is not None:
         result = await db.execute(
-            sql_delete(MetricSnapshot).where(MetricSnapshot.user_id == user_id)
+            sql_delete(MetricSnapshot).where(
+                MetricSnapshot.user_id == user_id,
+                MetricSnapshot.week_start > span[0] - timedelta(days=7),
+                MetricSnapshot.week_start <= span[1],
+            )
         )
         deleted["metric_snapshots"] = result.rowcount or 0
 
@@ -160,10 +179,47 @@ async def delete_document_projections(db: AsyncSession, user_id: str | UUID, doc
 
     return deleted
 
+async def _delete_report_row(db: AsyncSession, doc: HealthDocument) -> bool:
+    if doc.document_type != "analysis_report":
+        return False
+    report_id = (doc.extracted_data or {}).get("_report_id")
+    if not report_id:
+        return False
+    result = await db.execute(select(HealthReport).where(
+        HealthReport.id == report_id,
+        HealthReport.user_id == doc.user_id,
+    ))
+    report = result.scalar_one_or_none()
+    if report is None:
+        return False
+    await db.delete(report)
+    return True
+
+def _remove_thumbnail(user_id: str, doc_id: str) -> None:
+    try:
+        os.remove(thumbnail_service.get_thumbnail_path(user_id, doc_id))
+    except OSError:
+        pass
+
+async def delete_health_document(db: AsyncSession, actor_user_id: str | UUID, doc: HealthDocument) -> dict[str, Any]:
+    """SSOT document delete: projections, linked report row, the document row, stored file, thumbnail,
+    then the data_changed broadcast. Router and chat tools both call this."""
+    deleted = await delete_document_projections(db, doc.user_id, doc.id)
+    report_deleted = await _delete_report_row(db, doc)
+    await db.delete(doc)
+    await db.commit()
+
+    await storage_service.delete_file(doc.file_key)
+    await asyncio.to_thread(_remove_thumbnail, str(doc.user_id), str(doc.id))
+
+    raw_scopes, changed_models = document_deleted_change_payload(doc, deleted, report_deleted=report_deleted)
+    await emit_data_changed(str(actor_user_id), raw_scopes, models=changed_models)
+    return {**deleted, "report": report_deleted}
+
 def tracked_active_clause(model_cls):
     """Domain definition of an 'active' tracker row: diagnoses use status, the rest use stopped_at."""
     if model_cls is DiagnosisList:
-        return DiagnosisList.status != "resolved"
+        return DiagnosisList.status.is_distinct_from("resolved")
     return model_cls.stopped_at.is_(None)
 
 async def find_active_tracked(db: AsyncSession, model_cls, user_id: str | UUID, canonical_key: str):
@@ -196,8 +252,6 @@ async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
         return item
     suggestion = suggestions[0]
     enriched = {**item}
-    if not enriched.get("canonical_name") and suggestion.get("canonical"):
-        enriched["canonical_name"] = suggestion.get("canonical")
     if not enriched.get("form") and suggestion.get("suggested_form"):
         enriched["form"] = suggestion.get("suggested_form")
         prov["form"] = PROVENANCE_RESEARCHED
@@ -213,7 +267,11 @@ async def _enrich_supplement_item(item: dict, db: AsyncSession) -> dict:
 
 async def _existing_lab_context(user_id: str, db: AsyncSession) -> dict[str, Any]:
     result = await db.execute(
-        select(HealthMetric.metric_type, HealthMetric.record_metadata)
+        select(
+            HealthMetric.metric_type,
+            HealthMetric.record_metadata["aliases"],
+            HealthMetric.record_metadata["panel"].astext,
+        )
         .where(
             HealthMetric.user_id == user_id,
             HealthMetric.source == "lab_document",
@@ -222,37 +280,28 @@ async def _existing_lab_context(user_id: str, db: AsyncSession) -> dict[str, Any
     )
     canonical: dict[str, set[str]] = {}
     panels: set[str] = set()
-    for metric_type, metadata in result.all():
+    for metric_type, aliases, panel in result.all():
         canonical.setdefault(metric_type, set())
-        if isinstance(metadata, dict):
-            for alias in metadata.get("aliases") or []:
+        if isinstance(aliases, list):
+            for alias in aliases:
                 if isinstance(alias, str):
                     canonical[metric_type].add(alias.lower())
-            panel = metadata.get("panel")
-            if isinstance(panel, str) and panel:
-                panels.add(panel)
+        if panel:
+            panels.add(panel)
     return {
         "canonical": {k: sorted(v) for k, v in canonical.items()},
         "panels": sorted(panels),
     }
 
-async def _has_existing_lab_metric(
-    user_id: str,
-    metric_type: str,
-    recorded_at: datetime,
-    source_document_id: UUID,
-    db: AsyncSession,
-) -> bool:
+async def _document_lab_metric_keys(user_id: str, source_document_id: UUID, db: AsyncSession) -> set[tuple[str, datetime]]:
     result = await db.execute(
-        select(HealthMetric.id).where(
+        select(HealthMetric.metric_type, HealthMetric.recorded_at).where(
             HealthMetric.user_id == user_id,
-            HealthMetric.metric_type == metric_type,
-            HealthMetric.recorded_at == recorded_at,
             HealthMetric.source == "lab_document",
             HealthMetric.source_document_id == source_document_id,
         )
     )
-    return result.scalar_one_or_none() is not None
+    return {(metric_type, recorded_at) for metric_type, recorded_at in result.all()}
 
 def _resolve_metric_date(raw_date: str | None, fallback: datetime) -> datetime:
     if raw_date and isinstance(raw_date, str):
@@ -327,6 +376,7 @@ async def _promote_lab_metrics(doc: HealthDocument, extracted: dict, db: AsyncSe
     fallback_date = _resolve_date(extracted, doc.recorded_at)
 
     existing_lookup: dict[str, set[str]] = {k: set(v) for k, v in context["canonical"].items()}
+    existing_keys = await _document_lab_metric_keys(user_id, doc.id, db)
 
     created: list[HealthMetric] = []
     for item in classified:
@@ -348,8 +398,9 @@ async def _promote_lab_metrics(doc: HealthDocument, extracted: dict, db: AsyncSe
         existing_lookup[metric_type] = set(merged_aliases) | {a for a in new_aliases if a != metric_type}
 
         recorded_at = _resolve_metric_date(item.get("date"), fallback_date)
-        if await _has_existing_lab_metric(user_id, metric_type, recorded_at, doc.id, db):
+        if (metric_type, recorded_at) in existing_keys:
             continue
+        existing_keys.add((metric_type, recorded_at))
 
         flag = item.get("flag")
         if not flag:
@@ -430,13 +481,13 @@ def _owns_field(row, attr: str) -> bool:
     return (row.field_provenance or {}).get(attr) == PROVENANCE_USER
 
 def _set_attr(row, attr: str, value, source: str) -> bool:
-    """Provenance-aware write: fill if empty, else overwrite only with a strictly higher-trust source.
-    A user/extracted value therefore survives a re-upload's guesses; research improves only weaker values."""
+    """Provenance-aware write (Rule 32): fill if empty, else overwrite only with an at-least-as-trusted
+    source, so the newest equal-trust document wins while guesses never clobber facts or user edits."""
     if value in (None, ""):
         return False
     prov = dict(row.field_provenance or {})
     existing = getattr(row, attr)
-    if existing not in (None, "") and provenance_rank(source) <= provenance_rank(prov.get(attr)):
+    if existing not in (None, "") and not provenance_outranks(source, prov.get(attr)):
         return False
     if existing == value and prov.get(attr) == source:
         return False
@@ -445,48 +496,35 @@ def _set_attr(row, attr: str, value, source: str) -> bool:
     row.field_provenance = prov
     return True
 
-def _stamp(row, attr: str, source: str) -> None:
-    prov = dict(row.field_provenance or {})
-    prov[attr] = source
-    row.field_provenance = prov
-
-def _merge_supply(row, item: dict, effective_date: datetime, source: str) -> bool:
+def _merge_supply(row, item: dict, effective_date: datetime) -> bool:
     """Newer-supply-wins merge of purchase_date/started_at/quantity, unless the user owns the timeline.
-    started_at falls back to purchase_date only when neither the document nor the extractor inferred one."""
+    Each field still honours provenance; started_at falls back to purchase_date only when neither the
+    document nor the extractor gave one."""
     if _owns_field(row, "started_at"):
         return False
-    purchase_date = _date_or_none(item.get("purchase_date")) or effective_date
-    started_at = _date_or_none(item.get("started_at")) or purchase_date
+    explicit_purchase = _date_or_none(item.get("purchase_date"))
+    explicit_start = _date_or_none(item.get("started_at"))
+    purchase_date = explicit_purchase or effective_date
+    started_at = explicit_start or purchase_date
     if row.started_at and started_at < row.started_at:
         return False
-    row.purchase_date = purchase_date
-    row.started_at = started_at
-    _stamp(row, "purchase_date", source if _date_or_none(item.get("purchase_date")) else PROVENANCE_INFERRED)
-    _stamp(row, "started_at", source if _date_or_none(item.get("started_at")) else PROVENANCE_INFERRED)
-    quantity = parse_optional_int(item.get("quantity"))
-    if quantity is not None and not _owns_field(row, "quantity"):
-        row.quantity = quantity
-        _stamp(row, "quantity", source)
+    changed = _set_attr(row, "purchase_date", purchase_date,
+                        _item_field_source(item, "purchase_date") if explicit_purchase else PROVENANCE_INFERRED)
+    changed |= _set_attr(row, "started_at", started_at,
+                         _item_field_source(item, "started_at") if explicit_start else PROVENANCE_INFERRED)
+    changed |= _set_attr(row, "quantity", parse_optional_int(item.get("quantity")), _item_field_source(item, "quantity"))
+    return changed
+
+def _merge_canonical(row, identity: dict[str, Any]) -> bool:
+    """Identity is research-owned: only fill a missing canonical, never overwrite one."""
+    if row.canonical_key or not identity.get("canonical_key"):
+        return False
+    row.canonical_key = identity["canonical_key"]
+    row.canonical_name = identity["canonical_name"]
     return True
 
-def _merge_canonical(row, item: dict, name_attr: str) -> bool:
-    canonical_name = item.get("canonical_name") or item.get("name") or getattr(row, name_attr)
-    canonical_key = normalise_name(canonical_name)
-    if canonical_key and row.canonical_key != canonical_key:
-        row.canonical_key = canonical_key
-        row.canonical_name = canonical_name
-        return True
-    return False
-
 def _merge_stopped(row, item: dict) -> bool:
-    if _owns_field(row, "stopped_at"):
-        return False
-    stopped_at = _date_or_none(item.get("stopped_at"))
-    if stopped_at and row.stopped_at != stopped_at:
-        row.stopped_at = stopped_at
-        _stamp(row, "stopped_at", PROVENANCE_EXTRACTED)
-        return True
-    return False
+    return _set_attr(row, "stopped_at", _date_or_none(item.get("stopped_at")), _item_field_source(item, "stopped_at"))
 
 def _merge_notes_into(row, incoming: str | None) -> bool:
     merged = merge_note_strings(row.notes, incoming)
@@ -495,24 +533,23 @@ def _merge_notes_into(row, incoming: str | None) -> bool:
         return True
     return False
 
-def _incoming_sources(item: dict) -> dict:
-    return item.get("_field_provenance") or {}
+def _item_field_source(item: dict, extract_key: str) -> str:
+    explicit = (item.get("_field_provenance") or {}).get(extract_key)
+    if explicit:
+        return explicit
+    if extract_key in (item.get("inferred") or []):
+        return PROVENANCE_INFERRED
+    return PROVENANCE_EXTRACTED
 
-def _downgrade_inferred(prov: dict, item: dict) -> None:
-    for field in (item.get("inferred") or []):
-        if prov.get(field) == PROVENANCE_EXTRACTED:
-            prov[field] = PROVENANCE_INFERRED
-
-def _merge_tracked_row(kind: str, row, item: dict, effective_date: datetime) -> bool:
+def _merge_tracked_row(kind: str, row, item: dict, effective_date: datetime, identity: dict[str, Any]) -> bool:
     """Provenance-aware merge of an extracted item into an existing tracker row.
     Iterates the schema registry for mergeable fields; each field respects
     provenance precedence (extracted never clobbers user). Supply fields and
     stopped_at use newer-wins; diagnoses use earliest-wins diagnosed_at."""
     domain = TRACKED_DOMAINS[kind]
     name_field = domain["name_field"]
-    prov_in = _incoming_sources(item)
 
-    changed = _merge_canonical(row, item, name_field)
+    changed = _merge_canonical(row, identity)
 
     for extract_key, column, fkind in tracker_field_plan(kind):
         if column in (name_field, "notes", "quantity"):
@@ -524,24 +561,16 @@ def _merge_tracked_row(kind: str, row, item: dict, effective_date: datetime) -> 
             value = parse_optional_float(value)
         elif fkind == "integer":
             value = parse_optional_int(value)
-        changed |= _set_attr(row, column, value, prov_in.get(extract_key) or PROVENANCE_EXTRACTED)
+        changed |= _set_attr(row, column, value, _item_field_source(item, extract_key))
 
     if domain["supply"]:
-        changed |= _merge_supply(row, item, effective_date, PROVENANCE_EXTRACTED)
+        changed |= _merge_supply(row, item, effective_date)
         changed |= _merge_stopped(row, item)
     else:
-        if not _owns_field(row, "diagnosed_at"):
-            diagnosed_at = _date_or_none(item.get("date"))
-            if diagnosed_at and (not row.diagnosed_at or diagnosed_at < row.diagnosed_at):
-                row.diagnosed_at = diagnosed_at
-                _stamp(row, "diagnosed_at", PROVENANCE_EXTRACTED)
-                changed = True
-        if not _owns_field(row, "resolved_at"):
-            resolved_at = _date_or_none(item.get("resolved_at"))
-            if resolved_at and row.resolved_at != resolved_at:
-                row.resolved_at = resolved_at
-                _stamp(row, "resolved_at", PROVENANCE_EXTRACTED)
-                changed = True
+        diagnosed_at = _date_or_none(item.get("date"))
+        if diagnosed_at and (not row.diagnosed_at or diagnosed_at < row.diagnosed_at):
+            changed |= _set_attr(row, "diagnosed_at", diagnosed_at, _item_field_source(item, "date"))
+        changed |= _set_attr(row, "resolved_at", _date_or_none(item.get("resolved_at")), _item_field_source(item, "resolved_at"))
 
     changed |= _merge_notes_into(row, item.get("notes"))
     return changed
@@ -562,6 +591,7 @@ async def create_health_document(
     created_by_user_id: str | UUID | None = None,
     title: str | None = None,
     permissions: dict | None = None,
+    file_sha256: str | None = None,
 ) -> HealthDocument:
 
     doc_id = doc_id or _uuid.uuid4()
@@ -580,6 +610,7 @@ async def create_health_document(
         document_type=document_type,
         file_key=file_key,
         file_size=file_size,
+        file_sha256=file_sha256,
         permissions=permissions or default_permissions(resolved_space),
         extracted_data=payload,
         raw_notes=raw_notes,
@@ -589,9 +620,9 @@ async def create_health_document(
 
     async def _gen_thumb():
         try:
-            await asyncio.to_thread(
-                thumbnail_service.ensure_thumbnail_from_storage,
+            await thumbnail_service.ensure_thumbnail(
                 file_key, str(doc.user_id), str(doc.id),
+                read_bytes=storage_service.read_bytes_or_none,
             )
         except (OSError, ValueError, RuntimeError):
             logger.exception("Thumbnail generation failed for %s", doc.id)
@@ -604,10 +635,18 @@ async def is_duplicate_file(db: AsyncSession, user_id: str | UUID, file_sha256: 
     result = await db.execute(
         select(HealthDocument.id).where(
             HealthDocument.user_id == user_id,
-            HealthDocument.extracted_data["_file_sha256"].astext == file_sha256,
-        )
+            HealthDocument.file_sha256 == file_sha256,
+        ).limit(1)
     )
-    return result.scalar_one_or_none() is not None
+    return result.first() is not None
+
+async def _find_existing_tracked(db: AsyncSession, model_cls, user_id: str, identity: dict[str, Any], name: str):
+    keys = [identity.get("canonical_key"), normalise_name(name)]
+    for key in dict.fromkeys(k for k in keys if k):
+        existing = await find_active_tracked(db, model_cls, user_id, key)
+        if existing is not None:
+            return existing
+    return None
 
 async def _promote_tracked(
     doc: HealthDocument,
@@ -622,7 +661,8 @@ async def _promote_tracked(
     enrich=None,
 ) -> list:
     """SSOT promotion: extracted array -> tracker rows. One path for supplements, medications,
-    diagnoses — dedup on canonical_key (merge into the active row) else insert. Per-domain
+    diagnoses — resolve canonical identity first (research -> suggest -> raw, same resolver as manual
+    create), dedup on that key or the raw name key (merge into the active row) else insert. Per-domain
     build/merge/enrich are parameters; columns derive from the schema registry."""
     inner = extracted.get("extracted") or extracted
     items = inner.get(array_key) or []
@@ -638,9 +678,10 @@ async def _promote_tracked(
         if not name or len(name) < 2:
             continue
         item = await enrich(raw, db) if enrich else raw
-        existing = await find_active_tracked(db, model_cls, user_id, normalise_name(name))
+        identity = await _resolve_identity(array_key, name, db)
+        existing = await _find_existing_tracked(db, model_cls, user_id, identity, name)
         if existing is not None:
-            if merge_existing(existing, item, effective_date):
+            if merge_existing(existing, item, effective_date, identity):
                 if not await _document_exists(db, doc):
                     await db.rollback()
                     return created
@@ -651,7 +692,7 @@ async def _promote_tracked(
             else:
                 logger.document("promote %s: '%s' already current, no change", array_key, name)
             continue
-        row = build_new(user_id, name, item, doc, effective_date)
+        row = build_new(user_id, name, item, doc, effective_date, identity)
         if not await _document_exists(db, doc):
             await db.rollback()
             return created
@@ -662,12 +703,15 @@ async def _promote_tracked(
         logger.document("promote %s: created '%s' (%s)", array_key, name, row.id)
     return created
 
-_PROV_MAP = {
-    "inferred": PROVENANCE_INFERRED,
-    "default": PROVENANCE_DEFAULT,
-}
-
-def _build_tracked_row(kind: str, user_id: str, name: str, item: dict, doc: HealthDocument, effective_date: datetime):
+def _build_tracked_row(
+    kind: str,
+    user_id: str,
+    name: str,
+    item: dict,
+    doc: HealthDocument,
+    effective_date: datetime,
+    identity: dict[str, Any],
+):
     """Build a new tracker row from an extracted item. Columns derive from the schema
     registry; defaults and provenance come from the domain config. All three domains
     (supplements/medications/diagnoses) flow through this one function."""
@@ -675,31 +719,35 @@ def _build_tracked_row(kind: str, user_id: str, name: str, item: dict, doc: Heal
     name_field = domain["name_field"]
 
     cols = _registry_row_values(kind, item)
-    prov = stamp_provenance(cols, PROVENANCE_EXTRACTED)
-    prov.update({k: v for k, v in _incoming_sources(item).items() if k in cols})
+    prov = {
+        column: _item_field_source(item, extract_key)
+        for extract_key, column, _kind in tracker_field_plan(kind)
+        if cols.get(column) not in (None, "")
+    }
     cols[name_field] = name
     prov[name_field] = PROVENANCE_EXTRACTED
 
-    for col, value_source, prov_str in domain.get("build_defaults", []):
+    for col, value_source, provenance in domain.get("build_defaults", []):
         if cols.get(col) is not None:
             continue
         if value_source == "__effective_date__":
-            cols[col] = effective_date
+            value = effective_date
         elif value_source.startswith("__field:"):
-            ref_col = value_source[len("__field:"):]
-            cols[col] = cols.get(ref_col)
+            value = cols.get(value_source.removeprefix("__field:").removesuffix("__"))
         else:
-            cols[col] = value_source
-        prov[col] = _PROV_MAP.get(prov_str, PROVENANCE_DEFAULT)
+            value = value_source
+        if value is None:
+            continue
+        cols[col] = value
+        prov[col] = provenance or PROVENANCE_DEFAULT
 
-    _downgrade_inferred(prov, item)
     cols["notes"] = item.get("notes")
 
     return domain["model"](
         user_id=user_id,
         source_document_id=doc.id,
-        canonical_name=name,
-        canonical_key=normalise_name(name),
+        canonical_name=identity.get("canonical_name") or name,
+        canonical_key=identity.get("canonical_key") or normalise_name(name),
         field_provenance=prov,
         **cols,
     )

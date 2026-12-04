@@ -1,7 +1,9 @@
 import asyncio
 import hashlib
 import json
+import random
 import time
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from enum import Enum
 from typing import Any, Callable
@@ -13,7 +15,6 @@ from google.genai.errors import APIError
 from google.genai.types import HttpOptions
 
 from core.config import get_settings
-from core.background import spawn
 from services import logger
 from services.llm_telemetry import (
     record_deepseek_usage,
@@ -25,20 +26,13 @@ from services.llm_telemetry import (
 
 settings = get_settings()
 
-_semaphore = None
+_global_semaphore: asyncio.Semaphore | None = None
+_domain_semaphores: dict[str, asyncio.Semaphore] = {}
 _circuit_state: dict[str, dict[str, Any]] = {}
+_gemini_clients: dict[int, genai.Client] = {}
 _llm_activity_callback: ContextVar[Callable[[dict], Any] | None] = ContextVar("llm_activity_callback", default=None)
-_LLM_DOMAIN_FIELDS = (
-    "LLM_EXTRACTION",
-    "LLM_RESEARCH",
-    "LLM_SUGGEST",
-    "LLM_CONTEXT",
-    "LLM_ANALYSIS",
-    "LLM_VOICE",
-    "LLM_CHAT",
-    "LLM_CHAT_LOW",
-    "LLM_CHAT_HIGH",
-)
+_RETRYABLE_STATUS_CODES = (429, 500, 502, 503, 504)
+_REQUEST_ERROR_STATUS_CODES = (400, 413, 422)
 
 class LLMTask(str, Enum):
     CHAT_TOOL_LOOP = "chat.tool_loop"
@@ -86,7 +80,8 @@ def resolve_llm(spec: str) -> list[tuple[str, str]]:
     ]
 
 def llm_domain_name(spec: str) -> str:
-    return spec if spec in _LLM_DOMAIN_FIELDS else "LLM_UNKNOWN"
+    is_domain = spec.startswith("LLM_") and isinstance(getattr(get_settings(), spec, None), str)
+    return spec if is_domain else "LLM_UNKNOWN"
 
 def llm_domain_label(spec: str) -> str:
     domain = llm_domain_name(spec)
@@ -112,6 +107,13 @@ def _thinking_budget_for(spec: str) -> int:
     domain = llm_domain_name(spec)
     return int(getattr(settings_obj, f"{domain}_THINKING_BUDGET", settings_obj.GEMINI_THINKING_BUDGET))
 
+def resolve_thinking(spec: str, requested: bool | None, has_consumer: bool) -> bool:
+    if _thinking_budget_for(spec) == 0:
+        return False
+    if requested is not None:
+        return bool(requested)
+    return _thinking_enabled_for(spec) and has_consumer
+
 async def _maybe_await(value):
     if asyncio.iscoroutine(value):
         await value
@@ -121,7 +123,7 @@ async def _emit_llm_activity(callback: Callable[[dict], Any] | None, event: dict
         return
     await _maybe_await(callback(event))
 
-def _activity_payload(event_type: str, *, spec: str, task: str, **extra) -> dict:
+def llm_activity_payload(event_type: str, *, spec: str, task: str, **extra) -> dict:
     domain = llm_domain_name(spec)
     return {
         "type": event_type,
@@ -153,16 +155,34 @@ def _get_gemini_client(timeout: float | None = None) -> genai.Client:
     if not settings.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY not configured")
     timeout_ms = int((timeout or settings.GEMINI_HTTP_TIMEOUT) * 1000)
-    return genai.Client(
-        api_key=settings.GEMINI_API_KEY,
-        http_options=HttpOptions(timeout=timeout_ms),
-    )
+    client = _gemini_clients.get(timeout_ms)
+    if client is None:
+        client = genai.Client(
+            api_key=settings.GEMINI_API_KEY,
+            http_options=HttpOptions(timeout=timeout_ms),
+        )
+        _gemini_clients[timeout_ms] = client
+    return client
 
-def _get_semaphore():
-    global _semaphore
-    if _semaphore is None:
-        _semaphore = asyncio.Semaphore(settings.LLM_MAX_CONCURRENT)
-    return _semaphore
+def _get_global_semaphore() -> asyncio.Semaphore:
+    global _global_semaphore
+    if _global_semaphore is None:
+        _global_semaphore = asyncio.Semaphore(settings.LLM_MAX_CONCURRENT)
+    return _global_semaphore
+
+def _get_domain_semaphore(spec: str) -> asyncio.Semaphore:
+    domain = llm_domain_name(spec)
+    semaphore = _domain_semaphores.get(domain)
+    if semaphore is None:
+        limit = int(getattr(settings, f"{domain}_MAX_CONCURRENT", settings.LLM_DOMAIN_MAX_CONCURRENT))
+        semaphore = asyncio.Semaphore(max(1, limit))
+        _domain_semaphores[domain] = semaphore
+    return semaphore
+
+@asynccontextmanager
+async def llm_concurrency_slot(spec: str):
+    async with _get_domain_semaphore(spec), _get_global_semaphore():
+        yield
 
 def _circuit_key(task: str, model: str | None = None, provider: str | None = None) -> str:
     parts = [provider or "llm", model or "unknown", task]
@@ -209,17 +229,28 @@ def _record_failure(key: str, task: str, err: Exception):
 def _log_llm_failure(task: str, attempts: int, err: Exception):
     logger.llm("%s failed after %d attempt(s): %s: %s", task, attempts, type(err).__name__, err)
 
+def _retry_delay(attempt: int) -> float:
+    base = settings.LLM_RETRY_BACKOFF_BASE ** (attempt + 1)
+    return base * random.uniform(0.5, 1.5)
+
+def _retry_reason(err: Exception) -> str | None:
+    if isinstance(err, (httpx.HTTPStatusError, APIError)):
+        code = _status_code(err)
+        return f"HTTP {code}" if code in _RETRYABLE_STATUS_CODES else None
+    if isinstance(err, (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError)):
+        return type(err).__name__
+    return None
+
 async def retry_with_backoff(
     fn,
     task: str = LLMTask.UNKNOWN.value,
     on_retry: Callable[[dict], Any] | None = None,
     *,
+    spec: str,
     max_retries: int | None = None,
     model: str | None = None,
     provider: str | None = None,
 ):
-    last_err = None
-    attempts = 0
     retries = settings.LLM_MAX_RETRIES if max_retries is None else max_retries
     key = _circuit_key(task, model=model, provider=provider)
     _check_circuit(key, task)
@@ -227,76 +258,32 @@ async def retry_with_backoff(
         attempts = attempt + 1
         t0 = time.time()
         try:
-            async with _get_semaphore():
+            async with llm_concurrency_slot(spec):
                 logger.llm("%s attempt %d/%d start%s", task, attempts, retries + 1, f" model={model}" if model else "")
                 result = await fn()
                 dt = (time.time() - t0) * 1000
                 logger.llm("%s attempt %d/%d OK %.0fms%s", task, attempts, retries + 1, dt, f" model={model}" if model else "")
                 _record_success(key, task)
                 return result
-        except httpx.HTTPStatusError as e:
-            last_err = e
-            if e.response.status_code == 429 and attempt < retries:
-                delay = settings.LLM_RETRY_BACKOFF_BASE ** (attempt + 1)
-                logger.llm("%s 429 - retry %d/%d in %.1fs", task, attempt + 1, retries, delay)
+        except (httpx.HTTPError, APIError, OSError, RuntimeError, ValueError) as e:
+            reason = _retry_reason(e)
+            if reason and attempt < retries:
+                delay = _retry_delay(attempt)
+                logger.llm("%s %s - retry %d/%d in %.1fs", task, reason, attempt + 1, retries, delay)
                 if on_retry:
-                    maybe = on_retry({"task": task, "error_type": "HTTP 429", "attempt": attempt + 1, "max_retries": retries, "delay": delay})
-                    if asyncio.iscoroutine(maybe):
-                        await maybe
+                    await _maybe_await(on_retry({"task": task, "error_type": reason, "attempt": attempt + 1, "max_retries": retries, "delay": delay}))
                 await asyncio.sleep(delay)
                 continue
-            _record_failure(key, task, e)
-            _log_llm_failure(task, attempts, e)
-            if model and provider:
-                record_error(task, provider, model, (time.time() - t0) * 1000)
-            raise
-        except APIError as e:
-            last_err = e
             code = _status_code(e)
-            if code in (429, 500, 502, 503, 504) and attempt < retries:
-                delay = settings.LLM_RETRY_BACKOFF_BASE ** (attempt + 1)
-                logger.llm("%s API %s - retry %d/%d in %.1fs", task, code, attempt + 1, retries, delay)
-                if on_retry:
-                    maybe = on_retry({"task": task, "error_type": f"API {code}", "attempt": attempt + 1, "max_retries": retries, "delay": delay})
-                    if asyncio.iscoroutine(maybe):
-                        await maybe
-                await asyncio.sleep(delay)
-                continue
-            _record_failure(key, task, e)
+            if code not in _REQUEST_ERROR_STATUS_CODES and not _is_cache_missing_error(e):
+                _record_failure(key, task, e)
             _log_llm_failure(task, attempts, e)
             if model and provider:
                 record_error(task, provider, model, (time.time() - t0) * 1000)
-            raise RuntimeError(f"LLM API error ({code}): {e}") from e
-        except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as e:
-            last_err = e
-            if attempt < retries:
-                delay = settings.LLM_RETRY_BACKOFF_BASE ** (attempt + 1)
-                logger.llm("%s %s - retry %d/%d in %.1fs", task, type(e).__name__, attempt + 1, retries, delay)
-                if on_retry:
-                    maybe = on_retry({"task": task, "error_type": type(e).__name__, "attempt": attempt + 1, "max_retries": retries, "delay": delay})
-                    if asyncio.iscoroutine(maybe):
-                        await maybe
-                await asyncio.sleep(delay)
-                continue
-            _record_failure(key, task, e)
-            _log_llm_failure(task, attempts, e)
-            if model and provider:
-                record_error(task, provider, model, (time.time() - t0) * 1000)
+            if isinstance(e, APIError):
+                raise RuntimeError(f"LLM API error ({code}): {e}") from e
             raise
-        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
-            last_err = e
-            _record_failure(key, task, e)
-            _log_llm_failure(task, attempts, e)
-            if model and provider:
-                record_error(task, provider, model, (time.time() - t0) * 1000)
-            raise
-    if last_err:
-        _record_failure(key, task, last_err)
-        _log_llm_failure(task, attempts, last_err)
-        if isinstance(last_err, APIError):
-            raise RuntimeError(f"LLM API error: {last_err}") from last_err
-        raise last_err
-    raise RuntimeError(f"LLM call failed after {attempts} attempts")
+    raise RuntimeError(f"{task} retry loop exited without a result")
 
 def gemini_thinking_config(model: str, extended_thinking: bool, thinking_budget: int | None = None) -> types.ThinkingConfig | None:
     if extended_thinking:
@@ -338,7 +325,7 @@ async def _parse_deepseek_sse_chunk(chunk_data: dict, buffers: dict, on_text, on
         if on_thinking:
             maybe = on_thinking(reasoning)
             if asyncio.iscoroutine(maybe):
-                spawn(maybe)
+                await maybe
     elif buffers.get("debug_first_delta") is None:
         buffers["debug_first_delta"] = sorted(delta.keys())
 
@@ -347,12 +334,12 @@ async def _parse_deepseek_sse_chunk(chunk_data: dict, buffers: dict, on_text, on
         if idx not in buffers["tool_buf"]:
             buffers["tool_buf"][idx] = {"id": "", "name": "", "arguments": ""}
         buf = buffers["tool_buf"][idx]
-        if "id" in tc:
+        if tc.get("id"):
             buf["id"] = tc["id"]
-        fn = tc.get("function", {})
-        if "name" in fn:
+        fn = tc.get("function") or {}
+        if fn.get("name"):
             buf["name"] = fn["name"]
-        if "arguments" in fn:
+        if fn.get("arguments"):
             buf["arguments"] += fn["arguments"]
 
     return choice.get("finish_reason")
@@ -375,47 +362,57 @@ async def _stream_deepseek(
     usage = None
     ttfb = None
     chunk_count = 0
+    stream_error = None
+    body = {**body, "stream_options": {"include_usage": True}}
 
-    async with httpx.AsyncClient(timeout=settings.LLM_STREAM_HTTP_TIMEOUT) as client:
-        async with client.stream(
-            "POST",
-            settings.DEEPSEEK_API_BASE_URL,
-            headers={
-                "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=body,
-        ) as resp:
-            if resp.status_code != 200:
-                error_body = (await resp.aread()).decode(errors="replace")
-                logger.llm("DeepSeek API %s: %s", resp.status_code, logger.preview(error_body, limit=500))
-                resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data: "):
-                    continue
-                data_str = line[6:]
-                if data_str == "[DONE]":
-                    break
-                try:
-                    data = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
-                chunk_count += 1
-                if ttfb is None:
-                    ttfb = (time.time() - t0) * 1000
+    try:
+        async with httpx.AsyncClient(timeout=settings.LLM_STREAM_HTTP_TIMEOUT) as client:
+            async with client.stream(
+                "POST",
+                settings.DEEPSEEK_API_BASE_URL,
+                headers={
+                    "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=body,
+            ) as resp:
+                if resp.status_code != 200:
+                    error_body = (await resp.aread()).decode(errors="replace")
+                    logger.llm("DeepSeek API %s: %s", resp.status_code, logger.preview(error_body, limit=500))
+                    resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+                    data_str = line[6:]
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        data = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    chunk_count += 1
+                    if ttfb is None:
+                        ttfb = (time.time() - t0) * 1000
 
-                if "usage" in data:
-                    usage = data["usage"]
+                    if data.get("usage"):
+                        usage = data["usage"]
 
-                fr = await _parse_deepseek_sse_chunk(data, buffers, on_text, on_thinking)
-                if fr:
-                    finish_reason = fr
+                    fr = await _parse_deepseek_sse_chunk(data, buffers, on_text, on_thinking)
+                    if fr:
+                        finish_reason = fr
+    except (httpx.TransportError, OSError) as e:
+        if not buffers["text_parts"] or buffers["tool_buf"]:
+            raise
+        stream_error = f"{type(e).__name__}: {e}"
+        logger.llm("DeepSeek stream interrupted after partial text — keeping partial stream: %s", stream_error)
 
     dt_total = (time.time() - t0) * 1000
     if usage:
         record_deepseek_usage(task, model, usage, dt_total)
 
     result: dict = {"text": None, "tool_calls": None, "finish_reason": finish_reason, "thinking": None}
+    if stream_error:
+        result["stream_error"] = stream_error
 
     if buffers["text_parts"]:
         result["text"] = "".join(buffers["text_parts"]).strip()
@@ -581,6 +578,7 @@ def to_gemini_contents(messages: list) -> list:
 
 async def llm_chat(
     *,
+    spec: str,
     provider: str,
     model: str,
     messages: list,
@@ -623,10 +621,12 @@ async def llm_chat(
                        task, used_model, body["max_tokens"], tool_count, msg_count, thinking)
             return await _stream_deepseek(body, used_model, task, on_text, on_thinking)
 
-        return await retry_with_backoff(_call, task=task, model=used_model, provider="deepseek", on_retry=on_retry)
+        return await retry_with_backoff(_call, task=task, spec=spec, model=used_model, provider="deepseek", on_retry=on_retry,
+                                        max_retries=settings.LLM_CHAT_MAX_RETRIES)
 
     if provider == "gemini":
         used_model = model
+        cached_content = _usable_system_cache(cached_content, used_model)
         contents = to_gemini_contents(messages) if _needs_gemini_conversion(messages) else messages
         msg_count = len(contents) if isinstance(contents, list) else 1
 
@@ -650,11 +650,11 @@ async def llm_chat(
             async def _call():
                 logger.llm("%s gemini request model=%s msgs=%d tools=%d thinking=%s%s",
                            task, used_model, msg_count, len(tools) if tools else 0,
-                           thinking_config is not None,
+                           bool(thinking),
                            " (cached)" if use_cache and cached_content else "")
                 return await _stream_gemini(used_model, contents, config, task, on_text, on_thinking, timeout)
 
-            return await retry_with_backoff(_call, task=task, model=used_model, provider="gemini", on_retry=on_retry,
+            return await retry_with_backoff(_call, task=task, spec=spec, model=used_model, provider="gemini", on_retry=on_retry,
                                             max_retries=settings.LLM_CHAT_MAX_RETRIES)
 
         if cached_content:
@@ -663,6 +663,7 @@ async def llm_chat(
             except (RuntimeError, APIError) as e:
                 if not _is_cache_missing_error(e):
                     raise
+                _invalidate_system_cache(cached_content)
                 logger.warning("%s cached content rejected (expired/evicted) — retrying inline with system prompt", task)
             return await _run(use_cache=False)
         return await _run(use_cache=False)
@@ -693,9 +694,7 @@ async def _llm_generate_once(
     temperature, max_tokens = _domain_config(spec)
     activity_callback = _llm_activity_callback.get()
     activity_enabled = bool(activity_callback and not on_thinking and _activity_enabled_for(spec))
-    effective_thinking = bool(thinking) if thinking is not None else (
-        _thinking_enabled_for(spec) and bool(on_thinking or activity_enabled)
-    )
+    effective_thinking = resolve_thinking(spec, thinking, bool(on_thinking or activity_enabled))
 
     async def _effective_on_thinking(text: str):
         if on_thinking:
@@ -704,7 +703,7 @@ async def _llm_generate_once(
         if activity_enabled:
             await _emit_llm_activity(
                 activity_callback,
-                _activity_payload("thinking", spec=spec, task=task, text=text),
+                llm_activity_payload("thinking", spec=spec, task=task, text=text),
             )
 
     async def _effective_on_retry(info: dict):
@@ -714,7 +713,7 @@ async def _llm_generate_once(
         if activity_enabled:
             await _emit_llm_activity(
                 activity_callback,
-                _activity_payload("retry", spec=spec, task=task, **info),
+                llm_activity_payload("retry", spec=spec, task=task, **info),
             )
 
     if provider == "deepseek":
@@ -742,7 +741,7 @@ async def _llm_generate_once(
             if activity_enabled:
                 await _emit_llm_activity(
                     activity_callback,
-                    _activity_payload("llm_start", spec=spec, task=task),
+                    llm_activity_payload("llm_start", spec=spec, task=task),
                 )
             try:
                 result = await _stream_deepseek(
@@ -756,7 +755,7 @@ async def _llm_generate_once(
                 if activity_enabled:
                     await _emit_llm_activity(
                         activity_callback,
-                        _activity_payload("llm_end", spec=spec, task=task),
+                        llm_activity_payload("llm_end", spec=spec, task=task),
                     )
             text = result.get("thinking") or ""
             if result.get("text"):
@@ -770,6 +769,7 @@ async def _llm_generate_once(
         return await retry_with_backoff(
             _call,
             task=task,
+            spec=spec,
             model=used_model,
             provider="deepseek",
             on_retry=_effective_on_retry if (on_retry or activity_enabled) else None,
@@ -777,26 +777,32 @@ async def _llm_generate_once(
 
     if provider == "gemini":
         used_model = model
-        if config is None:
-            config = types.GenerateContentConfig(
+        caller_config = config
+        cached_content = None if caller_config is not None else _usable_system_cache(cached_content, used_model)
+
+        def _build_config(use_cache: bool):
+            if caller_config is not None:
+                return caller_config
+            built = types.GenerateContentConfig(
                 temperature=temperature,
                 max_output_tokens=max_tokens,
                 thinking_config=gemini_thinking_config(
                     used_model,
                     effective_thinking,
                     _thinking_budget_for(spec),
-                ) if effective_thinking else None,
+                ),
             )
-            if cached_content:
-                config.cached_content = cached_content
+            if use_cache and cached_content:
+                built.cached_content = cached_content
             elif system:
-                config.system_instruction = system
+                built.system_instruction = system
             if json_mode or response_schema is not None:
-                config.response_mime_type = "application/json"
+                built.response_mime_type = "application/json"
             if response_schema is not None:
-                config.response_schema = response_schema
-            if ground_with_search and not cached_content:
-                config.tools = [types.Tool(google_search=types.GoogleSearch())]
+                built.response_schema = response_schema
+            if ground_with_search and not (use_cache and cached_content):
+                built.tools = [types.Tool(google_search=types.GoogleSearch())]
+            return built
 
         if (images or pdfs) and contents is None:
             parts = []
@@ -810,38 +816,54 @@ async def _llm_generate_once(
         else:
             used_contents = contents if contents is not None else prompt
 
-        async def _call():
-            if activity_enabled:
-                await _emit_llm_activity(
-                    activity_callback,
-                    _activity_payload("llm_start", spec=spec, task=task),
-                )
-            try:
-                result = await _stream_gemini(
-                    used_model,
-                    used_contents,
-                    config,
-                    task,
-                    None,
-                    _effective_on_thinking if effective_thinking else None,
-                    None,
-                )
-            finally:
+        async def _run_gemini(use_cache: bool) -> str:
+            run_config = _build_config(use_cache)
+
+            async def _call():
                 if activity_enabled:
                     await _emit_llm_activity(
                         activity_callback,
-                        _activity_payload("llm_end", spec=spec, task=task),
+                        llm_activity_payload("llm_start", spec=spec, task=task),
                     )
-            return result.get("text") or ""
+                try:
+                    result = await _stream_gemini(
+                        used_model,
+                        used_contents,
+                        run_config,
+                        task,
+                        None,
+                        _effective_on_thinking if effective_thinking else None,
+                        None,
+                    )
+                finally:
+                    if activity_enabled:
+                        await _emit_llm_activity(
+                            activity_callback,
+                            llm_activity_payload("llm_end", spec=spec, task=task),
+                        )
+                return result.get("text") or ""
 
-        text = await retry_with_backoff(
-            _call,
-            task=task,
-            model=used_model,
-            provider="gemini",
-            on_retry=_effective_on_retry if (on_retry or activity_enabled) else None,
-            max_retries=settings.LLM_CHAT_MAX_RETRIES,
-        )
+            return await retry_with_backoff(
+                _call,
+                task=task,
+                spec=spec,
+                model=used_model,
+                provider="gemini",
+                on_retry=_effective_on_retry if (on_retry or activity_enabled) else None,
+                max_retries=settings.LLM_CHAT_MAX_RETRIES,
+            )
+
+        if cached_content:
+            try:
+                text = await _run_gemini(use_cache=True)
+            except (RuntimeError, APIError) as e:
+                if not _is_cache_missing_error(e):
+                    raise
+                _invalidate_system_cache(cached_content)
+                logger.warning("%s cached content rejected (expired/evicted) — retrying inline with system prompt", task)
+                text = await _run_gemini(use_cache=False)
+        else:
+            text = await _run_gemini(use_cache=False)
         return text if text else None
 
     raise ValueError(f"Unknown provider: {provider}")
@@ -940,7 +962,7 @@ async def llm_json(
         return parsed
     return None
 
-async def gemini_create_cache(model: str, config, task: str = LLMTask.UNKNOWN.value):
+async def gemini_create_cache(spec: str, model: str, config, task: str = LLMTask.UNKNOWN.value):
     async def _call():
         client = _get_gemini_client()
         t0 = time.time()
@@ -954,9 +976,21 @@ async def gemini_create_cache(model: str, config, task: str = LLMTask.UNKNOWN.va
         )
         logger.llm("%s cache created model=%s name=%s cached_tokens=%d", task, model, getattr(cache, "name", "?"), cached_tokens)
         return cache
-    return await retry_with_backoff(_call, task=task, max_retries=0, model=model, provider="gemini")
+    return await retry_with_backoff(_call, task=task, spec=spec, max_retries=0, model=model, provider="gemini")
 
 _SYSTEM_CACHE_MEMO: dict[str, tuple[str | None, float]] = {}
+_SYSTEM_CACHE_MODELS: dict[str, str] = {}
+_SYSTEM_CACHE_LOCKS: dict[str, asyncio.Lock] = {}
+
+def _usable_system_cache(cached_content: str | None, model: str) -> str | None:
+    if not cached_content:
+        return None
+    return cached_content if _SYSTEM_CACHE_MODELS.get(cached_content) == model else None
+
+def _invalidate_system_cache(cached_content: str) -> None:
+    _SYSTEM_CACHE_MODELS.pop(cached_content, None)
+    for key in [k for k, (name, _expiry) in _SYSTEM_CACHE_MEMO.items() if name == cached_content]:
+        _SYSTEM_CACHE_MEMO.pop(key, None)
 
 def _system_cache_ttl_seconds() -> float:
     raw = (settings.GEMINI_CACHE_TTL or "").strip().lower().rstrip("s")
@@ -989,24 +1023,33 @@ async def get_system_cache(
     memo = _SYSTEM_CACHE_MEMO.get(key)
     if memo and memo[1] > time.monotonic():
         return memo[0]
-    ttl_expiry = time.monotonic() + _system_cache_ttl_seconds() * 0.9
-    config = types.CreateCachedContentConfig(
-        system_instruction=system_instruction,
-        tools=tools,
-        display_name=key.replace(":", "_").replace(".", "_")[:120],
-        ttl=settings.GEMINI_CACHE_TTL,
-    )
-    try:
-        cache = await gemini_create_cache(model=model, config=config, task=task)
-    except (httpx.HTTPError, APIError, OSError, RuntimeError, ValueError) as e:
-        logger.llm("system cache skipped spec=%s: %s: %s", spec, type(e).__name__, e)
-        _SYSTEM_CACHE_MEMO[key] = (None, ttl_expiry)
-        return None
-    name = getattr(cache, "name", None) if cache else None
-    _SYSTEM_CACHE_MEMO[key] = (name, ttl_expiry)
-    if name:
-        logger.llm("System cache ready key=%s name=%s", key, name)
-    return name
+    lock = _SYSTEM_CACHE_LOCKS.setdefault(key, asyncio.Lock())
+    async with lock:
+        memo = _SYSTEM_CACHE_MEMO.get(key)
+        if memo and memo[1] > time.monotonic():
+            return memo[0]
+        ttl_expiry = time.monotonic() + _system_cache_ttl_seconds() * 0.9
+        config = types.CreateCachedContentConfig(
+            system_instruction=system_instruction,
+            tools=tools,
+            display_name=key.replace(":", "_").replace(".", "_")[:120],
+            ttl=settings.GEMINI_CACHE_TTL,
+        )
+        negative_expiry = time.monotonic() + settings.GEMINI_CACHE_NEGATIVE_TTL_SECONDS
+        try:
+            cache = await gemini_create_cache(spec=spec, model=model, config=config, task=task)
+        except (httpx.HTTPError, APIError, OSError, RuntimeError, ValueError) as e:
+            logger.llm("system cache skipped spec=%s for %ss: %s: %s", spec, settings.GEMINI_CACHE_NEGATIVE_TTL_SECONDS, type(e).__name__, e)
+            _SYSTEM_CACHE_MEMO[key] = (None, negative_expiry)
+            return None
+        name = getattr(cache, "name", None) if cache else None
+        if memo and memo[0]:
+            _SYSTEM_CACHE_MODELS.pop(memo[0], None)
+        _SYSTEM_CACHE_MEMO[key] = (name, ttl_expiry if name else negative_expiry)
+        if name:
+            _SYSTEM_CACHE_MODELS[name] = model
+            logger.llm("System cache ready key=%s name=%s", key, name)
+        return name
 
 def gemini_generate_response_sync(model: str, contents, config, task: str = LLMTask.UNKNOWN.value):
     key = _circuit_key(task, model=model, provider="gemini")

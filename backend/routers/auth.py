@@ -1,37 +1,45 @@
 import asyncio
+import mimetypes
 import os
 import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, UploadFile, File
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr, ConfigDict, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
+from core.document_filesystem import UPLOADS_URL_PREFIX
 from core.security import (
-    verify_password,
-    get_password_hash,
     create_access_token,
     create_refresh_token,
     decode_token,
+    get_password_hash,
+    TokenData,
+    new_token_id,
+    normalise_email,
+    verify_password_constant_time,
 )
-from fastapi import Request
-
-from core.rate_limit import check_rate_limit, check_auth_rate_limit
+from core.rate_limit import check_rate_limit, check_auth_rate_limit, client_ip
 from core.user_time import user_time_context, valid_timezone_name
 from core.ws_tickets import create_ticket
 from db.database import get_db
+from models.session import UserSession
 from models.user import User
-from services import storage_service
+from services import logger, storage_service
 from services.health_utils import clean_text
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+uploads_router = APIRouter(prefix="/uploads", tags=["uploads"])
 settings = get_settings()
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
 class UserCreate(BaseModel):
     email: EmailStr
@@ -112,23 +120,28 @@ class TokenPair(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
 
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
 async def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
     token_data = decode_token(token)
     if token_data is None or token_data.user_id is None or token_data.token_type != "access":
-        raise credentials_exception
+        raise _unauthorized("Could not validate credentials")
 
     result = await db.execute(select(User).where(User.id == token_data.user_id))
     user = result.scalar_one_or_none()
-    if user is None:
-        raise credentials_exception
+    if user is None or not user.token_version or token_data.token_version != user.token_version:
+        raise _unauthorized("Could not validate credentials")
     return user
 
 class RateLimiter:
@@ -139,8 +152,53 @@ class RateLimiter:
         await check_rate_limit(str(user.id), user.tier, self.limit_key, user.email or "")
 
 async def auth_rate_limit(request: Request):
-    ip = request.client.host if request.client else "unknown"
-    await check_auth_rate_limit(ip)
+    await check_auth_rate_limit(client_ip(request), "login")
+
+async def refresh_rate_limit(request: Request):
+    await check_auth_rate_limit(client_ip(request), "refresh")
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+def _issue_tokens(user: User, session: UserSession) -> dict:
+    now = _utcnow()
+    session.refresh_jti = new_token_id()
+    session.last_used_at = now
+    session.expires_at = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    return {
+        "access_token": create_access_token(str(user.id), user.token_version, str(session.id)),
+        "refresh_token": create_refresh_token(
+            str(user.id), user.token_version, str(session.id), session.refresh_jti, session.expires_at,
+        ),
+        "token_type": "bearer",
+    }
+
+async def _session_from_refresh_token(db: AsyncSession, refresh_token: str, *, lock: bool) -> tuple[UserSession, TokenData] | None:
+    token_data = decode_token(refresh_token)
+    if token_data is None or token_data.token_type != "refresh" or not token_data.session_id or not token_data.jti:
+        return None
+    try:
+        session_id = uuid.UUID(token_data.session_id)
+    except ValueError:
+        return None
+    query = select(UserSession).where(UserSession.id == session_id)
+    if lock:
+        query = query.with_for_update()
+    session = (await db.execute(query)).scalar_one_or_none()
+    if session is None or str(session.user_id) != token_data.user_id:
+        return None
+    return session, token_data
+
+async def _find_user_by_email(db: AsyncSession, email: str) -> User | None:
+    result = await db.execute(select(User).where(func.lower(User.email) == email))
+    return result.scalar_one_or_none()
+
+@router.get("/signup-options")
+async def signup_options():
+    return {
+        "registration_enabled": settings.REGISTRATION_ENABLED,
+        "invite_required": bool(settings.INVITE_CODE),
+    }
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 async def register(
@@ -150,17 +208,17 @@ async def register(
 ):
     if not settings.REGISTRATION_ENABLED:
         raise HTTPException(status_code=403, detail="Registration is currently disabled")
-    if settings.INVITE_CODE and user_in.invite_code != settings.INVITE_CODE:
+    if settings.INVITE_CODE and not secrets.compare_digest(user_in.invite_code.strip(), settings.INVITE_CODE):
         raise HTTPException(status_code=400, detail="Invalid invite code")
 
-    result = await db.execute(select(User).where(User.email == user_in.email))
-    existing = result.scalar_one_or_none()
-    if existing:
+    email = normalise_email(str(user_in.email))
+    if await _find_user_by_email(db, email):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     user = User(
-        email=str(user_in.email),
+        email=email,
         password_hash=await asyncio.to_thread(get_password_hash, user_in.password),
+        token_version=new_token_id(),
     )
     _apply_profile_update(user, user_in)
     db.add(user)
@@ -170,56 +228,91 @@ async def register(
 
 @router.post("/login", response_model=TokenPair)
 async def login(
+    request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: AsyncSession = Depends(get_db),
     _rate: None = Depends(auth_rate_limit),
 ):
-    result = await db.execute(select(User).where(User.email == form_data.username))
-    user = result.scalar_one_or_none()
-    password_ok = await asyncio.to_thread(verify_password, form_data.password, user.password_hash) if user else False
+    user = await _find_user_by_email(db, normalise_email(form_data.username))
+    password_ok = await asyncio.to_thread(
+        verify_password_constant_time, form_data.password, user.password_hash if user else None,
+    )
     if not user or not password_ok:
         raise HTTPException(status_code=400, detail="Incorrect email or password")
 
-    token_version = secrets.token_hex(16)
-    user.token_version = token_version
+    if not user.token_version:
+        user.token_version = new_token_id()
 
-    access_token = create_access_token(str(user.id))
-    refresh_token = create_refresh_token(str(user.id), token_version)
+    now = _utcnow()
+    await db.execute(
+        delete(UserSession).where(
+            UserSession.user_id == user.id,
+            or_(UserSession.expires_at <= now, UserSession.revoked_at.is_not(None)),
+        )
+    )
+    session = UserSession(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        user_agent=(request.headers.get("user-agent") or "")[:300] or None,
+    )
+    tokens = _issue_tokens(user, session)
+    db.add(session)
     await db.commit()
-    return {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "token_type": "bearer",
-    }
-
-class RefreshRequest(BaseModel):
-    refresh_token: str
+    return tokens
 
 @router.post("/refresh", response_model=TokenPair)
-async def refresh(data: RefreshRequest, request: Request, db: AsyncSession = Depends(get_db), _rate: None = Depends(auth_rate_limit)):
-    token_data = decode_token(data.refresh_token)
-    if token_data is None or token_data.token_type != "refresh":
-        raise HTTPException(status_code=400, detail="Invalid refresh token")
+async def refresh(
+    data: RefreshRequest,
+    db: AsyncSession = Depends(get_db),
+    _rate: None = Depends(refresh_rate_limit),
+):
+    found = await _session_from_refresh_token(db, data.refresh_token, lock=True)
+    now = _utcnow()
+    if found is None or found[0].revoked_at is not None or found[0].expires_at <= now:
+        raise _unauthorized("Session has ended")
+    session, token_data = found
 
-    result = await db.execute(select(User).where(User.id == token_data.user_id))
-    user = result.scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=400, detail="User not found")
+    if not secrets.compare_digest(session.refresh_jti, token_data.jti):
+        session.revoked_at = now
+        await db.commit()
+        logger.warning("Refresh token reuse detected - session %s revoked", session.id)
+        raise _unauthorized("Refresh token has been revoked")
 
-    if user.token_version and token_data.token_version != user.token_version:
-        raise HTTPException(status_code=400, detail="Refresh token has been revoked")
+    user = await db.get(User, session.user_id)
+    if user is None or not user.token_version or token_data.token_version != user.token_version:
+        session.revoked_at = now
+        await db.commit()
+        raise _unauthorized("Session has ended")
 
-    new_version = secrets.token_hex(16)
-    user.token_version = new_version
-
-    access_token = create_access_token(str(user.id))
-    refresh_token = create_refresh_token(str(user.id), new_version)
+    tokens = _issue_tokens(user, session)
     await db.commit()
-    return {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "token_type": "bearer",
-    }
+    return tokens
+
+@router.post("/logout")
+async def logout(
+    data: RefreshRequest,
+    db: AsyncSession = Depends(get_db),
+    _rate: None = Depends(refresh_rate_limit),
+):
+    found = await _session_from_refresh_token(db, data.refresh_token, lock=False)
+    if found is not None and found[0].revoked_at is None:
+        found[0].revoked_at = _utcnow()
+        await db.commit()
+    return {"logged_out": True}
+
+@router.post("/logout-all")
+async def logout_all(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    current_user.token_version = new_token_id()
+    await db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == current_user.id, UserSession.revoked_at.is_(None))
+        .values(revoked_at=_utcnow())
+    )
+    await db.commit()
+    return {"logged_out": True}
 
 @router.post("/ws-ticket")
 async def issue_ws_ticket(current_user: User = Depends(get_current_user), _rate: None = Depends(RateLimiter("ws_tickets"))):
@@ -254,6 +347,8 @@ async def upload_profile_picture(
 ):
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Only image files are accepted")
+    if file.size is not None and file.size > settings.MAX_AVATAR_SIZE:
+        raise HTTPException(status_code=413, detail="Image too large (max 5MB)")
     content = await file.read()
     if len(content) > settings.MAX_AVATAR_SIZE:
         raise HTTPException(status_code=413, detail="Image too large (max 5MB)")
@@ -266,11 +361,30 @@ async def upload_profile_picture(
         content, f"profile_{current_user.id}{ext}", str(current_user.id)
     )
 
-    current_user.profile_picture_url = f"/api/uploads/{file_key}"
+    previous_url = current_user.profile_picture_url or ""
+    current_user.profile_picture_url = f"{UPLOADS_URL_PREFIX}{file_key}"
     db.add(current_user)
     await db.commit()
     await db.refresh(current_user)
+    previous_key = previous_url.removeprefix(UPLOADS_URL_PREFIX)
+    if previous_key != previous_url and previous_key.startswith(f"{current_user.id}/"):
+        await storage_service.delete_file(previous_key)
     return current_user
+
+@uploads_router.get("/{file_key:path}")
+async def read_own_upload(
+    file_key: str,
+    current_user: User = Depends(get_current_user),
+):
+    parts = file_key.split("/")
+    if "\\" in file_key or len(parts) < 2 or parts[0] != str(current_user.id) or any(p in ("", ".", "..") for p in parts):
+        raise HTTPException(status_code=404, detail="File not found")
+    try:
+        content = await storage_service.read_bytes(file_key)
+    except (OSError, ValueError, BotoCoreError, ClientError):
+        raise HTTPException(status_code=404, detail="File not found")
+    media_type = mimetypes.guess_type(file_key)[0] or "application/octet-stream"
+    return Response(content=content, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"})
 
 @router.get("/me/storage")
 async def get_storage_usage(

@@ -7,9 +7,10 @@ import httpx
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import event, select, desc
+from sqlalchemy import event, select, desc, tuple_
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from core.config import get_settings
 from core.background import spawn
 from services.llm_service import LLMTask, get_system_cache
@@ -18,7 +19,7 @@ from db.database import async_session_maker
 from models.chat import Conversation, ChatMessage
 from models.user import User
 from services.chat_tools import TOOL_SCHEMAS
-from services.suggest_service import suggest_service
+from services.semantic_cache import embed_text, get_embed_model
 from services.chat_tool_loop import build_gemini_tools, run_tool_loop, _make_history_summary
 from services.brain_context import extract_context, get_context_intelligence
 from services.progress_hub import ProgressTracker, make_group_key, make_llm_activity_callback
@@ -35,28 +36,37 @@ from services import logger
 
 settings = get_settings()
 
-_embed_pending: list[str] = []
-@event.listens_for(ChatMessage, "after_insert")
-def _on_msg_inserted(_mapper, _connection, target):
-    if target.embedding is None:
-        _embed_pending.append(str(target.id))
+_PENDING_EMBED_IDS_KEY = "chat_service.pending_embed_message_ids"
+
+def _needs_embedding(obj) -> bool:
+    return (
+        isinstance(obj, ChatMessage)
+        and obj.embedding is None
+        and obj.role != "tool"
+        and bool((obj.content or "").strip())
+    )
+
+@event.listens_for(Session, "after_flush")
+def _on_msg_flush(session, _flush_context):
+    inserted = [str(obj.id) for obj in session.new if _needs_embedding(obj)]
+    if inserted:
+        session.info.setdefault(_PENDING_EMBED_IDS_KEY, set()).update(inserted)
 
 @event.listens_for(Session, "after_commit")
-def _on_msg_commit(_session):
-    if not _embed_pending:
+def _on_msg_commit(session):
+    ids = session.info.pop(_PENDING_EMBED_IDS_KEY, None)
+    if not ids:
         return
-    ids = _embed_pending.copy()
-    _embed_pending.clear()
     try:
-        loop = asyncio.get_running_loop()
-        for msg_id in ids:
-            loop.create_task(_embed_message(msg_id))
+        asyncio.get_running_loop()
     except RuntimeError:
-        pass
+        return
+    for msg_id in ids:
+        spawn(_embed_message(msg_id))
 
 async def _embed_message(msg_id: str):
     try:
-        model = suggest_service.model
+        model = get_embed_model()
         if model is None:
             return
 
@@ -89,14 +99,11 @@ async def _embed_message(msg_id: str):
             parts.append(f"{msg.role}: {msg.content[:settings.CHAT_EMBED_CURRENT_CONTEXT_CHARS]}")
             context = "\n".join(parts)
 
-            embedding = await asyncio.to_thread(
-                model.encode, context, normalize_embeddings=True, show_progress_bar=False,
-            )
-
+            embedding = await embed_text(model, context)
             msg.embedding = embedding.astype(np.float32).tobytes()
             await db.commit()
-    except (OSError, ValueError, RuntimeError):
-        pass
+    except (SQLAlchemyError, OSError, ValueError, RuntimeError) as e:
+        logger.warning("Chat message embedding failed for %s: %s: %s", msg_id, type(e).__name__, e)
 
 FORMATTING_GUIDE = """
 FORMATTING — your replies render as markdown. Available formatting:
@@ -359,6 +366,12 @@ def _build_dynamic_context(
 
 _PUBLIC_MESSAGE_ROLES = {"user", "assistant", "boss", "tool"}
 
+async def _cancel_pending(task: asyncio.Task) -> None:
+    if task.done():
+        return
+    task.cancel()
+    await asyncio.wait({task})
+
 async def _get_system_cache(spec: str, voice: bool = False) -> str | None:
     system_instruction = _build_system_instruction(voice=voice)
     return await get_system_cache(
@@ -387,6 +400,8 @@ async def _message_to_content(msg: ChatMessage) -> dict | None:
         content = msg.spoken_content or msg.content or ""
         if content.strip():
             parts.append(content)
+        if not parts:
+            return None
         return {"role": "assistant", "content": "\n".join(parts)}
 
     if msg.role == "user":
@@ -421,6 +436,8 @@ def _format_sse_event(event_type: str, data) -> dict | None:
         return {"type": "tool_end", "results": [_public_tool_event_result(r) for r in data]}
     if event_type == "error":
         return {"type": "error", "message": data}
+    if event_type == "restart":
+        return {"type": "restart", **data}
     return None
 
 async def _context_mode_for_conversation(conversation_id: str, db: AsyncSession) -> str:
@@ -467,6 +484,7 @@ async def send_message_stream(
     voice_pipeline=None,
     attachments: list[dict] | None = None,
     skip_user_message: bool = False,
+    client_message_id: str | None = None,
 ):
     if conversation_id:
         conv_result = await db.execute(
@@ -496,17 +514,24 @@ async def send_message_stream(
             content=content,
             input_method="voice" if voice else "text",
             attachments=attachments,
+            client_message_id=client_message_id,
         )
         db.add(user_msg)
     utterance_messages = []
-    for utterance in ([] if skip_user_message else (prior_utterances or [])):
-        clean = _strip_voice_tags(utterance)
-        if clean:
-            msg = ChatMessage(conversation_id=conversation_id, role="assistant", content=clean, input_method="voice")
-            db.add(msg)
-            await db.flush()
-            utterance_messages.append(msg)
-    await db.commit()
+    try:
+        for utterance in ([] if skip_user_message else (prior_utterances or [])):
+            clean = _strip_voice_tags(utterance)
+            if clean:
+                msg = ChatMessage(conversation_id=conversation_id, role="assistant", content=clean, input_method="voice")
+                db.add(msg)
+                await db.flush()
+                utterance_messages.append(msg)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        logger.chatlog("Duplicate client_message_id=%s in conversation=%s — turn not re-run", client_message_id, conversation_id)
+        yield {"type": "error", "message": "This message was already received.", "kind": "duplicate_message"}
+        return
     yield {"type": "conversation", "conversation_id": conversation_id}
 
     context_mode = await _context_mode_for_conversation(conversation_id, db)
@@ -550,14 +575,17 @@ async def send_message_stream(
                 if metadata:
                     await event_queue.put(("context_enrich", metadata))
         spawn(_run_enrich())
-        while not context_task.done():
-            try:
-                event_type, data = await asyncio.wait_for(event_queue.get(), timeout=0.2)
-                payload = _format_sse_event(event_type, data)
-                if payload is not None:
-                    yield payload
-            except asyncio.TimeoutError:
-                pass
+        try:
+            while not context_task.done():
+                try:
+                    event_type, data = await asyncio.wait_for(event_queue.get(), timeout=0.2)
+                    payload = _format_sse_event(event_type, data)
+                    if payload is not None:
+                        yield payload
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            await _cancel_pending(context_task)
         context_intelligence = await context_task
         await asyncio.sleep(0)
         while not event_queue.empty():
@@ -572,6 +600,7 @@ async def send_message_stream(
 
     history_result = await db.execute(
         select(ChatMessage)
+        .options(defer(ChatMessage.embedding))
         .where(ChatMessage.conversation_id == conversation_id)
         .order_by(ChatMessage.created_at.desc())
         .limit(settings.CHAT_HISTORY_LOAD_LIMIT)
@@ -630,6 +659,12 @@ async def send_message_stream(
             return normalized_stream_prefix
         return normalized_stream_prefix + normalize_voice_markup(unflushed_stream_tail)
 
+    async def _close_tts_stream():
+        nonlocal spoken_stream_started
+        if voice and voice_pipeline and spoken_stream_started:
+            spoken_stream_started = False
+            await voice_pipeline.finish_chat_tts_stream(user_id)
+
     async def _dispatch_voice_stream(force: bool = False):
         nonlocal spoken_streamed_len, unspoken_display_streamed_len, spoken_stream_started, voice_display_streamed
         if not voice or not voice_pipeline:
@@ -646,7 +681,7 @@ async def send_message_stream(
                 if not spoken_stream_started:
                     spoken_stream_started = await voice_pipeline.begin_chat_tts_stream(user_id)
                 if spoken_stream_started:
-                    await voice_pipeline.queue_chat_tts_fragment(spoken_fragment)
+                    await voice_pipeline.queue_chat_tts_fragment(user_id, spoken_fragment)
 
         unspoken_so_far = extract_unspoken_text(raw_so_far, normalized=True)
         unspoken_prefix = unspoken_so_far if force else safe_display_prefix(unspoken_so_far.rstrip())
@@ -678,13 +713,34 @@ async def send_message_stream(
 
     async def _on_tool_start(calls):
         if voice and voice_pipeline:
-            voice_pipeline.note_tool_activity(calls)
+            voice_pipeline.note_tool_activity(user_id, calls)
         await event_queue.put(("tool_start", calls))
+
+    stream_checkpoint: dict[str, Any] = {}
+
+    def _checkpoint_stream():
+        stream_checkpoint.update(
+            prefix=normalized_stream_prefix,
+            tail=unflushed_stream_tail,
+            spoken_len=spoken_streamed_len,
+            unspoken_len=unspoken_display_streamed_len,
+        )
+
+    _checkpoint_stream()
 
     async def _on_tool_end(results):
         if voice and voice_pipeline:
-            voice_pipeline.clear_tool_activity()
+            voice_pipeline.clear_tool_activity(user_id)
+        _checkpoint_stream()
         await event_queue.put(("tool_end", results))
+
+    async def _on_restart(info):
+        nonlocal normalized_stream_prefix, unflushed_stream_tail, spoken_streamed_len, unspoken_display_streamed_len
+        normalized_stream_prefix = stream_checkpoint["prefix"]
+        unflushed_stream_tail = stream_checkpoint["tail"]
+        spoken_streamed_len = stream_checkpoint["spoken_len"]
+        unspoken_display_streamed_len = stream_checkpoint["unspoken_len"]
+        await event_queue.put(("restart", info))
 
     async def _on_retry(info):
         message = info.get("message")
@@ -762,16 +818,23 @@ async def send_message_stream(
         on_tool_start=_on_tool_start,
         on_tool_end=_on_tool_end,
         on_llm_activity=_on_nested_llm_activity,
+        on_restart=_on_restart,
     ))
 
-    while not loop_task.done():
-        try:
-            event_type, data = await asyncio.wait_for(event_queue.get(), timeout=0.2)
-            payload = _format_sse_event(event_type, data)
-            if payload is not None:
-                yield payload
-        except asyncio.TimeoutError:
-            pass
+    try:
+        while not loop_task.done():
+            try:
+                event_type, data = await asyncio.wait_for(event_queue.get(), timeout=0.2)
+                payload = _format_sse_event(event_type, data)
+                if payload is not None:
+                    yield payload
+            except asyncio.TimeoutError:
+                pass
+    except (GeneratorExit, asyncio.CancelledError):
+        await _close_tts_stream()
+        raise
+    finally:
+        await _cancel_pending(loop_task)
 
     while not event_queue.empty():
         event_type, data = event_queue.get_nowait()
@@ -783,8 +846,7 @@ async def send_message_stream(
         loop_result = await loop_task
     except (httpx.HTTPError, OSError, RuntimeError, ValueError, asyncio.TimeoutError) as e:
         logger.llm("chat failed: %s: %s", type(e).__name__, e)
-        if voice and voice_pipeline and spoken_stream_started:
-            await voice_pipeline.finish_chat_tts_stream()
+        await _close_tts_stream()
         err_kind = type(e).__name__
         err_detail = str(e)[:300] or err_kind
         final_text = f"{err_kind}: {err_detail}"
@@ -806,6 +868,7 @@ async def send_message_stream(
 
     all_tool_calls = loop_result["tool_calls"]
     all_tool_results = loop_result["tool_results"]
+    await db.refresh(conversation)
 
     if voice:
         await _dispatch_voice_stream(force=True)
@@ -814,8 +877,7 @@ async def send_message_stream(
             payload = _format_sse_event(event_type, data)
             if payload is not None:
                 yield payload
-        if voice_pipeline and spoken_stream_started:
-            await voice_pipeline.finish_chat_tts_stream()
+        await _close_tts_stream()
 
     base_ts = datetime.now(timezone.utc)
     _ts_seq = 0
@@ -944,7 +1006,29 @@ async def list_conversations(user_id: str, db: AsyncSession, limit: int = 20) ->
         for r in rows
     ]
 
-async def get_conversation_messages(conversation_id: str, user_id: str, db: AsyncSession) -> list[dict]:
+def _public_message(r: ChatMessage) -> dict:
+    return {
+        "id": str(r.id),
+        "role": r.role,
+        "content": r.content,
+        "input_method": r.input_method,
+        "tool_calls": r.tool_calls,
+        "tool_results": r.tool_results,
+        "context_intelligence": r.context_intelligence,
+        "attachments": r.attachments,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
+
+_TURN_START_ROLES = ("user", "boss")
+
+async def get_conversation_messages(
+    conversation_id: str,
+    user_id: str,
+    db: AsyncSession,
+    *,
+    before: str | None = None,
+    limit: int = settings.CHAT_MESSAGES_PAGE_LIMIT,
+) -> dict:
     conv_result = await db.execute(
         select(Conversation).where(
             Conversation.id == conversation_id,
@@ -954,26 +1038,71 @@ async def get_conversation_messages(conversation_id: str, user_id: str, db: Asyn
     if not conv_result.scalar_one_or_none():
         raise ValueError("Conversation not found")
 
-    result = await db.execute(
+    query = (
         select(ChatMessage)
-        .where(ChatMessage.conversation_id == conversation_id)
-        .order_by(ChatMessage.created_at.asc())
+        .options(defer(ChatMessage.embedding))
+        .where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.role.in_(_PUBLIC_MESSAGE_ROLES),
+        )
     )
-    rows = result.scalars().all()
-    messages = []
-    for r in rows:
-        role = "assistant" if r.role == "model" else r.role
-        if role not in _PUBLIC_MESSAGE_ROLES:
-            continue
-        messages.append({
-            "id": str(r.id),
-            "role": role,
-            "content": r.content,
-            "input_method": r.input_method,
-            "tool_calls": r.tool_calls,
-            "tool_results": r.tool_results,
-            "context_intelligence": r.context_intelligence,
-            "attachments": r.attachments,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
-        })
-    return messages
+    if before:
+        cursor_result = await db.execute(
+            select(ChatMessage.created_at, ChatMessage.id).where(
+                ChatMessage.id == before,
+                ChatMessage.conversation_id == conversation_id,
+            )
+        )
+        cursor = cursor_result.one_or_none()
+        if cursor is None:
+            raise ValueError("Cursor message not found")
+        query = query.where(tuple_(ChatMessage.created_at, ChatMessage.id) < tuple_(cursor.created_at, cursor.id))
+
+    result = await db.execute(
+        query.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(limit + 1)
+    )
+    rows = list(result.scalars().all())
+    has_more = len(rows) > limit
+    rows = list(reversed(rows[:limit]))
+    if has_more:
+        first_turn = next((i for i, r in enumerate(rows) if r.role in _TURN_START_ROLES), 0)
+        rows = rows[first_turn:]
+    return {"messages": [_public_message(r) for r in rows], "has_more": has_more}
+
+async def find_client_message(user_id: str, client_message_id: str, db: AsyncSession) -> dict | None:
+    result = await db.execute(
+        select(ChatMessage.id, ChatMessage.conversation_id, ChatMessage.created_at)
+        .join(Conversation, Conversation.id == ChatMessage.conversation_id)
+        .where(
+            Conversation.user_id == user_id,
+            ChatMessage.client_message_id == client_message_id,
+            ChatMessage.role == "user",
+        )
+        .limit(1)
+    )
+    original = result.one_or_none()
+    if original is None:
+        return None
+
+    following = await db.execute(
+        select(ChatMessage)
+        .options(defer(ChatMessage.embedding))
+        .where(
+            ChatMessage.conversation_id == original.conversation_id,
+            ChatMessage.created_at > original.created_at,
+            ChatMessage.role.in_(_PUBLIC_MESSAGE_ROLES),
+        )
+        .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+    )
+    reply = None
+    for row in following.scalars().all():
+        if row.role in _TURN_START_ROLES:
+            break
+        if row.role == "assistant" and (row.content or "").strip():
+            reply = row
+    return {
+        "code": "duplicate_message",
+        "conversation_id": str(original.conversation_id),
+        "user_message_id": str(original.id),
+        "reply": _public_message(reply) if reply is not None else None,
+    }

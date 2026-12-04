@@ -3,6 +3,7 @@ import api from '../services/api'
 import { useConfirm } from '../context/ConfirmContext'
 import { mutationKey, useDataVersion, useProcessingActions, useProcessingJobs, useProcessingMutations } from '../context/ProcessingContext'
 import { Tile, TileGrid } from './Tile'
+import useHover from '../hooks/useHover'
 import PageShell from '../components/PageShell'
 import DocumentViewer from './DocumentViewer'
 import AutocompleteInput from './AutocompleteInput'
@@ -33,6 +34,18 @@ const CSS = `
 .tracked-card-actions{display:flex;gap:.25rem;align-items:center;flex-shrink:0}
 `
 const injectSupp = createCSSInjector(CSS)
+
+function TrackedItemTile({ className = '', ...props }) {
+  const { isHovered, onPointerEnter, onPointerLeave } = useHover()
+  return (
+    <Tile
+      className={`${className}${isHovered ? ' tile-hovered' : ''}`}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      {...props}
+    />
+  )
+}
 
 function trackedRatingCategory(prefix, rating) {
   return prefix + (rating ? rating.toLowerCase() : 'unresearched')
@@ -89,35 +102,40 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
       ? item
       : item.canonical_name || item[domain.nameField]
     const key = domain.keyFn(item)
-    if (!name || researching[key]) return
-    if (research[key]?._failed) return
-    if (research[key]?.researched_at) return
-    if (typeof item !== 'string' && item.research_preview) {
-      setResearch((r) => ({ ...r, [key]: { ...item.research_preview, _quick: true } }))
+    const current = research[key]
+    if (!name || researching[key] || current?._failed) return null
+    if (current?.researched_at && !current._quick) return current
+    const preview = typeof item !== 'string' ? item.research_preview : null
+    if (preview) {
+      setResearch((r) => ({ ...r, [key]: { ...preview, _quick: true } }))
     }
     setResearching((r) => ({ ...r, [key]: true }))
 
-    api.get('/search/suggest', { params: { q: name, category: domain.autocompleteCategory, limit: 1 } })
-      .then((res) => {
-        const suggestions = res.data.suggestions || []
-        if (suggestions.length > 0) {
-          setResearch((r) => {
-            if (r[key]?._failed || (r[key] && !r[key]._quick)) return r
-            return { ...r, [key]: { ...suggestions[0], _quick: true } }
-          })
-        }
-      })
-      .catch(() => {})
+    if (!preview) {
+      api.get('/search/suggest', { params: { q: name, category: domain.autocompleteCategory, limit: 1 } })
+        .then((res) => {
+          const suggestions = res.data.suggestions || []
+          if (suggestions.length > 0) {
+            setResearch((r) => {
+              if (r[key]?._failed || (r[key] && !r[key]._quick)) return r
+              return { ...r, [key]: { ...suggestions[0], _quick: true } }
+            })
+          }
+        })
+        .catch((err) => logger.warn(`${domain.entityLabel} quick suggest failed`, name, err))
+    }
 
     try {
       const res = await api.get(`${domain.apiBase}/research/${encodeURIComponent(name)}`)
       setResearch((r) => ({ ...r, [key]: res.data }))
+      return res.data
     } catch (err) {
       logger.error(`${domain.entityLabel} research fetch failed`, name, err)
       setResearch((r) => {
         if (r[key] && !r[key]._quick) return r
         return { ...r, [key]: { _failed: true } }
       })
+      return null
     } finally {
       setResearching((r) => ({ ...r, [key]: false }))
     }
@@ -139,7 +157,9 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
           })
           return next
         })
-        rows.forEach((item) => fetchResearch(item))
+        rows.forEach((item) => {
+          if (!item.research_preview?.researched_at) fetchResearch(item)
+        })
       })
       .catch((err) => {
         logger.error(`${domain.entityLabelPlural} load failed`, err)
@@ -192,8 +212,8 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
       if (!isEditing) {
         const quick = lastSuggestionRef.current
         if (quick && quick.scientific_rating) {
-          const name = payload[domain.nameField]
-          setResearch((r) => ({ ...r, [name]: { ...quick, _quick: true } }))
+          const quickKey = domain.keyFn(res?.data || payload)
+          setResearch((r) => ({ ...r, [quickKey]: { ...quick, _quick: true } }))
         }
         lastSuggestionRef.current = null
       }
@@ -280,6 +300,13 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
     }
   }
 
+  const openItem = async (item) => {
+    const current = research[domain.keyFn(item)] || item.research_preview
+    const full = current && !current._quick ? current : (await fetchResearch(item)) || current
+    if (!full || full._failed) return
+    setViewing({ title: item[domain.nameField], extractions: item, research: full })
+  }
+
   const startEdit = (item) => {
     setEditingId(item.id)
     setForm(domain.itemToForm(item))
@@ -340,7 +367,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
       ) : visibleItems.length === 0 ? (
         <EmptyState><p>No {domain.entityLabelPlural} tracked yet.</p></EmptyState>
       ) : (
-        <TileGrid minTileWidth="280px" gap="0.5rem" orderKey={`stack:${domain.entityLabelPlural}`} reorderable>
+        <TileGrid minTileWidth="280px" gap="0.5rem" orderKey={`stack:${domain.entityLabelPlural}`} reorderable hoverable>
           {domain.renderHeaderCard({ card })}
 
           <TriggerTile
@@ -419,7 +446,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
             const rating = r?.scientific_rating
             const ratingColor = rating ? getCategoryColor(domain.ratingPrefix + rating.toLowerCase()) : null
             return (
-              <Tile
+              <TrackedItemTile
                 key={item.id}
                 width="quarter"
                 category={trackedRatingCategory(domain.ratingPrefix, rating)}
@@ -441,11 +468,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
                 onEdit={() => startEdit(item)}
                 editLabel={`Edit ${item[domain.nameField]}`}
                 editTooltip="Edit"
-                onClick={() => r && setViewing({
-                  title: item[domain.nameField],
-                  extractions: item,
-                  research: r,
-                })}
+                onClick={() => openItem(item)}
               >
                 <div className="tracked-card-main">
                   <div className="tracked-card-info">
@@ -475,7 +498,7 @@ export default function TrackedItemPage({ domain, embedded, scorecard }) {
                 {r && r.quick_summary && (
                   <p className="tracked-summary">{r.quick_summary}</p>
                 )}
-              </Tile>
+              </TrackedItemTile>
             )
           })}
         </TileGrid>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect } from 'react'
 import api from '../services/api'
 import Tooltip from './Tooltip'
 import { logger } from '../services/logger'
@@ -27,23 +27,78 @@ const SIZE_MAP = {
   lg: { px: 280, cls: 'doc-thumb-lg' },
 }
 
+const THUMB_CACHE_LIMIT = 150
+const thumbCache = new Map()
+const thumbInflight = new Map()
+
+function evictThumbs() {
+  for (const [key, entry] of thumbCache) {
+    if (thumbCache.size <= THUMB_CACHE_LIMIT) return
+    if (entry.refs > 0) continue
+    URL.revokeObjectURL(entry.url)
+    thumbCache.delete(key)
+  }
+}
+
+function peekThumb(key) {
+  const entry = key ? thumbCache.get(key) : null
+  if (!entry) return null
+  thumbCache.delete(key)
+  thumbCache.set(key, entry)
+  return entry.url
+}
+
+function retainThumb(key) {
+  const entry = thumbCache.get(key)
+  if (!entry) return null
+  entry.refs += 1
+  peekThumb(key)
+  evictThumbs()
+  return entry.url
+}
+
+function releaseThumb(key) {
+  const entry = thumbCache.get(key)
+  if (!entry) return
+  entry.refs = Math.max(0, entry.refs - 1)
+  evictThumbs()
+}
+
+function loadThumb(key, fetchUrl) {
+  if (thumbCache.has(key)) return Promise.resolve()
+  const pending = thumbInflight.get(key)
+  if (pending) return pending
+  const request = api.get(fetchUrl, { responseType: 'blob' })
+    .then((res) => {
+      thumbCache.set(key, { url: URL.createObjectURL(res.data), refs: 0 })
+    })
+    .finally(() => thumbInflight.delete(key))
+  thumbInflight.set(key, request)
+  return request
+}
+
+function thumbKey(fetchUrl, doc) {
+  return fetchUrl ? `${fetchUrl}|${doc?.updated_at || ''}` : null
+}
+
 export default function DocThumbnail({ document: doc, size = 'md', fill = false, fit = 'cover', poll = false, className = '' }) {
   inject()
   initMotion()
   const previewUrl = doc?._previewUrl || doc?.preview_url || null
-  const [state, setState] = useState(previewUrl ? 'preview' : 'loading')
-  const [blobUrl, setBlobUrl] = useState(previewUrl)
-  const cfg = SIZE_MAP[size] || SIZE_MAP.md
-  const cleanupRef = useRef(null)
-
   const apiPath = doc?.thumbnail_url || (doc?.id ? `/documents/${doc.id}/thumbnail` : null)
+  const fetchUrl = apiPath ? `${apiPath}?size=${size}` : null
+  const cacheKey = thumbKey(fetchUrl, doc)
+  const [cachedUrl] = useState(() => peekThumb(cacheKey))
+  const [state, setState] = useState(cachedUrl ? 'loaded' : previewUrl ? 'preview' : 'loading')
+  const [blobUrl, setBlobUrl] = useState(cachedUrl || previewUrl)
+  const cfg = SIZE_MAP[size] || SIZE_MAP.md
 
   useEffect(() => {
-    if (previewUrl) {
+    if (previewUrl && !peekThumb(cacheKey)) {
       setBlobUrl(previewUrl)
       setState('preview')
     }
-    if (!apiPath) {
+    if (!fetchUrl) {
       setState(previewUrl ? 'preview' : 'error')
       return
     }
@@ -51,15 +106,18 @@ export default function DocThumbnail({ document: doc, size = 'md', fill = false,
     let cancelled = false
     let timer = null
     let attempts = 0
-    const fetchUrl = `${apiPath}?size=${size}`
+    let retainedKey = null
 
     const fetchThumb = () => {
-      api.get(fetchUrl, { responseType: 'blob' })
-        .then((res) => {
+      loadThumb(cacheKey, fetchUrl)
+        .then(() => {
           if (cancelled) return
-          const url = URL.createObjectURL(res.data)
-          if (cleanupRef.current) URL.revokeObjectURL(cleanupRef.current)
-          cleanupRef.current = url
+          const url = retainThumb(cacheKey)
+          if (!url) {
+            fetchThumb()
+            return
+          }
+          retainedKey = cacheKey
           setBlobUrl(url)
           setState('loaded')
         })
@@ -86,12 +144,9 @@ export default function DocThumbnail({ document: doc, size = 'md', fill = false,
     return () => {
       cancelled = true
       if (timer) clearTimeout(timer)
-      if (cleanupRef.current) {
-        URL.revokeObjectURL(cleanupRef.current)
-        cleanupRef.current = null
-      }
+      if (retainedKey) releaseThumb(retainedKey)
     }
-  }, [apiPath, size, doc?.id, doc?.document_type, previewUrl, poll])
+  }, [cacheKey, fetchUrl, doc?.id, doc?.document_type, previewUrl, poll])
 
   if ((!apiPath && !previewUrl) || state === 'error') {
     return <FallbackIcon doc={doc} size={fill ? undefined : cfg.px} fill={fill} className={className} />

@@ -376,6 +376,13 @@ function StreamingEvents({ events }) {
             </div>
           )
         }
+        if (event.type === 'notice') {
+          return (
+            <div key={event.id} className="stream-event-row notice">
+              <div className="stream-event-bubble message-content muted">{event.message}</div>
+            </div>
+          )
+        }
         return null
       })}
     </div>
@@ -480,7 +487,14 @@ const MessageItem = memo(function MessageItem({ msg, onDocClick }) {
   )
 }, (prev, next) => prev.msg === next.msg && prev.onDocClick === next.onDocClick)
 
-function StreamTurnItem({ item }) {
+function sameSources(prev, next) {
+  const a = prev.item.sources
+  const b = next.item.sources
+  if (a.length !== b.length) return false
+  return a.every((source, index) => source === b[index])
+}
+
+const StreamTurnItem = memo(function StreamTurnItem({ item }) {
   const events = item.events || item._stream_events || []
   const brainThinking = events
     .filter((e) => e.type === 'context_thinking')
@@ -501,15 +515,16 @@ function StreamTurnItem({ item }) {
       <StreamingEvents events={events} />
     </div>
   )
-}
+}, sameSources)
 
 function chatVisibleMessages(messages) {
   const grouped = []
 
-  const pushStreamTurn = (turnId, events, meta) => {
+  const pushStreamTurn = (turnId, events, meta, sources) => {
     const last = grouped[grouped.length - 1]
     if (last?._kind === 'stream_turn' && last.id === turnId) {
       last.events.push(...events)
+      last.sources.push(...sources)
       last.context_intelligence = last.context_intelligence || meta?.context_intelligence
       last._context_intelligence_status = last._context_intelligence_status || meta?._context_intelligence_status
       last._context_intelligence_skipped_reason = last._context_intelligence_skipped_reason || meta?._context_intelligence_skipped_reason
@@ -519,6 +534,7 @@ function chatVisibleMessages(messages) {
       _kind: 'stream_turn',
       id: turnId,
       events: [...events],
+      sources: [...sources],
       context_intelligence: meta?.context_intelligence,
       _context_intelligence_status: meta?._context_intelligence_status,
       _context_intelligence_skipped_reason: meta?._context_intelligence_skipped_reason,
@@ -530,7 +546,7 @@ function chatVisibleMessages(messages) {
     const msg = messages[i]
 
     if (msg._stream_events?.length) {
-      pushStreamTurn(msg._stream_turn_id || msg.id, msg._stream_events, msg)
+      pushStreamTurn(msg._stream_turn_id || msg.id, msg._stream_events, msg, [msg])
       i += 1
       continue
     }
@@ -581,7 +597,7 @@ function chatVisibleMessages(messages) {
           })
         }
       }
-      pushStreamTurn(run[0].id, events, meta)
+      pushStreamTurn(run[0].id, events, meta, run)
       i = j
       continue
     }
@@ -602,11 +618,19 @@ export default function ChatMessages({
   messagesEndRef,
   onExampleClick,
   onDocClick,
+  hasOlder = false,
+  loadingOlder = false,
+  onLoadOlder,
 }) {
   const visibleMessages = useMemo(() => chatVisibleMessages(messages), [messages])
 
   return (
     <div className="chat-messages">
+      {hasOlder && onLoadOlder && (
+        <button type="button" className="btn-ghost chat-load-older" onClick={onLoadOlder} disabled={loadingOlder}>
+          {loadingOlder ? 'Loading earlier messages...' : 'Load earlier messages'}
+        </button>
+      )}
       {messages.length === 0 && !streaming && (
         <div className="chat-empty">
           <h2>Health Assistant</h2>

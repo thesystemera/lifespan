@@ -1,7 +1,10 @@
+import os
 import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, or_
+
+from core.config import get_settings
 
 SYSTEM_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
 
@@ -39,8 +42,10 @@ NON_PROJECTABLE_DOCUMENT_TYPES = frozenset({"bug_report", "legal", "scratchpad"}
 DOCUMENT_DIRECTORIES = {
     **{name: {"space": DOCUMENT_SPACE_USER, "read": "owner", "write": "owner"} for name in USER_DIRECTORIES},
     "legal": {"space": DOCUMENT_SPACE_SYSTEM, "read": "public", "write": "system"},
-    "bug_reports": {"space": DOCUMENT_SPACE_SHARED, "read": "authenticated", "write": "submit"},
+    "bug_reports": {"space": DOCUMENT_SPACE_SHARED, "read": "creator_or_admin", "write": "submit"},
 }
+
+UPLOADS_URL_PREFIX = "/api/uploads/"
 
 DIRECTORY_ALIASES = {
     "bug_report": "bug_reports",
@@ -69,16 +74,25 @@ def default_permissions(space: str) -> dict:
     if space == DOCUMENT_SPACE_SYSTEM:
         return {"read": "public", "write": "system"}
     if space == DOCUMENT_SPACE_SHARED:
-        return {"read": "authenticated", "write": "submit_only"}
+        return {"read": "creator_or_admin", "write": "submit_only"}
     if space == DOCUMENT_SPACE_USER:
         return {"read": "owner", "write": "owner"}
     raise ValueError(f"Unknown document space: {space}")
 
-def document_read_filter(document_model, user_id):
+def document_read_filter(document_model, user_id, *, is_admin: bool = False):
+    shared_readable = (
+        document_model.document_space == DOCUMENT_SPACE_SHARED
+        if is_admin
+        else and_(
+            document_model.document_space == DOCUMENT_SPACE_SHARED,
+            document_model.created_by_user_id == user_id,
+        )
+    )
     return and_(
         or_(
             document_model.user_id == user_id,
-            document_model.document_space.in_([DOCUMENT_SPACE_SYSTEM, DOCUMENT_SPACE_SHARED]),
+            document_model.document_space == DOCUMENT_SPACE_SYSTEM,
+            shared_readable,
         ),
         document_expiry_filter(document_model),
     )
@@ -100,3 +114,10 @@ def document_write_filter(document_model, user_id):
             document_model.created_by_user_id == user_id,
         ),
     )
+
+def local_storage_path(file_key: str) -> str:
+    base = os.path.realpath(get_settings().LOCAL_UPLOAD_DIR)
+    path = os.path.realpath(os.path.join(base, file_key))
+    if os.path.commonpath([base, path]) != base:
+        raise ValueError(f"Storage key escapes upload directory: {file_key!r}")
+    return path

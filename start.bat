@@ -4,6 +4,7 @@ cd /d "%~dp0"
 
 SET "NGINX_PATH=C:\nginx"
 SET "START_DIR=%CD%"
+SET "COMPOSE_PROD=docker compose -f docker-compose.yml -f docker-compose.prod.yml"
 
 echo ========================================
 echo    LIFESPAN.INK LAUNCHER
@@ -151,8 +152,8 @@ echo    - Build successful.
 cd /d "%START_DIR%"
 echo.
 
-echo [3/4] Starting Docker...
-docker compose up -d --no-build
+echo [3/4] Starting Docker (production: no reload, 1 worker)...
+%COMPOSE_PROD% up -d --no-build
 echo    - Docker services started.
 
 start powershell -NoExit -NoProfile -Command "$k='[DllImport(\"kernel32.dll\",SetLastError=true)]public static extern IntPtr GetStdHandle(int n);[DllImport(\"kernel32.dll\",SetLastError=true)]public static extern bool GetConsoleMode(IntPtr h,out int m);[DllImport(\"kernel32.dll\",SetLastError=true)]public static extern bool SetConsoleMode(IntPtr h,int m);';Add-Type -MemberDefinition $k -Name VT -Namespace Win32;$h=[Win32.VT]::GetStdHandle(-11);$m=0;[Win32.VT]::GetConsoleMode($h,[ref]$m);[Win32.VT]::SetConsoleMode($h,$m -bor 4);$Host.UI.RawUI.BackgroundColor='Black';$Host.UI.RawUI.ForegroundColor='White';Clear-Host;cd '%~dp0';Write-Host 'Waiting for containers...';Start-Sleep -Seconds 10;Write-Host 'Docker Logs';Write-Host '===========';docker compose logs -f 2>&1;Write-Host '--- Log stream ended ---';pause"

@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.security import is_admin_email
 from db.database import get_db
+from models.user import User
 from routers.auth import get_current_user, RateLimiter
 from services.suggest_service import suggest_service
 
@@ -20,5 +22,5 @@ async def suggest_lookup(
     return result
 
 @router.get("/suggest/stats")
-async def suggest_stats():
-    return suggest_service.get_stats()
+async def suggest_stats(current_user: User = Depends(get_current_user)):
+    return suggest_service.get_stats(include_queries=is_admin_email(current_user.email))

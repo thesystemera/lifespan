@@ -121,6 +121,7 @@ export function titleFromGroup(groupKey, items) {
   if (groupKey === 'task:insights') return 'Insights'
   if (groupKey === 'task:report') return 'Reports'
   if (groupKey === 'task:snapshot') return 'Metric baselines'
+  if (groupKey === 'norms') return 'Population norms'
   if (groupKey?.startsWith('sync:')) return `${groupKey.slice(5).replace(/_/g, ' ')} sync`
   if (groupKey?.startsWith('mutation:')) return `${groupKey.slice(9).replace(/_/g, ' ')} changes`
   return 'Activity'

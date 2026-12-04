@@ -1,17 +1,27 @@
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.health_record import HealthMetric
 from services.document_ingest import create_generated_document
-from services.document_schemas import EXTRACTED_ARRAY_KEYS, PROVENANCE_USER, stamp_provenance
+from services.document_lifecycle import find_active_tracked
+from services.document_schemas import (
+    EXTRACTED_ARRAY_KEYS,
+    PROVENANCE_DEFAULT,
+    PROVENANCE_USER,
+    manual_create_item,
+    stamp_provenance,
+    tracker_field_plan,
+    tracker_field_values,
+)
 from services.health_utils import (
     build_research_preview_from_record,
     build_research_preview_from_suggestion,
+    compute_supply_status,
     merge_note_strings,
     normalise_name,
+    research_records_map,
 )
 from services.suggest_service import suggest_service
 
@@ -203,27 +213,8 @@ def merge_notes(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
         existing["notes"] = merged
 
 async def research_preview_map(db: AsyncSession, research_model, canonical_keys) -> dict[str, dict[str, Any]]:
-    """Batch quick-data lookup: stored canonical_key -> cached research preview. DB-only (no fuzzy
-    resolution, no suggest LLM) so read paths trust the identity already on each row."""
-    keys = {k for k in canonical_keys if k}
-    if not keys:
-        return {}
-    normalised_col = func.regexp_replace(
-        func.regexp_replace(func.lower(research_model.canonical_name), '[^a-z0-9\\s]', '', 'g'),
-        '\\s+', ' ', 'g',
-    )
-    result = await db.execute(select(research_model).where(normalised_col.in_(list(keys))))
-    out: dict[str, dict[str, Any]] = {}
-    for record in result.scalars().all():
-        preview = build_research_preview_from_record(record, "research")
-        ckey = normalise_name(record.canonical_name)
-        if ckey:
-            out.setdefault(ckey, preview)
-        for alias in (record.aliases or []):
-            akey = normalise_name(alias)
-            if akey:
-                out.setdefault(akey, preview)
-    return out
+    records = await research_records_map(db, research_model, canonical_keys)
+    return {key: build_research_preview_from_record(record, "research") for key, record in records.items()}
 
 def group_and_output(
     rows: list,
@@ -329,6 +320,7 @@ async def create_tracked_record(
     source: str = "manual",
     confidence: float = 1.0,
     identity: dict[str, Any] | None = None,
+    field_provenance: dict[str, str] | None = None,
 ):
     if identity is None:
         identity = await resolve_entity_identity(name, category, db, find_fn)
@@ -356,7 +348,7 @@ async def create_tracked_record(
         source_document_id=doc.id,
         canonical_name=identity["canonical_name"],
         canonical_key=identity["canonical_key"],
-        field_provenance=stamp_provenance(field_values, PROVENANCE_USER),
+        field_provenance=field_provenance if field_provenance is not None else stamp_provenance(field_values, PROVENANCE_USER),
         **field_values,
     )
     db.add(row)
@@ -377,6 +369,169 @@ async def set_entity_identity(
     setattr(row, name_attr, name)
     row.canonical_name = identity["canonical_name"]
     row.canonical_key = identity["canonical_key"]
+
+def _resolve_default(source: str, values: dict[str, Any], effective_date: datetime) -> Any:
+    if source == "__effective_date__":
+        return effective_date
+    if source.startswith("__field:") and source.endswith("__"):
+        return values.get(source[len("__field:"):-2])
+    return source
+
+def finalize_manual_values(domain: dict[str, Any], values: dict[str, Any]) -> tuple[datetime, dict[str, str]]:
+    """SSOT manual-create default fill (router + chat), driven by TRACKED_DOMAINS manual_defaults plus
+    the literal build_defaults. Returns (backing document recorded_at, provenance of each defaulted field)."""
+    now = datetime.now(timezone.utc)
+    literal_defaults = [d for d in domain["build_defaults"] if not d[1].startswith("__")]
+    defaulted: dict[str, str] = {}
+    for column, source, provenance in (*domain["manual_defaults"], *literal_defaults):
+        if values.get(column) not in (None, ""):
+            continue
+        value = _resolve_default(source, values, now)
+        if value in (None, ""):
+            continue
+        values[column] = value
+        defaulted[column] = provenance
+    return values[domain["event_date_field"]], defaulted
+
+def _manual_provenance(field_values: dict[str, Any], defaulted: dict[str, str]) -> dict[str, str]:
+    return {**stamp_provenance(field_values, PROVENANCE_USER), **defaulted}
+
+def _item_provenance(kind: str, provenance: dict[str, str]) -> dict[str, str]:
+    return {
+        extract_key: provenance[column]
+        for extract_key, column, _fkind in tracker_field_plan(kind)
+        if column in provenance
+    }
+
+async def create_manual_tracked(
+    db: AsyncSession,
+    *,
+    kind: str,
+    domain: dict[str, Any],
+    user_id,
+    name: str,
+    values: dict[str, Any],
+    origin: str,
+    notes: str | None,
+    raw_notes: str | None,
+    source: str,
+    confidence: float = 1.0,
+):
+    """SSOT manual create for supplements/medications/diagnoses: identity -> active-duplicate check ->
+    date defaults -> backing document + tracker row. Returns (row, None) or (None, existing_duplicate)."""
+    identity = await resolve_entity_identity(name, kind, db, domain["find_fn"])
+    existing = await find_active_tracked(db, domain["model"], user_id, identity["canonical_key"])
+    if existing:
+        return None, existing
+    values[domain["name_field"]] = name
+    recorded_at, defaulted = finalize_manual_values(domain, values)
+    field_values = tracker_field_values(kind, values)
+    provenance = _manual_provenance(field_values, defaulted)
+    item = manual_create_item(kind, values)
+    item["_field_provenance"] = _item_provenance(kind, provenance)
+    row = await create_tracked_record(
+        db,
+        user_id=user_id,
+        name=name,
+        category=domain["category"],
+        array_key=kind,
+        model_cls=domain["model"],
+        find_fn=domain["find_fn"],
+        identity=identity,
+        item=item,
+        field_values=field_values,
+        field_provenance=provenance,
+        recorded_at=recorded_at,
+        title_prefix=f"{origin} {domain['title_prefix']}",
+        raw_summary=f"{origin} {domain['noun']}: {name}",
+        content_md=f"# {origin} {domain['title_prefix']}: {name}\n\n{notes or ''}".strip(),
+        raw_notes=raw_notes,
+        source=source,
+        confidence=confidence,
+    )
+    return row, None
+
+def tracked_supply(domain: dict[str, Any], source) -> dict[str, Any]:
+    """SSOT supply status for a tracked ORM row or grouped entry dict (router list + chat output)."""
+    get = source.get if isinstance(source, dict) else (lambda key: getattr(source, key, None))
+    return compute_supply_status(
+        quantity=get("quantity"),
+        purchase_date=get("purchase_date"),
+        started_at=get("started_at"),
+        frequency=get("frequency"),
+        default_daily=domain["default_daily"],
+        provenance=get("field_provenance"),
+    )
+
+def restart_tracked(row, domain: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
+    """SSOT restart/reopen (router + chat): clear the end date and, for status-driven domains,
+    return the status to active. Returns {column: (before, after)} for every change."""
+    lifecycle = domain["lifecycle"]
+    changes: dict[str, tuple[Any, Any]] = {}
+    end_field = lifecycle["end_field"]
+    if getattr(row, end_field) is not None:
+        changes[end_field] = (getattr(row, end_field), None)
+        setattr(row, end_field, None)
+    status_field = lifecycle.get("status_field")
+    if status_field and getattr(row, status_field) == lifecycle["ended_status"]:
+        changes[status_field] = (getattr(row, status_field), lifecycle["active_status"])
+        setattr(row, status_field, lifecycle["active_status"])
+    mark_user(row, end_field, *([status_field] if status_field else []))
+    return changes
+
+def reconcile_resolution(row, domain: dict[str, Any], previous_status: Any, *, end_date_given: bool) -> dict[str, tuple[Any, Any]]:
+    """Status-driven domains (diagnoses): entering the ended status stamps the end date (default
+    provenance) unless the user gave one; leaving it clears the end date."""
+    lifecycle = domain["lifecycle"]
+    status_field = lifecycle.get("status_field")
+    if not status_field or end_date_given:
+        return {}
+    end_field = lifecycle["end_field"]
+    ended = lifecycle["ended_status"]
+    status = getattr(row, status_field)
+    current_end = getattr(row, end_field)
+    prov = dict(row.field_provenance or {})
+    if status == ended and previous_status != ended and current_end is None:
+        new_end = datetime.now(timezone.utc)
+        prov[end_field] = PROVENANCE_DEFAULT
+    elif status != ended and previous_status == ended and current_end is not None:
+        new_end = None
+        prov.pop(end_field, None)
+    else:
+        return {}
+    setattr(row, end_field, new_end)
+    row.field_provenance = prov
+    return {end_field: (current_end, new_end)}
+
+async def record_stop_event(
+    db: AsyncSession,
+    *,
+    user_id,
+    kind: str,
+    domain: dict[str, Any],
+    row,
+    stopped_at: datetime,
+    source: str,
+    raw_notes: str | None = None,
+) -> None:
+    """Append the 'stopped' event to the HealthDocument log (Rule 2). Caller commits."""
+    label = domain["noun"].title()
+    entity_name = getattr(row, domain["name_field"])
+    await create_generated_document(
+        db,
+        user_id=user_id,
+        document_type=domain["category"],
+        title=f"Stopped {label}: {entity_name}",
+        extracted_data=build_manual_extracted_data(
+            category=domain["category"], array_key=kind,
+            item={"name": entity_name}, recorded_at=stopped_at,
+            raw_summary=f"Stopped {entity_name}", confidence=0.9, source=source,
+            extra_meta={"action": "stopped", f"{domain['noun']}_id": str(row.id)},
+        ),
+        content_md=f"# Stopped {label}: {entity_name}",
+        raw_notes=raw_notes,
+        recorded_at=stopped_at,
+    )
 
 async def create_metric_record(
     db: AsyncSession,

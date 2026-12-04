@@ -1,27 +1,58 @@
-import io
+import hashlib
 import os
 import re as _re
+import shutil
 import sqlite3
 import tempfile
 import zipfile
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
+from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Text, func, select
+from sqlalchemy.dialects.postgresql import array as pg_array
+
+from core.config import get_settings
 from models.document import HealthDocument
 from models.health_record import HealthMetric, MetricNorm
+from models.suggest import SuggestCache
 from services.metric_lens import get_series_unit
 from services.metric_unit_normalizer import scale_norm_for_display
 
-def normalise_name(name: str) -> str:
-    n = name.lower().strip()
-    n = _re.sub(r"[^a-z0-9\s]", "", n)
-    n = _re.sub(r"\s+", " ", n).strip()
-    for word in ["premium", "advanced formula", "best seller", "veggie capsules",
-                 "veg capsules", "capsules", "capsule", "tablets", "powder",
-                 "reduced", "hci", "hcl", "complex", "extract", "supplement"]:
-        n = _re.sub(rf"\b{_re.escape(word)}\b", "", n)
+NORM_BASELINE_BRACKET = "all"
+NORM_BASELINE_SEX = "all"
+
+_NAME_NOISE_WORDS = (
+    "premium", "advanced formula", "best seller", "veggie capsules",
+    "veg capsules", "capsules", "capsule", "tablets", "powder",
+    "reduced", "hci", "hcl", "complex", "extract", "supplement",
+)
+_NAME_NOISE_RE = _re.compile(r"\b(?:" + "|".join(_re.escape(w) for w in _NAME_NOISE_WORDS) + r")\b")
+_NAME_NOISE_SQL = r"\y(" + "|".join(_NAME_NOISE_WORDS) + r")\y"
+
+@lru_cache(maxsize=65536)
+def _normalise_str(name: str) -> str:
+    n = _re.sub(r"\s+", " ", _re.sub(r"[^a-z0-9\s]", "", name.lower()))
+    n = _NAME_NOISE_RE.sub("", n)
     return _re.sub(r"\s+", " ", n).strip()
+
+def normalise_name(name: str | None) -> str:
+    return _normalise_str(name) if isinstance(name, str) else ""
+
+def normalised_name_sql(column):
+    """SQL twin of normalise_name — keep both driven by _NAME_NOISE_WORDS so DB and Python keys agree."""
+    stripped = func.regexp_replace(
+        func.regexp_replace(func.lower(column), r"[^a-z0-9\s]", "", "g"), r"\s+", " ", "g",
+    )
+    denoised = func.regexp_replace(stripped, _NAME_NOISE_SQL, "", "g")
+    return func.btrim(func.regexp_replace(denoised, r"\s+", " ", "g"))
+
+def _as_aware(value: datetime | date | None) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, datetime):
+        value = datetime(value.year, value.month, value.day)
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 def clean_text(value: Any, limit: int | None = None) -> str:
     text = _re.sub(r"\s+", " ", str(value or "")).strip()
@@ -101,10 +132,10 @@ def compute_supply_status(
     prov = provenance or {}
     confident = all(prov.get(f) in ("user", "extracted") for f in ("started_at", "quantity", "frequency"))
     duration = estimate_supply_duration_days(quantity, frequency, default_daily=default_daily)
-    start = started_at or purchase_date
+    start = _as_aware(started_at or purchase_date)
     if not duration or not start:
         return {"status": "unknown", "duration_days": duration, "remaining_days": None, "remaining_percent": None, "confident": confident}
-    now = now or datetime.now(timezone.utc)
+    now = _as_aware(now) or datetime.now(timezone.utc)
     elapsed = max(0, (now - start).days)
     remaining = max(0, duration - elapsed)
     percent = max(0, min(100, round((remaining / duration) * 100)))
@@ -150,31 +181,34 @@ def normalise_sex(raw: str | None) -> str | None:
         return "female"
     return None
 
-async def fetch_user_norms_by_series(db, user_id) -> dict[str, dict[str, Any]]:
-    demographics = await get_user_demographics(db, user_id)
+async def fetch_user_norms_by_series(db, user_id, demographics: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    demographics = demographics or await get_user_demographics(db, user_id)
     age = demographics["age"]
     sex = demographics["sex"]
-    if not age or not sex:
-        return {}
 
-    bracket = resolve_age_bracket(age)
-    query = select(MetricNorm).where(
-        MetricNorm.age_bracket == bracket,
-        MetricNorm.sex == sex,
-    )
-    rows = (await db.execute(query)).scalars().all()
+    lookups = [(NORM_BASELINE_BRACKET, NORM_BASELINE_SEX)]
+    if age and sex:
+        lookups.append((resolve_age_bracket(age), sex))
+
     raw: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        raw[r.metric_type] = {
-            "percentiles": r.percentiles,
-            "optimal_range": r.optimal_range,
-            "unit": r.unit,
-            "direction": r.direction,
-            "conversions": r.conversions or None,
-            "aliases": r.aliases or None,
-            "source": r.source,
-            "summary": r.summary,
-        }
+    for bracket, lookup_sex in lookups:
+        rows = (await db.execute(
+            select(MetricNorm).where(
+                MetricNorm.age_bracket == bracket,
+                MetricNorm.sex == lookup_sex,
+            )
+        )).scalars().all()
+        for r in rows:
+            raw[r.metric_type] = {
+                "percentiles": r.percentiles,
+                "optimal_range": r.optimal_range,
+                "unit": r.unit,
+                "direction": r.direction,
+                "conversions": r.conversions or None,
+                "aliases": r.aliases or None,
+                "source": r.source,
+                "summary": r.summary,
+            }
 
     out: dict[str, dict[str, Any]] = {}
     for key, norm in raw.items():
@@ -221,14 +255,13 @@ async def get_user_demographics(db, user_id) -> dict[str, Any]:
 
     if not age or not sex:
         mem_result = await db.execute(
-            select(HealthDocument).where(
+            select(HealthDocument.extracted_data).where(
                 HealthDocument.user_id == user_id,
                 HealthDocument.document_type == "memory_note",
-            )
+            ).order_by(HealthDocument.recorded_at.desc())
         )
-        for mem in mem_result.scalars().all():
-            ed = mem.extracted_data or {}
-            content = ed.get("content") or ""
+        for ed in mem_result.scalars().all():
+            content = (ed.get("content") or "") if isinstance(ed, dict) else ""
             age, sex = _extract_demographics_from_text(content, age, sex)
             if age and sex:
                 break
@@ -288,45 +321,63 @@ def extract_scalar_value(raw_value: Any, metric_type: str) -> float:
                 return float(v)
     return 0.0
 
-def detect_export_format_from_bytes(content: bytes) -> str:
+_SQLITE_HEADER = b"SQLite format 3\x00"
+
+def _sqlite_tables(zf: zipfile.ZipFile, member: str) -> set[str]:
+    if zf.getinfo(member).file_size > get_settings().ZIP_MAX_UNCOMPRESSED_BYTES:
+        return set()
+    with zf.open(member) as src:
+        if src.read(len(_SQLITE_HEADER)) != _SQLITE_HEADER:
+            return set()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".db") as tmp:
+        tmp_path = tmp.name
+        with zf.open(member) as src:
+            shutil.copyfileobj(src, tmp, length=1024 * 1024)
     try:
-        with zipfile.ZipFile(io.BytesIO(content), "r") as zf:
-            names = [n.lower() for n in zf.namelist()]
-            if any("com.samsung.health." in n or "com.samsung.shealth." in n for n in names):
-                return "samsung_health"
-            if any(n.endswith("export.xml") for n in names):
-                return "apple_health"
-            if any(n.endswith(".fit") for n in names):
-                return "garmin"
-            if any("fitbit" in n for n in names):
-                return "fitbit"
-            db_names = [n for n in zf.namelist() if n.lower().endswith(".db")]
-            if db_names:
-                with zf.open(db_names[0]) as dbfile:
-                    db_bytes = dbfile.read()
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".db") as tmp:
-                    tmp.write(db_bytes)
-                    tmp_path = tmp.name
-                try:
-                    conn = sqlite3.connect(tmp_path)
-                    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-                    conn.close()
-                    if "steps_record_table" in tables and "heart_rate_record_table" in tables:
-                        return "health_connect"
-                except (sqlite3.DatabaseError, sqlite3.OperationalError):
-                    pass
-                finally:
-                    try:
-                        os.remove(tmp_path)
-                    except OSError:
-                        pass
-    except (zipfile.BadZipFile, OSError):
-        pass
+        conn = sqlite3.connect(tmp_path)
+        try:
+            return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            conn.close()
+    except (sqlite3.DatabaseError, sqlite3.OperationalError):
+        return set()
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+def _detect_export_format(zf: zipfile.ZipFile) -> str:
+    members = zf.namelist()
+    names = [n.lower() for n in members]
+    if any("com.samsung.health." in n or "com.samsung.shealth." in n for n in names):
+        return "samsung_health"
+    if any(n.endswith("export.xml") for n in names):
+        return "apple_health"
+    if any(n.endswith(".fit") for n in names):
+        return "garmin"
+    if any("fitbit" in n for n in names):
+        return "fitbit"
+    db_members = [m for m in members if m.lower().endswith(".db")]
+    if db_members:
+        tables = _sqlite_tables(zf, db_members[0])
+        if "steps_record_table" in tables and "heart_rate_record_table" in tables:
+            return "health_connect"
     return "unknown"
+
+def detect_export_format_from_path(path: str) -> str:
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            return _detect_export_format(zf)
+    except (zipfile.BadZipFile, OSError):
+        return "unknown"
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".xml", ".html"}
 PDF_EXTENSIONS = {".pdf"}
+UNSUPPORTED_BINARY_EXTENSIONS = {
+    ".docx", ".doc", ".xlsx", ".xls", ".rtf", ".odt", ".ods", ".odp", ".pptx", ".ppt",
+}
 
 _EXT_MIME_MAP = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -341,7 +392,57 @@ def classify_file_ext(ext: str) -> tuple[str, str | None]:
         return "image", _EXT_MIME_MAP.get(ext, "image/jpeg")
     if ext in PDF_EXTENSIONS:
         return "pdf", "application/pdf"
+    if ext in UNSUPPORTED_BINARY_EXTENSIONS:
+        return "unsupported_binary", None
     return "text", None
+
+async def research_records_map(db, research_model, canonical_keys) -> dict[str, Any]:
+    """Batch lookup: normalised key -> research row, matched on canonical name or any alias via the
+    GIN-indexed alias_keys column. DB-only (no suggest/LLM) so read paths trust stored identity."""
+    keys = sorted({k for k in canonical_keys if k})
+    if not keys:
+        return {}
+    result = await db.execute(
+        select(research_model).where(research_model.alias_keys.has_any(pg_array(keys, type_=Text)))
+    )
+    records = result.scalars().all()
+    wanted = set(keys)
+    out: dict[str, Any] = {}
+    for record in records:
+        canonical_key = normalise_name(record.canonical_name)
+        if canonical_key in wanted:
+            out[canonical_key] = record
+    for record in records:
+        for key in record.alias_keys or []:
+            if key in wanted:
+                out.setdefault(key, record)
+    return out
+
+def suggest_query_hash(query: str, category: str) -> str:
+    return hashlib.md5(f"{category}:{normalise_name(query)}".encode()).hexdigest()
+
+async def suggest_ratings_map(db, category: str, names: dict[str, list[str]]) -> dict[str, str]:
+    candidates = {
+        key: [suggest_query_hash(name, category) for name in dict.fromkeys(n for n in key_names if n)]
+        for key, key_names in names.items()
+    }
+    hashes = {h for key_hashes in candidates.values() for h in key_hashes}
+    if not hashes:
+        return {}
+    result = await db.execute(
+        select(SuggestCache.query_hash, SuggestCache.suggestions).where(SuggestCache.query_hash.in_(list(hashes)))
+    )
+    ratings: dict[str, str] = {}
+    for query_hash, suggestions in result.all():
+        top = suggestions[0] if isinstance(suggestions, list) and suggestions else None
+        rating = top.get("suggested_rating") if isinstance(top, dict) else None
+        if rating:
+            ratings[query_hash] = rating
+    return {
+        key: rating
+        for key, key_hashes in candidates.items()
+        if (rating := next((ratings[h] for h in key_hashes if h in ratings), None))
+    }
 
 def build_research_preview_from_record(record, source: str) -> dict[str, Any]:
     return {
@@ -350,6 +451,7 @@ def build_research_preview_from_record(record, source: str) -> dict[str, Any]:
         "scientific_rating": record.scientific_rating,
         "rating_source": source,
         "quick_summary": record.quick_summary,
+        "in_research_db": True,
         "researched_at": record.researched_at.isoformat() if record.researched_at else None,
     }
 
@@ -361,4 +463,5 @@ def build_research_preview_from_suggestion(suggestion: dict, fallback: str) -> d
         "rating_source": suggestion.get("rating_source") or ("suggest" if suggestion.get("scientific_rating") else None),
         "quick_summary": suggestion.get("quick_summary") or suggestion.get("description") or "",
         "in_research_db": suggestion.get("in_research_db", False),
+        "researched_at": None,
     }

@@ -49,12 +49,17 @@ LOG_CATEGORIES = {
     'THINKING':     {'color_fg': 'BLACK',  'color_bg': 'BG_MAGENTA',             'enabled': True},
     'ANOMALY':     {'color': 'GRAY',                                           'enabled': False},
     'SERVICES':    {'color_fg': 'BLACK',  'color_bg': 'BG_GREEN',              'enabled': False},
+    'SCHEDULER':   {'color_fg': 'BLACK',  'color_bg': 'BG_CYAN',               'enabled': True},
 }
 
-def log(category: str, message: str):
+def _enabled(category: str) -> bool:
     cfg = LOG_CATEGORIES.get(category)
-    if cfg is None or not cfg.get('enabled', True):
+    return cfg is not None and cfg.get('enabled', True)
+
+def log(category: str, message: str):
+    if not _enabled(category):
         return
+    cfg = LOG_CATEGORIES[category]
     header_color = _COLORS['BRIGHT']
     if 'color_bg' in cfg and 'color_fg' in cfg:
         header_color += _COLORS[cfg['color_bg']] + _COLORS[cfg['color_fg']]
@@ -113,7 +118,8 @@ def preview_json(value: Any, limit: int = 400, *, single_line: bool = True) -> s
 
 def _category_logger(category: str):
     def emit(msg, *args, **_kwargs):
-        log(category, _fmt(msg, *args))
+        if _enabled(category):
+            log(category, _fmt(msg, *args))
     return emit
 
 info = _category_logger('INFO')
@@ -157,6 +163,7 @@ redaction = _category_logger('REDACTION')
 thinking = _category_logger('THINKING')
 anomaly = _category_logger('ANOMALY')
 service = _category_logger('SERVICES')
+scheduler = _category_logger('SCHEDULER')
 
 def configure():
     logging.basicConfig(level=logging.WARNING)

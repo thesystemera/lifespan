@@ -1,3 +1,5 @@
+import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -9,11 +11,10 @@ from db.database import async_session_maker
 from models.user import User
 from models.document import HealthDocument
 from services import logger
-from services.document_ingest import create_generated_document
 
-_LEGAL_DIR = Path(__file__).resolve().parent.parent / "legal"
+LEGAL_DIR = Path(__file__).resolve().parent.parent / "legal"
 
-_DOC_TITLES = {
+LEGAL_DOCUMENT_TITLES = {
     "terms": "Terms of Service",
     "privacy": "Privacy Policy",
     "medical-disclaimer": "Medical Disclaimer",
@@ -40,18 +41,18 @@ async def _ensure_system_user():
         except IntegrityError:
             await db.rollback()
 
-async def seed_legal_documents():
+async def seed_legal_documents(create_document: Callable[..., Awaitable[HealthDocument]]):
     await _ensure_system_user()
 
-    legal_files = sorted(_LEGAL_DIR.glob("*.md"))
+    legal_files = sorted(await asyncio.to_thread(lambda: list(LEGAL_DIR.glob("*.md"))))
     if not legal_files:
-        logger.warning("No legal documents found in %s", _LEGAL_DIR)
+        logger.warning("No legal documents found in %s", LEGAL_DIR)
         return
 
     async with async_session_maker() as db:
         for md_path in legal_files:
             slug = md_path.stem
-            title = _DOC_TITLES.get(slug, slug.replace("-", " ").title())
+            title = LEGAL_DOCUMENT_TITLES.get(slug, slug.replace("-", " ").title())
             existing = await db.execute(
                 select(HealthDocument.id).where(
                     HealthDocument.document_space == DOCUMENT_SPACE_SYSTEM,
@@ -62,9 +63,9 @@ async def seed_legal_documents():
             if existing.first():
                 continue
 
-            content = md_path.read_text(encoding="utf-8")
+            content = await asyncio.to_thread(md_path.read_text, encoding="utf-8")
 
-            await create_generated_document(db,
+            await create_document(db,
                 user_id=SYSTEM_USER_ID,
                 document_type="legal",
                 title=title,
@@ -85,7 +86,7 @@ async def seed_legal_documents():
                 storage_prefix="system/legal",
                 recorded_at=datetime(2026, 5, 1, tzinfo=timezone.utc),
             )
-            logger.integration("Seeded legal document: %s", slug)
+            logger.info("Seeded legal document: %s", slug)
 
         await db.commit()
-        logger.integration("Legal documents seeded: %d files", len(legal_files))
+        logger.info("Legal documents seeded: %d files", len(legal_files))

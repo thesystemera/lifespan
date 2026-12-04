@@ -1,5 +1,8 @@
+import asyncio
 import io
 import os
+import uuid
+from collections.abc import Awaitable, Callable
 
 import fitz
 from PIL import Image
@@ -41,26 +44,39 @@ def _is_image_ext(label: str) -> bool:
 def _is_pdf_ext(label: str) -> bool:
     return label == "pdf"
 
-def _generate_image_thumbnail(file_bytes: bytes, thumb_path: str, size: int):
-    img = Image.open(io.BytesIO(file_bytes))
-    if img.mode in ("RGBA", "P"):
-        img = img.convert("RGB")
-    img.thumbnail((size, size), Image.Resampling.LANCZOS)
+def _save_thumbnail(img: Image.Image, thumb_path: str) -> None:
     os.makedirs(os.path.dirname(thumb_path), exist_ok=True)
-    img.save(thumb_path, "JPEG", quality=70)
+    tmp_path = f"{thumb_path}.{uuid.uuid4().hex}.tmp"
+    try:
+        img.save(tmp_path, "JPEG", quality=70)
+        os.replace(tmp_path, thumb_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+def _generate_image_thumbnail(file_bytes: bytes, thumb_path: str, size: int):
+    try:
+        img = Image.open(io.BytesIO(file_bytes))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        img.thumbnail((size, size), Image.Resampling.LANCZOS)
+    except Image.DecompressionBombError as exc:
+        raise ValueError(str(exc)) from exc
+    _save_thumbnail(img, thumb_path)
 
 def _generate_pdf_thumbnail(file_bytes: bytes, thumb_path: str, size: int):
     doc = fitz.open(stream=file_bytes, filetype="pdf")
     try:
+        if doc.page_count == 0:
+            raise ValueError("PDF has no pages")
         page = doc[0]
         zoom = (size * 2) / max(page.rect.width, page.rect.height, 1)
         mat = fitz.Matrix(zoom, zoom)
         pix = page.get_pixmap(matrix=mat)
         img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-        os.makedirs(os.path.dirname(thumb_path), exist_ok=True)
-        img.save(thumb_path, "JPEG", quality=70)
     finally:
         doc.close()
+    _save_thumbnail(img, thumb_path)
 
 def generate_filetype_svg(label: str, size: int = 300) -> bytes:
     upper = label.upper()[:8]
@@ -113,29 +129,36 @@ def ensure_thumbnail_from_bytes(
 
     logger.info("Thumbnail skipping non-renderable — key=%s label=%s", file_key, label)
 
-def ensure_thumbnail_from_storage(
+def _read_cached_thumbnail(thumb_path: str) -> bytes | None:
+    if not os.path.isfile(thumb_path):
+        return None
+    with open(thumb_path, "rb") as f:
+        return f.read()
+
+def _render_thumbnail(label: str, file_bytes: bytes, thumb_path: str, size: int) -> bytes:
+    if _is_image_ext(label):
+        _generate_image_thumbnail(file_bytes, thumb_path, size)
+    else:
+        _generate_pdf_thumbnail(file_bytes, thumb_path, size)
+    with open(thumb_path, "rb") as f:
+        return f.read()
+
+async def ensure_thumbnail(
     file_key: str,
     user_id: str,
     doc_id: str,
     size: int = 300,
+    *,
+    read_bytes: Callable[[str], Awaitable[bytes | None]],
 ) -> tuple[bytes, str]:
-    label = guess_file_label(file_key)
+    label = guess_file_label(file_key) or ""
     thumb_path = get_thumbnail_path(user_id, doc_id)
-
-    if os.path.isfile(thumb_path):
-        with open(thumb_path, "rb") as f:
-            return f.read(), "image/jpeg"
-
+    cached = await asyncio.to_thread(_read_cached_thumbnail, thumb_path)
+    if cached is not None:
+        return cached, "image/jpeg"
     if _is_image_ext(label) or _is_pdf_ext(label):
-        file_path = os.path.join(settings.LOCAL_UPLOAD_DIR, file_key)
-        if os.path.isfile(file_path):
-            with open(file_path, "rb") as f:
-                file_bytes = f.read()
-            if _is_image_ext(label):
-                _generate_image_thumbnail(file_bytes, thumb_path, size)
-            else:
-                _generate_pdf_thumbnail(file_bytes, thumb_path, size)
-            with open(thumb_path, "rb") as f:
-                return f.read(), "image/jpeg"
-
+        file_bytes = await read_bytes(file_key)
+        if file_bytes is not None:
+            image = await asyncio.to_thread(_render_thumbnail, label, file_bytes, thumb_path, size)
+            return image, "image/jpeg"
     return generate_filetype_svg(label or "file", size), "image/svg+xml"

@@ -1,8 +1,9 @@
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services import logger
@@ -20,22 +21,18 @@ from services.integration_helpers import (
     disconnect_integration_for_user,
     get_user_integration,
     integration_status,
+    oauth_browser_binding,
 )
 from services.boss_conversations import start_boss_conversation
 
 router = APIRouter(prefix="/integrations/gmail", tags=["gmail"])
 
 @router.get("/connect")
-async def gmail_connect(current_user: User = Depends(get_current_user)):
-    settings = get_settings()
-    auth_url, _ = google_oauth.get_authorization_url(GMAIL_SCOPES,
-        state=google_oauth.state_for_provider("gmail", current_user.id),
-        redirect_uri=settings.GMAIL_REDIRECT_URI,
-    )
-    return {"authorization_url": auth_url}
+async def gmail_connect(response: Response, current_user: User = Depends(get_current_user)):
+    return google_oauth.start_authorization("gmail", GMAIL_SCOPES, get_settings().GMAIL_REDIRECT_URI, current_user.id, response)
 
 @router.get("/callback")
-async def gmail_callback(code: str, state: str, db: AsyncSession = Depends(get_db)):
+async def gmail_callback(request: Request, code: str, state: str, db: AsyncSession = Depends(get_db)):
     return await google_oauth.handle_callback(
         db,
         provider="gmail",
@@ -43,6 +40,7 @@ async def gmail_callback(code: str, state: str, db: AsyncSession = Depends(get_d
         redirect_uri=get_settings().GMAIL_REDIRECT_URI,
         code=code,
         state=state,
+        binding=oauth_browser_binding(request, "gmail"),
         on_first_connect=lambda db, user_id: start_boss_conversation(db, user_id, "gmail"),
     )
 
@@ -88,7 +86,11 @@ async def create_search_profile(data: dict, current_user: User = Depends(get_cur
         is_active=data.get("is_active", True),
     )
     db.add(profile)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as e:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="A Gmail search with this query already exists") from e
     await db.refresh(profile)
     return profile
 

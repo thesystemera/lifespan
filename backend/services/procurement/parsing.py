@@ -292,7 +292,7 @@ def section_after_heading(text: str, heading: str, limit: int) -> str | None:
 
 def normalise_gtin(value: Any) -> str | None:
     digits = re.sub(r"\D", "", str(value or ""))
-    if len(digits) not in (8, 12, 13, 14):
+    if len(digits) not in (8, 12, 13, 14) or not digits.strip("0"):
         return None
     code = digits.zfill(14)
     if not _gtin_check_digit_ok(code):

@@ -177,6 +177,14 @@ def remove_vector_records(entries):
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             logger.warning("metadata editor bulk vector cleanup failed for %s: %s", domain, exc)
 
+_embed_model = None
+
+def get_embed_model():
+    global _embed_model
+    if _embed_model is None:
+        _embed_model = SentenceTransformer(settings.VOICE_EMBED_MODEL)
+    return _embed_model
+
 def target_path_for_domain(file_path, domain):
     if domain not in EDITOR_DOMAINS:
         return file_path
@@ -204,8 +212,7 @@ class VectorSyncThread(QThread):
                 return
 
             os.makedirs(VECTOR_ROOT, exist_ok=True)
-            model = SentenceTransformer(settings.VOICE_EMBED_MODEL)
-            embedding = model.encode(
+            embedding = get_embed_model().encode(
                 self.title,
                 convert_to_numpy=True,
                 normalize_embeddings=True,

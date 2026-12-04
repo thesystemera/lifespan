@@ -85,6 +85,9 @@ ANALYSIS_SCHEMAS = [
     },
 ]
 
+def _limit(args: dict) -> int:
+    return max(1, min(int(args.get("limit") or 5), 50))
+
 async def _query_insights(args: dict, user_id: str, db: AsyncSession) -> list[dict]:
     result = await db.execute(
         select(HealthDocument)
@@ -93,7 +96,7 @@ async def _query_insights(args: dict, user_id: str, db: AsyncSession) -> list[di
             HealthDocument.document_type == "analysis_insight",
         )
         .order_by(HealthDocument.recorded_at.desc())
-        .limit(args.get("limit", 5))
+        .limit(_limit(args))
     )
     rows = result.scalars().all()
     return [
@@ -112,7 +115,7 @@ async def _query_reports(args: dict, user_id: str, db: AsyncSession) -> list[dic
     query = select(HealthReport).where(HealthReport.user_id == user_id)
     if args.get("report_type"):
         query = query.where(HealthReport.report_type == args["report_type"])
-    query = query.order_by(HealthReport.created_at.desc()).limit(args.get("limit", 5))
+    query = query.order_by(HealthReport.created_at.desc()).limit(_limit(args))
     result = await db.execute(query)
     rows = result.scalars().all()
     return [

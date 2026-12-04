@@ -59,10 +59,17 @@ export const HR_COLORS = { resting: '#a855f7', avg: '#38bdf8', max: '#ef4444', m
 
 export const VITALITY_COLORS = { activity: '#f59e0b', sleep: '#3b82f6', shr: '#06b6d4', shrv: '#a855f7' }
 
-export const CORRELATION_SERIES_COLORS = [
-  '#5eead4', '#f472b6', '#fbbf24', '#60a5fa', '#a78bfa',
-  '#fb923c', '#34d399', '#f87171', '#38bdf8', '#c084fc',
-]
+export const CORRELATION_COLORS = { score: '#ffffff', anomaly: '#c084fc' }
+
+export const BODY_COMP_COLORS = { fat: '#f59e0b', muscle: '#ef4444', water: '#3b82f6', other: '#6366f1' }
+
+export const NORM_COLORS = {
+  populationFill: '#f59e0b',
+  populationLine: '#fbbf24',
+  optimalFill: '#22c55e',
+  optimalLine: '#4ade80',
+  optimalLegend: '#86efac',
+}
 
 export const VALENCE_COLORS = {
   positive: '#34d399',
@@ -281,9 +288,9 @@ function withTints(entry) {
   return { ...entry, tintColor: tint, midColor: mid }
 }
 
-export function getCategory(id) {
-  if (!id) return withTints(MASTER.documents)
-  const key = normalizeKey(id)
+const CATEGORY_CACHE = new Map()
+
+function resolveCategory(key) {
   const sub = SUBS[key]
   if (sub) return withTints(sub)
   const master = MASTER[key]
@@ -294,6 +301,16 @@ export function getCategory(id) {
     color: MASTER.documents.color,
     master: 'documents',
   })
+}
+
+export function getCategory(id) {
+  const key = id ? normalizeKey(id) : 'documents'
+  let entry = CATEGORY_CACHE.get(key)
+  if (!entry) {
+    entry = resolveCategory(key)
+    CATEGORY_CACHE.set(key, entry)
+  }
+  return entry
 }
 
 export function getCategoryIcon(id) {
@@ -353,6 +370,7 @@ const GROUP_META = {
   insights:   { icon: Sparkles,   color: '#f59e0b' },
   report:     { icon: ClipboardList, color: '#64748b' },
   snapshot:   { icon: ChartNoAxesColumnIncreasing, color: '#3b82f6' },
+  norms:      { icon: ChartNoAxesColumnIncreasing, color: '#22d3ee' },
   sync:       { icon: RefreshCw,  color: '#06b6d4' },
   chat:       { icon: MessageSquare, color: '#8b5cf6' },
   document:   { icon: FileText,   color: '#3b82f6' },

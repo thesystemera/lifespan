@@ -1,5 +1,4 @@
-import { Tile } from '../design-language/Tile'
-import HealthGauge from '../design-language/HealthGauge'
+import ScorecardCard from '../components/ScorecardCard'
 import SignalBadge from '../design-language/SignalBadge'
 import { getCategory } from '../design-language/theme'
 import TrackedItemPage from '../design-language/TrackedItemPage'
@@ -83,19 +82,7 @@ const domain = {
   }),
   renderHeaderCard: ({ card }) => (
     card?.active_count > 0 ? (
-      <Tile width="half" height="tall" category="medications" className="tracked-card">
-        <div className="stack-gauge-wrap">
-          <HealthGauge
-            title="Medication Evidence Score"
-            titleIcon={getCategory('medications').icon}
-            pct={card.score}
-            label={card.label || ''}
-            sublabel={`${card.researched_count ?? 0}/${card.active_count ?? 0} researched`}
-            size="large"
-            confidence={card.confidence}
-          />
-        </div>
-      </Tile>
+      <ScorecardCard kind="medications" data={card} className="tracked-card" />
     ) : null
   ),
   renderItemMeta: (m) => (

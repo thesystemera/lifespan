@@ -32,10 +32,8 @@ export function useAnalysisTypes(apiPath, categoryPrefix, initialType) {
         }
       })
       setTypes(next)
-      if (Object.keys(next).length > 0) {
-        setCurrentType((prev) => next[prev] ? prev : Object.keys(next)[0])
-      }
-    }).catch(() => {})
+      setCurrentType((prev) => (prev && next[prev]) ? prev : '')
+    }).catch((err) => logger.warn(`Failed to load analysis types from ${apiPath}`, err))
   }, [apiPath, categoryPrefix])
   return { types, currentType, setCurrentType }
 }

@@ -4,19 +4,21 @@ from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.process_pool import run_cpu_bound
+from core.row_fetch import fetch_all_tuples
 from services.health_utils import fetch_user_norms_by_series, parse_iso_date
-from services.metric_normalizer import normalize_metrics_data
-from services.metric_lens import series_keys_for
+from services.metric_normalizer import METRIC_ROW_COLUMNS, bucket_metrics_data, fetch_user_timezone, normalize_metrics_data
+from services.metric_lens import metric_types_for, series_keys_for
+from services.metric_rows import metric_row_attr
+from models.health_record import HealthMetric
 from services.tracked_entity import create_metric_record
-
-from .helpers import HealthMetric
 
 METRICS_SCHEMAS = [
     {
         "name": "query_metrics",
         "cost": "low",
         "requires": "metric_types from query_metric_types",
-        "description": "Returns health metric time-series data with control over resolution, smoothing, and normalization. The response is keyed by series_key — multi-valued metric_types expand into one entry per measurable dimension. Composite Lifespan Score included when normalize=true, scored against the user's demographic norms when those exist.\n\nResolution MUST match date span — wrong resolution causes timeouts:\n- daily: <3 month spans only (~90 points). 730 points for 2 years WILL timeout.\n- weekly: 3-12 month spans (~52 points per year)\n- monthly: 1yr+ spans (~12 points per year)\nOmit resolution to auto-pick correctly.",
+        "description": "Returns health metric time-series data with control over resolution, smoothing, and normalization. The response is keyed by series_key — multi-valued metric_types expand into one entry per measurable dimension. Composite Lifespan Score included when normalize=true, scored against the user's demographic norms when those exist. Days are the user's local calendar days.\n\nResolution MUST match date span — wrong resolution causes timeouts:\n- daily: <3 month spans only (~90 points). 730 points for 2 years WILL timeout.\n- weekly: 3-12 month spans (~52 buckets per year)\n- monthly: 1yr+ spans (~12 buckets per year)\nOmit resolution to auto-pick correctly.\n\nweekly/monthly values are bucket AGGREGATES, not sampled days: each bucket (calendar week starting Monday, or calendar month) reports mean = mean of the observed daily values, min/max = lowest/highest individual reading, days = number of days with real readings; normalized/score are bucket means of the daily normalized/score values. Buckets with no readings are omitted. daily values include interpolated/forward-filled gap days.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -36,7 +38,7 @@ METRICS_SCHEMAS = [
                 "resolution": {
                     "type": "string",
                     "enum": ["daily", "weekly", "monthly"],
-                    "description": "Data density. 'daily' = every point (use for <3 months). 'weekly' = every 7th point (multi-month). 'monthly' = every 30th point (year+). Auto-picked if omitted."
+                    "description": "Data density. 'daily' = one point per day (use for <3 months). 'weekly' = one aggregate per calendar week (multi-month). 'monthly' = one aggregate per calendar month (year+). Auto-picked if omitted."
                 },
                 "smooth": {
                     "type": "integer",
@@ -53,7 +55,7 @@ METRICS_SCHEMAS = [
                 },
                 "verbose": {
                     "type": "boolean",
-                    "description": "Output format. Default FALSE — returns parallel arrays (dates, values, etc.) which is the same information ~2x more compact. Set TRUE only if a downstream consumer requires per-point dict objects (rare). Both forms are lossless."
+                    "description": "Output format. Default FALSE — returns parallel arrays (dates, values, etc.; weekly/monthly add mins, maxs, days) which is the same information ~2x more compact. Set TRUE only if a downstream consumer requires per-point dict objects (rare). Both forms are lossless."
                 }
             },
             "required": ["metric_types"]
@@ -132,133 +134,173 @@ async def _get_available_metric_types(_args: dict, user_id: str, db: AsyncSessio
         for row in result.all()
     ]
 
+_RESOLUTIONS = ("daily", "weekly", "monthly")
+
+def _auto_resolution(rows: list[tuple]) -> str:
+    if not rows:
+        return "daily"
+    span = (metric_row_attr(rows[-1], "recorded_at") - metric_row_attr(rows[0], "recorded_at")).days
+    return "daily" if span <= 90 else ("weekly" if span <= 365 else "monthly")
+
+def _daily_entry(info: dict, normalize: bool, verbose: bool) -> dict:
+    daily = info["daily"]
+    dates = [p["date"] for p in daily]
+    raw_vals = [p["raw"] for p in daily]
+    entry = {
+        "label": info["label"],
+        "resolution": "daily",
+        "data_points": len(daily),
+        "date_range": {"from": dates[0], "to": dates[-1]},
+        "raw_avg": round(sum(raw_vals) / len(raw_vals), 2),
+        "raw_min": min(raw_vals),
+        "raw_max": max(raw_vals),
+    }
+    if normalize:
+        scores = [p["score"] for p in daily]
+        entry.update({
+            "direction": info["direction"],
+            "range": info["range"],
+            "optimal": info["optimal"],
+            "weight": info["weight"],
+            "score_avg": round(sum(scores) / len(scores), 1),
+        })
+        if verbose:
+            entry["data"] = [{"date": p["date"], "raw": p["raw"], "normalized": p["normalized"], "score": p["score"]} for p in daily]
+        else:
+            entry.update({"dates": dates, "values": raw_vals, "normalized": [p["normalized"] for p in daily], "scores": scores})
+    elif verbose:
+        entry["data"] = [{"date": p["date"], "value": p["raw"]} for p in daily]
+    else:
+        entry.update({"dates": dates, "values": raw_vals})
+    return entry
+
+def _bucket_entry(info: dict, resolution: str, normalize: bool, verbose: bool) -> dict:
+    buckets = info["buckets"]
+    total_days = sum(b["days"] for b in buckets)
+    entry = {
+        "label": info["label"],
+        "resolution": resolution,
+        "data_points": len(buckets),
+        "observed_days": total_days,
+        "date_range": {"from": buckets[0]["start"], "to": buckets[-1]["start"]},
+        "raw_avg": round(sum(b["mean"] * b["days"] for b in buckets) / total_days, 2),
+        "raw_min": min(b["min"] for b in buckets),
+        "raw_max": max(b["max"] for b in buckets),
+    }
+    fields = ["start", "mean", "min", "max", "days"]
+    if normalize:
+        scores = [b["score"] for b in buckets if b["score"] is not None]
+        entry.update({
+            "direction": info["direction"],
+            "range": info["range"],
+            "optimal": info["optimal"],
+            "weight": info["weight"],
+            "score_avg": round(sum(scores) / len(scores), 1) if scores else None,
+        })
+        fields += ["normalized", "score"]
+    if verbose:
+        entry["data"] = [{f: b[f] for f in fields} for b in buckets]
+    else:
+        entry.update({
+            "dates": [b["start"] for b in buckets],
+            "values": [b["mean"] for b in buckets],
+            "mins": [b["min"] for b in buckets],
+            "maxs": [b["max"] for b in buckets],
+            "days": [b["days"] for b in buckets],
+        })
+        if normalize:
+            entry["normalized"] = [b["normalized"] for b in buckets]
+            entry["scores"] = [b["score"] for b in buckets]
+    return entry
+
+def _composite_entry(composite: list[dict], resolution: str, verbose: bool) -> dict:
+    if resolution == "daily":
+        scores = [p["score"] for p in composite]
+        dates = [p["date"] for p in composite]
+        stats = {"score_avg": round(sum(scores) / len(scores), 1), "score_min": min(scores), "score_max": max(scores)}
+        series = {"data": composite} if verbose else {"dates": dates, "scores": scores}
+    else:
+        dates = [b["start"] for b in composite]
+        total_days = sum(b["days"] for b in composite)
+        stats = {
+            "score_avg": round(sum(b["mean"] * b["days"] for b in composite) / total_days, 1),
+            "score_min": min(b["min"] for b in composite),
+            "score_max": max(b["max"] for b in composite),
+        }
+        series = {"data": composite} if verbose else {
+            "dates": dates,
+            "scores": [b["mean"] for b in composite],
+            "mins": [b["min"] for b in composite],
+            "maxs": [b["max"] for b in composite],
+            "days": [b["days"] for b in composite],
+        }
+    return {
+        "resolution": resolution,
+        "data_points": len(composite),
+        "date_range": {"from": dates[0], "to": dates[-1]},
+        **stats,
+        **series,
+    }
+
+def _build_response(data: dict, resolution: str, normalize: bool, verbose: bool) -> dict:
+    metrics_out = {}
+    for key, info in data["metrics"].items():
+        if resolution == "daily":
+            if info["daily"]:
+                metrics_out[key] = _daily_entry(info, normalize, verbose)
+        elif info["buckets"]:
+            metrics_out[key] = _bucket_entry(info, resolution, normalize, verbose)
+    response = {"metrics": metrics_out}
+    if normalize and data["composite"]:
+        response["composite"] = _composite_entry(data["composite"], resolution, verbose)
+    return response
+
 async def _get_metric_data(args: dict, user_id: str, db: AsyncSession) -> dict:
     start = args.get("start_date")
     end = args.get("end_date")
-    cutoff = datetime.now(timezone.utc) - timedelta(days=365)
-    end_dt = datetime.now(timezone.utc)
-
-    if start:
-        cutoff = parse_iso_date(start)
+    now = datetime.now(timezone.utc)
+    cutoff = parse_iso_date(start) if start else now - timedelta(days=365)
+    end_bound = HealthMetric.recorded_at <= now
     if end:
         end_dt = parse_iso_date(end)
-
-    query = (
-        select(HealthMetric)
-        .where(
-            HealthMetric.user_id == user_id,
-            HealthMetric.recorded_at >= cutoff,
-            HealthMetric.recorded_at <= end_dt,
+        end_bound = (
+            HealthMetric.recorded_at < end_dt + timedelta(days=1)
+            if len(end.strip()) == 10 else HealthMetric.recorded_at <= end_dt
         )
-        .order_by(HealthMetric.recorded_at.asc())
-    )
-    result = await db.execute(query)
 
+    query = select(*METRIC_ROW_COLUMNS).where(
+        HealthMetric.user_id == user_id,
+        HealthMetric.recorded_at >= cutoff,
+        end_bound,
+    )
     metric_types = args.get("metric_types")
-    smooth = args.get("smooth", 30)
+    if isinstance(metric_types, list) and metric_types:
+        requested = {mt for key in metric_types if isinstance(key, str) for mt in metric_types_for(key)}
+        query = query.where(HealthMetric.metric_type.in_(requested))
+    rows = await fetch_all_tuples(await db.execute(query.order_by(HealthMetric.recorded_at.asc())))
+
+    raw_smooth = args.get("smooth")
+    smooth = int(raw_smooth) if raw_smooth is not None else 30
     normalize = args.get("normalize", True)
-    composite_types = args.get("composite_types")
+    composite_types = args.get("composite_types") if normalize else None
     verbose = bool(args.get("verbose", False))
+    resolution = args.get("resolution")
+    if resolution not in _RESOLUTIONS:
+        resolution = _auto_resolution(rows)
 
     norms = await fetch_user_norms_by_series(db, user_id) if normalize else None
-
-    def _materialize_and_normalize():
-        rows = result.scalars().all()
-        if metric_types and isinstance(metric_types, list) and len(metric_types) > 0:
-            type_set = set(metric_types)
-            rows = [r for r in rows if r.metric_type in type_set]
-        return normalize_metrics_data(
-            rows,
-            smooth_days=smooth,
-            composite_metric_types=composite_types if normalize else None,
-            norms=norms,
+    tz = await fetch_user_timezone(db, user_id)
+    if resolution == "daily":
+        data = await run_cpu_bound(
+            normalize_metrics_data, rows,
+            smooth_days=smooth, composite_metric_types=composite_types, norms=norms, tz=tz,
         )
-
-    data = await asyncio.to_thread(_materialize_and_normalize)
-
-    resolution = args.get("resolution")
-    def _build_response():
-        nonlocal resolution
-        if not resolution:
-            date_range_days = 365
-            if data["metrics"]:
-                first_mt = next(iter(data["metrics"].values()))
-                if first_mt["daily"]:
-                    d0, d1 = first_mt["daily"][0]["date"], first_mt["daily"][-1]["date"]
-                    date_range_days = (datetime.fromisoformat(d1) - datetime.fromisoformat(d0)).days
-            resolution = "daily" if date_range_days <= 90 else ("weekly" if date_range_days <= 365 else "monthly")
-
-        resolution_days = {"daily": 1, "weekly": 7, "monthly": 30}[resolution]
-
-        result_out = {}
-        for mt, info in data["metrics"].items():
-            daily = info["daily"]
-            if not daily:
-                continue
-            sampled = [daily[i] for i in range(0, len(daily), resolution_days)]
-            dates = [p["date"] for p in sampled]
-            raw_vals = [p["raw"] for p in sampled]
-
-            entry = {
-                "label": info["label"],
-                "resolution": resolution,
-                "data_points": len(sampled),
-                "date_range": {"from": dates[0], "to": dates[-1]},
-                "raw_avg": round(sum(raw_vals) / len(raw_vals), 2),
-                "raw_min": min(raw_vals),
-                "raw_max": max(raw_vals),
-            }
-
-            if normalize:
-                scores = [p["score"] for p in sampled]
-                entry.update({
-                    "direction": info["direction"],
-                    "range": info["range"],
-                    "optimal": info["optimal"],
-                    "weight": info["weight"],
-                    "score_avg": round(sum(scores) / len(scores), 1),
-                })
-                if verbose:
-                    entry["data"] = [{"date": p["date"], "raw": p["raw"], "normalized": p["normalized"], "score": p["score"]} for p in sampled]
-                else:
-                    entry["dates"] = dates
-                    entry["values"] = raw_vals
-                    entry["normalized"] = [p["normalized"] for p in sampled]
-                    entry["scores"] = scores
-            else:
-                if verbose:
-                    entry["data"] = [{"date": p["date"], "value": p["raw"]} for p in sampled]
-                else:
-                    entry["dates"] = dates
-                    entry["values"] = raw_vals
-
-            result_out[mt] = entry
-
-        response = {"metrics": result_out}
-
-        if normalize and data["composite"]:
-            comp = data["composite"]
-            comp_sampled = [comp[i] for i in range(0, len(comp), resolution_days)]
-            comp_scores = [p["score"] for p in comp_sampled]
-            comp_dates = [p["date"] for p in comp_sampled]
-            composite_entry = {
-                "resolution": resolution,
-                "data_points": len(comp_sampled),
-                "date_range": {"from": comp_dates[0], "to": comp_dates[-1]},
-                "score_avg": round(sum(comp_scores) / len(comp_scores), 1),
-                "score_min": min(comp_scores),
-                "score_max": max(comp_scores),
-            }
-            if verbose:
-                composite_entry["data"] = comp_sampled
-            else:
-                composite_entry["dates"] = comp_dates
-                composite_entry["scores"] = comp_scores
-            response["composite"] = composite_entry
-
-        return response
-
-    return await asyncio.to_thread(_build_response)
+    else:
+        data = await run_cpu_bound(
+            bucket_metrics_data, rows, resolution,
+            smooth_days=smooth, composite_metric_types=composite_types, norms=norms, tz=tz,
+        )
+    return await asyncio.to_thread(_build_response, data, resolution, normalize, verbose)
 
 async def _create_metric(args: dict, user_id: str, db: AsyncSession) -> dict:
     recorded_at = args.get("recorded_at")

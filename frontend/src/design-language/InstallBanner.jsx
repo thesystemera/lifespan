@@ -126,7 +126,7 @@ export default function InstallBanner() {
       <Download size={16} />
       <span>Install Lifespan</span>
       <button className="install-banner-btn" onClick={install}>Install</button>
-      <Tooltip content="Dismiss"><button className="install-banner-dismiss" onClick={dismiss}><X size={14} /></button></Tooltip>
+      <Tooltip content="Dismiss"><button type="button" className="install-banner-dismiss" onClick={dismiss} aria-label="Dismiss install prompt"><X size={14} /></button></Tooltip>
     </div>
   )
 }

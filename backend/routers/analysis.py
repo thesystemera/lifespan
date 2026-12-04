@@ -1,10 +1,9 @@
-import uuid
-from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import case, select, func
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.process_pool import run_cpu_bound
@@ -15,13 +14,11 @@ from models.document import HealthDocument
 from models.health_record import HealthMetric, SupplementStack, MedicationStack, DiagnosisList
 from models.integration import CalendarEventArchive, EmailArchive
 from routers.auth import get_current_user, RateLimiter
-from services.analysis_common import check_cooldown, cooldown_409_payload
-from services.analysis_insights import INSIGHT_TYPES, generate_insights_with_tools
+from services.analysis_common import check_cooldown, cooldown_409_payload, insight_type_of, latest_insights_by_type
+from services.analysis_insights import INSIGHT_TYPES, run_insight_job
 from services.dashboard_cpu import build_sources_from_rows
-from services.document_ingest import create_generated_document
 from services.health_utils import get_user_demographics
 from services.boss_conversations import start_boss_conversation
-from services.progress_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
 from services import logger
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
@@ -64,19 +61,30 @@ async def _gather_sources(current_user, db):
     )
     metric_type_rows = await fetch_all_tuples(metric_types)
 
-    doc_rows = await db.execute(
-        select(
-            HealthDocument.document_type,
-            HealthDocument.recorded_at,
-            HealthDocument.extracted_data,
-        )
+    doc_scope = (
+        HealthDocument.user_id == current_user.id,
+        HealthDocument.document_type != "scratchpad",
+    )
+    doc_count_tuples = await fetch_all_tuples(await db.execute(
+        select(HealthDocument.document_type, func.count())
+        .where(*doc_scope)
+        .group_by(HealthDocument.document_type)
+    ))
+    recent_doc_tuples = await fetch_all_tuples(await db.execute(
+        select(HealthDocument.recorded_at)
+        .where(*doc_scope)
+        .order_by(HealthDocument.recorded_at.desc())
+        .limit(5)
+    ))
+    key_doc_tuples = await fetch_all_tuples(await db.execute(
+        select(HealthDocument.document_type, HealthDocument.extracted_data["extracted"])
         .where(
-            HealthDocument.user_id == current_user.id,
-            HealthDocument.document_type != "scratchpad",
+            *doc_scope,
+            HealthDocument.extracted_data["extracted"].has_any(array(["metrics", "diagnoses", "medications"])),
         )
         .order_by(HealthDocument.recorded_at.desc())
-    )
-    doc_tuples = await fetch_all_tuples(doc_rows)
+        .limit(30)
+    ))
 
     supp_rows = await db.execute(
         select(
@@ -171,7 +179,9 @@ async def _gather_sources(current_user, db):
         build_sources_from_rows,
         sources,
         metric_type_rows,
-        doc_tuples,
+        doc_count_tuples,
+        recent_doc_tuples,
+        key_doc_tuples,
         supp_tuples,
         med_tuples,
         diag_tuples,
@@ -258,79 +268,34 @@ async def create_insights(
         if status.blocked:
             raise HTTPException(status_code=409, detail=cooldown_409_payload(status, type_config["label"]))
 
-    job_id = f"insights_{str(uuid.uuid4())[:8]}"
-    tracker = ProgressTracker(
-        user_id=str(current_user.id),
-        job_id=job_id,
-        job_type="insights",
-        title=type_config["label"],
-        group_key=make_group_key("task", "insights"),
-    )
-    await tracker.started()
-    _on_tool_start = make_tool_start_callback(tracker)
-    _on_thinking = make_thinking_callback(tracker)
-    _on_llm_activity = make_llm_activity_callback(tracker)
-
-    async def _on_tool_end(_results):
-        pass
     try:
-        insights = await generate_insights_with_tools(
-            insight_type=itype,
-            user_id=str(current_user.id),
-            db=db,
-            on_thinking=_on_thinking,
-            on_tool_start=_on_tool_start,
-            on_tool_end=_on_tool_end,
-            on_llm_activity=_on_llm_activity,
-        )
-
-        if insights.get("_error"):
-            await tracker.failed(insights["_error"])
-            raise HTTPException(status_code=500, detail=f"Insight generation failed: {insights['_error']}")
-
-        obs_count = len(insights.get("observations", []))
-        corr_count = len(insights.get("correlations", []))
-        flag_count = len(insights.get("flags", []))
-        parts = []
-        if obs_count: parts.append(f"{obs_count} observation{'s' if obs_count != 1 else ''}")
-        if corr_count: parts.append(f"{corr_count} correlation{'s' if corr_count != 1 else ''}")
-        if flag_count: parts.append(f"{flag_count} flag{'s' if flag_count != 1 else ''}")
-        insights["raw_summary"] = ", ".join(parts) if parts else type_config["label"]
-
-        generated_at = datetime.now(timezone.utc)
-        doc = await create_generated_document(db,
-            user_id=current_user.id,
-            document_type="analysis_insight",
-            title=type_config["label"],
-            extracted_data=insights,
-            content_md=f"# {type_config['label']}\n\n{insights['raw_summary']}",
-            raw_notes=f"{type_config['label']} on {generated_at.strftime('%Y-%m-%d %H:%M')}",
-            recorded_at=generated_at,
-        )
-        await db.commit()
-        await db.refresh(doc)
-
-        await tracker.completed({
-            "insight_type": itype,
-            "run_id": str(doc.id),
-            "observations_count": len(insights.get("observations", [])),
-            "tools_used": insights.get("_tool_calls", []),
-            "message": f"{type_config['label']} saved",
-        }, stage=f"{type_config['label']} saved")
-
-        return {"user_id": str(current_user.id), "insights": insights, "run_id": str(doc.id), "insight_type": itype}
-    except HTTPException:
-        raise
+        insights, run_id = await run_insight_job(itype, str(current_user.id), db)
     except (ValueError, RuntimeError, OSError) as e:
-        await tracker.failed(str(e))
         logger.exception("Failed to generate insights for user %s", current_user.id)
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
+
+    return {"user_id": str(current_user.id), "insights": insights, "run_id": run_id, "insight_type": itype}
+
+def _insight_run(doc: HealthDocument) -> dict:
+    return {
+        "id": str(doc.id),
+        "created_at": doc.recorded_at.isoformat() if doc.recorded_at else None,
+        "insight_type": insight_type_of(doc.extracted_data),
+        "insights": doc.extracted_data,
+    }
+
+@router.get("/insights/latest")
+async def list_latest_insights(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return {"runs": [_insight_run(d) for d in await latest_insights_by_type(db, current_user.id)]}
 
 @router.get("/insights")
 async def list_insights(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-    limit: int = 20,
+    limit: int = Query(20, ge=1, le=100),
 ):
     result = await db.execute(
         select(HealthDocument)
@@ -341,15 +306,4 @@ async def list_insights(
         .order_by(HealthDocument.recorded_at.desc())
         .limit(limit)
     )
-    docs = result.scalars().all()
-    return {
-        "runs": [
-            {
-                "id": str(d.id),
-                "created_at": d.recorded_at.isoformat() if d.recorded_at else None,
-                "insight_type": (d.extracted_data or {}).get("_insight_type", "full") if d.extracted_data else "full",
-                "insights": d.extracted_data,
-            }
-            for d in docs
-        ]
-    }
+    return {"runs": [_insight_run(d) for d in result.scalars().all()]}

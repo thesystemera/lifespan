@@ -9,7 +9,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lifespan} -d ${POSTGRES_DB:-lifespan}"]
       interval: 5s
@@ -20,9 +20,14 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
   backend:
     build:
@@ -33,15 +38,17 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://lifespan:lifespan_dev@db:5432/lifespan
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-lifespan}:${POSTGRES_PASSWORD:-lifespan_dev}@db:5432/${POSTGRES_DB:-lifespan}
       REDIS_URL: redis://redis:6379/0
       GGML_CUDA_FORCE_MMQ: "1"
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      WHISPER_COMPUTE_TYPE: "${WHISPER_COMPUTE_TYPE:-int8}"
       TTS_SERVER_EXTERNAL: "${TTS_SERVER_EXTERNAL:-0}"
       TTS_SERVER_URL: "${TTS_SERVER_URL:-http://localhost:8080}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8002:8000"
+      - "127.0.0.1:8002:8000"
     volumes:
       - ./backend:/app
       - uploads_data:/app/uploads
@@ -51,13 +58,13 @@ services:
       db:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              device_ids: ["${LIFESPAN_GPU_DEVICE:-0}"]
               capabilities: [gpu]
     command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 

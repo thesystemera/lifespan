@@ -41,6 +41,7 @@ export default function useFileUpload({ addToast, onFileComplete, onAllComplete 
       _active: true,
     })
 
+    let lastToastPct = 0
     try {
       const res = await api.post(endpoint, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
@@ -49,16 +50,19 @@ export default function useFileUpload({ addToast, onFileComplete, onAllComplete 
           if (e.total) {
             const pct = Math.round((e.loaded / e.total) * 100)
             const toastPct = Math.min(25, Math.round((e.loaded / e.total) * 25))
-            addToast?.({
-              id: uploadJobId,
-              title: file.name,
-              stage: 'Uploading',
-              jobType: 'upload',
-              groupKey: uploadGroupKey,
-              variant: 'info',
-              percent: toastPct,
-              _active: true,
-            })
+            if (toastPct !== lastToastPct) {
+              lastToastPct = toastPct
+              addToast?.({
+                id: uploadJobId,
+                title: file.name,
+                stage: 'Uploading',
+                jobType: 'upload',
+                groupKey: uploadGroupKey,
+                variant: 'info',
+                percent: toastPct,
+                _active: true,
+              })
+            }
             onProgress?.(pct, { file, jobId: uploadJobId, documentId, displayPercent: toastPct, stage: 'Uploading' })
           }
         },
@@ -83,7 +87,7 @@ export default function useFileUpload({ addToast, onFileComplete, onAllComplete 
       if (status === 409) {
         msg = `"${file.name}" already imported`
         variant = 'warning'
-      } else if (err.code === 'ECONNABORTED') {
+      } else if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
         msg = `Upload timed out for ${file.name}`
       } else if (status === 413) {
         msg = extractApiError(err, `${file.name} is too large`)

@@ -7,7 +7,7 @@ export const METRIC_LABELS = {
   activity_summary: 'Activity', exercise: 'Exercise',
   blood_pressure: 'Blood Pressure', oxygen_saturation: 'Blood Oxygen',
   weight: 'Weight', height: 'Height', hrv: 'HRV', vo2_max: 'VO2 Max', recovery_hr: 'HR Recovery',
-  skin_temperature: 'Skin Temp', respiratory_rate: 'Respiratory Rate',
+  skin_temperature: 'Skin Temp', body_temperature: 'Body Temp', respiratory_rate: 'Respiratory Rate',
   bmi: 'BMI', body_fat_percentage: 'Body Fat %',
   skeletal_muscle_mass: 'Skeletal Muscle', body_water: 'Body Water',
   bmr: 'BMR', visceral_fat: 'Visceral Fat', vitality_daily: 'Vitality', movement_daily: 'Movement',
@@ -24,7 +24,7 @@ export const METRIC_CATEGORIES = {
   activity: ['steps_daily', 'steps', 'pedometer', 'activity_summary', 'exercise', 'calories_daily', 'distance', 'floors_daily', 'elevation_gained', 'movement_daily', 'vitality_daily'],
   sleep: ['sleep_daily', 'sleep', 'sleep_stage'],
   heart: ['heart_rate_daily', 'heart_rate', 'resting_heart_rate', 'hrv', 'blood_pressure', 'stress_daily', 'stress', 'vo2_max', 'recovery_hr'],
-  body: ['weight', 'height', 'bmi', 'body_fat_percentage', 'skeletal_muscle_mass', 'body_water', 'bmr', 'visceral_fat', 'skin_temperature', 'respiratory_rate', 'oxygen_saturation'],
+  body: ['weight', 'height', 'bmi', 'body_fat_percentage', 'skeletal_muscle_mass', 'body_water', 'bmr', 'visceral_fat', 'skin_temperature', 'body_temperature', 'respiratory_rate', 'oxygen_saturation'],
 }
 
 export const CHART_SERIES_COLORS = {
@@ -70,16 +70,33 @@ export const MULTI_LINE_CONFIG = {
     { key: 'duration_minutes', series_key: 'exercise_duration', color: CHART_SERIES_COLORS.sky, name: 'Duration' },
     { key: 'calories', series_key: 'exercise_calories', color: CHART_SERIES_COLORS.amber, name: 'Calories' },
   ],
+  steps_daily: [
+    { key: 'total_steps', series_key: 'steps', color: CHART_SERIES_COLORS.sky, name: 'Steps' },
+    { key: 'total_distance_m', series_key: 'distance_m', color: CHART_SERIES_COLORS.green, name: 'Distance (m)' },
+    { key: 'total_calories', series_key: 'active_calories', color: CHART_SERIES_COLORS.amber, name: 'Active kcal' },
+  ],
+  calories_daily: [
+    { key: 'total', series_key: 'calories_total', color: CHART_SERIES_COLORS.red, name: 'Total' },
+    { key: 'active', series_key: 'calories_active', color: CHART_SERIES_COLORS.amber, name: 'Active' },
+    { key: 'rest', series_key: 'calories_rest', color: CHART_SERIES_COLORS.indigo, name: 'Resting' },
+  ],
+  movement_daily: [
+    { key: 'active_minutes', series_key: 'movement_active_minutes', color: CHART_SERIES_COLORS.sky, name: 'Active Min' },
+    { key: 'avg_intensity', series_key: 'movement_intensity', color: CHART_SERIES_COLORS.purple, name: 'Intensity' },
+  ],
 }
 
 export const FLAG_RANK = { critical: 0, high: 1, low: 2, normal: 3 }
 
 export function getMetricCategory(type, source) {
-  if (source === 'lab_document') return 'labs'
   for (const [cat, types] of Object.entries(METRIC_CATEGORIES)) {
     if (types.includes(type)) return cat
   }
-  return 'other'
+  return source === 'lab_document' ? 'labs' : 'other'
+}
+
+export function getLabPanel(metric) {
+  return metric?.record_metadata?.panel || 'labs'
 }
 
 export function getDisplayName(type) {
@@ -96,7 +113,7 @@ function numericFromParsed(metric, key) {
 function sleepTotalMinutes(metric) {
   const pv = metric.record_metadata?.parsed_value
   if (!pv || typeof pv !== 'object') return null
-  const staged = ['deep_minutes', 'light_minutes', 'rem_minutes', 'awake_minutes']
+  const staged = ['deep_minutes', 'light_minutes', 'rem_minutes', 'awake_minutes', 'sleeping_minutes']
     .reduce((sum, key) => sum + (typeof pv[key] === 'number' ? pv[key] : 0), 0)
   if (staged > 0) return staged
   return numericFromParsed(metric, 'duration_minutes')

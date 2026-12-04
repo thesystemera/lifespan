@@ -10,6 +10,7 @@ from core.document_filesystem import document_write_filter
 from models.document import HealthDocument
 from services import logger
 from services.document_ingest import create_generated_document
+from services.metric_lens import get_series_category
 from services.progress_hub import hub
 from services.storage_service import delete_file
 
@@ -20,7 +21,7 @@ VISUAL_SCHEMAS = [
     {
         "name": "show_visual",
         "cost": "low",
-        "description": "Display or clear content in the scratchpad panel. Displayed charts, tables, and notes are saved as temporary scratchpad documents that the user can reopen in the document viewer until they expire. Use action='display' for charts, tables, or notes, and action='clear' to clear scratchpad visuals and their temporary documents. Do not call show_visual twice with the same type and title in the same answer; repeated display calls are ignored for a short window.\n\nCHART: type='chart', title, series=[{label, color, data:[{date, value}]}]. Map date->date and value->raw (or value->normalized when working with normalized scores) from each query_metrics series' data array. Colors: heart/cardio '#f472b6', sleep '#a78bfa', activity/steps '#fbbf24', body/weight/BP/SpO2 '#60a5fa', composite/overall '#5eead4'. Optionally add annotations=[{date, label}].\n\nTABLE: type='table', title, columns=[{key, label}], rows=[{key: value, ...}].\n\nNOTE: type='note', title, content (markdown).",
+        "description": "Display or clear content in the scratchpad panel. Displayed charts, tables, and notes are saved as temporary scratchpad documents that the user can reopen in the document viewer until they expire. Use action='display' for charts, tables, or notes, and action='clear' to clear scratchpad visuals and their temporary documents. Do not call show_visual twice with the same type and title in the same answer; repeated display calls are ignored for a short window.\n\nCHART: type='chart', title, series=[{label, series_key, data:[{date, value}]}]. Map date->date and value->raw (or value->normalized when working with normalized scores) from each query_metrics series' data array, and set series_key to that series' key (e.g. 'hr_resting', 'sleep_total_minutes', 'steps', 'weight') so the chart inherits the app's category colour and icon automatically. For a series that isn't a tracked metric, omit series_key and optionally set category to one of: heart, sleep, activity, body, oxygen, labs, supplements, medications, diagnoses. Never pick raw colours. Optionally add annotations=[{date, label}].\n\nTABLE: type='table', title, columns=[{key, label}], rows=[{key: value, ...}].\n\nNOTE: type='note', title, content (markdown).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -44,7 +45,8 @@ VISUAL_SCHEMAS = [
                         "type": "object",
                         "properties": {
                             "label": {"type": "string", "description": "Line label, e.g. 'Resting HR'."},
-                            "color": {"type": "string", "description": "Hex color. See tool description for category colors."},
+                            "series_key": {"type": "string", "description": "The query_metrics series key (e.g. 'hr_resting', 'steps'). The chart resolves colour and icon from this. Omit for non-metric series."},
+                            "category": {"type": "string", "description": "Fallback category when no series_key applies: heart, sleep, activity, body, oxygen, labs, supplements, medications, diagnoses."},
                             "data": {
                                 "type": "array",
                                 "items": {
@@ -100,16 +102,25 @@ VISUAL_SCHEMAS = [
     },
 ]
 
+def _resolve_series_category(series: dict) -> dict:
+    series_key = series.get("series_key")
+    category = get_series_category(series_key) if series_key else "other"
+    if category == "other":
+        category = series.get("category") or "other"
+    return {**series, "category": category}
+
+def _visual_key(user_id: str, visual_type: str, title: str) -> tuple[str, str, str]:
+    return (user_id, visual_type, title.strip().lower())
+
 def _is_duplicate_visual(user_id: str, visual_type: str, title: str) -> bool:
     now = time.time()
     expired = [key for key, ts in _RECENT_VISUALS.items() if now - ts > _settings.VISUAL_DEDUPE_SECONDS]
     for key in expired:
         _RECENT_VISUALS.pop(key, None)
-    key = (user_id, visual_type, title.strip().lower())
-    if key in _RECENT_VISUALS:
-        return True
-    _RECENT_VISUALS[key] = now
-    return False
+    return _visual_key(user_id, visual_type, title) in _RECENT_VISUALS
+
+def _mark_visual_shown(user_id: str, visual_type: str, title: str) -> None:
+    _RECENT_VISUALS[_visual_key(user_id, visual_type, title)] = time.time()
 
 def _escape_table_cell(value: Any) -> str:
     return str(value if value is not None else "").replace("|", "\\|").replace("\n", " ")
@@ -234,7 +245,7 @@ async def _display_visual(args: dict, user_id: str, db: AsyncSession) -> dict:
     }
 
     if visual_type == "chart":
-        visual["series"] = args.get("series", [])
+        visual["series"] = [_resolve_series_category(s) for s in args.get("series", [])]
         visual["annotations"] = args.get("annotations", [])
     elif visual_type == "table":
         visual["columns"] = args.get("columns", [])
@@ -258,6 +269,7 @@ async def _display_visual(args: dict, user_id: str, db: AsyncSession) -> dict:
         logger.warning("show_visual display emit failed: %s", e)
         return {"pushed": False, "error": f"Failed to push visual: {e}"}
 
+    _mark_visual_shown(user_id, visual_type, title)
     return {
         "pushed": True,
         "visual_type": visual["type"],

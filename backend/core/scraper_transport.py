@@ -87,18 +87,18 @@ class _RenderedLoopThread:
 
     def _ensure_started(self):
         with self._lock:
-            if self.running:
-                return
-            self._ready.clear()
-            self._thread = threading.Thread(target=self._run_loop, name="scraper-rendered-loop", daemon=True)
-            self._thread.start()
+            thread = self._thread
+            if thread is None or not thread.is_alive():
+                self._ready.clear()
+                self._thread = threading.Thread(target=self._run_loop, name="scraper-rendered-loop", daemon=True)
+                self._thread.start()
         self._ready.wait()
 
     def _run_loop(self):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._loop = loop
-        self._ready.set()
+        loop.call_soon(self._ready.set)
         try:
             loop.run_forever()
         finally:
@@ -227,7 +227,7 @@ class ScraperTransport:
                 )
             except (httpx.HTTPError, OSError, ScraperBlockedError) as e:
                 last_error = e
-                if attempt > self.max_retries:
+                if attempt > self.max_retries or _is_permanent_http_error(e):
                     raise
                 await self._retry_delay(attempt)
         if last_error:
@@ -308,6 +308,7 @@ class ScraperTransport:
             timeout_ms = int(settings.SCRAPER_RENDERED_TIMEOUT * 1000)
             context = None
             page = None
+            playwright = None
             try:
                 if settings.SCRAPER_RENDERED_USER_DATA_DIR:
                     playwright = await async_playwright().start()
@@ -326,7 +327,6 @@ class ScraperTransport:
                         locale=browser_locale(locale),
                         extra_http_headers=extra_headers,
                     )
-                    playwright = None
                 blocked_types = _rendered_blocked_resource_types(settings)
                 if blocked_types:
                     async def route_handler(route: Any):
@@ -369,7 +369,7 @@ class ScraperTransport:
                     await page.close()
                 if context:
                     await context.close()
-                if settings.SCRAPER_RENDERED_USER_DATA_DIR and playwright:
+                if playwright:
                     await playwright.stop()
 
     async def _scroll_rendered_page(self, page: Any):
@@ -384,7 +384,7 @@ class ScraperTransport:
 
     async def _rendered_context_semaphore(self) -> asyncio.Semaphore:
         settings = get_settings()
-        limit = max(1, settings.SCRAPER_RENDERED_MAX_CONTEXTS)
+        limit = 1 if settings.SCRAPER_RENDERED_USER_DATA_DIR else max(1, settings.SCRAPER_RENDERED_MAX_CONTEXTS)
         async with ScraperTransport._rendered_lock:
             if ScraperTransport._rendered_semaphore is None or ScraperTransport._rendered_semaphore_limit != limit:
                 ScraperTransport._rendered_semaphore = asyncio.Semaphore(limit)
@@ -401,7 +401,7 @@ class ScraperTransport:
             playwright = await async_playwright().start()
             try:
                 browser = await playwright.chromium.launch(timeout=timeout_ms, **launch_options)
-            except Exception:
+            except (PlaywrightError, OSError, RuntimeError, asyncio.TimeoutError, asyncio.CancelledError):
                 await playwright.stop()
                 raise
             ScraperTransport._rendered_playwright = playwright
@@ -522,6 +522,9 @@ def _request_key(
         tuple(sorted((headers or {}).items())),
         tuple(sorted(marker.lower() for marker in blocked_markers)),
     )
+
+def _is_permanent_http_error(error: Exception) -> bool:
+    return isinstance(error, httpx.HTTPStatusError) and 400 <= error.response.status_code < 500
 
 def _contains_marker(text: str, markers: tuple[str, ...]) -> bool:
     clean = text.lower()

@@ -21,16 +21,15 @@ from services.document_schemas import (
 from services.health_utils import normalise_name
 from services.llm_service import (
     LLMTask,
-    _activity_payload,
-    _domain_config,
-    _emit_llm_activity,
-    _thinking_enabled_for,
-    _stream_gemini,
+    llm_activity_payload,
     gemini_thinking_config,
     get_system_cache,
+    llm_chat,
     parse_llm_json,
     pick_llm,
 )
+
+_SPEC = "LLM_EXTRACTION"
 
 settings = get_settings()
 
@@ -413,19 +412,25 @@ def extraction_gap_reasons(extracted: dict[str, Any]) -> list[str]:
         reasons.append("no_structured_rows_or_summary")
     return reasons[:20]
 
-def needs_tool_recovery(extracted: dict[str, Any], images: list[tuple[bytes, str]], pdfs: list[tuple[bytes, str]]) -> bool:
+def needs_tool_recovery(
+    extracted: dict[str, Any],
+    gap_reasons: list[str],
+    images: list[tuple[bytes, str]],
+    pdfs: list[tuple[bytes, str]],
+) -> bool:
     if not settings.EXTRACTION_TOOL_LOOP_ENABLED:
         return False
     if not images and not pdfs:
         return False
+    confidence = _as_float(extracted.get("confidence")) if isinstance(extracted, dict) else None
     if (
         isinstance(extracted, dict)
         and extracted.get("document_category") == "other"
         and extracted.get("document_subcategory") == "non_health"
-        and (_as_float(extracted.get("confidence")) or 0.0) == 0.0
+        and (confidence or 0.0) == 0.0
     ):
         return False
-    return True
+    return bool(gap_reasons) or (confidence or 0.0) < settings.EXTRACTION_TOOL_LOOP_MIN_CONFIDENCE
 
 def _as_float(value: Any) -> float | None:
     try:
@@ -490,8 +495,9 @@ def merge_tool_extraction(base: dict[str, Any], recovered: dict[str, Any]) -> di
     for field in ("document_category", "document_subcategory", "document_date", "provider", "raw_summary"):
         if (base_failed or merged.get(field) in (None, "", "other")) and recovered.get(field) not in (None, "", "other"):
             merged[field] = recovered[field]
-    if recovered.get("confidence") and (not merged.get("confidence") or recovered["confidence"] > merged["confidence"]):
-        merged["confidence"] = recovered["confidence"]
+    recovered_confidence = _as_float(recovered.get("confidence"))
+    if recovered_confidence and recovered_confidence > (_as_float(merged.get("confidence")) or 0.0):
+        merged["confidence"] = recovered_confidence
     recovered_categories = recovered.get("document_categories")
     if isinstance(recovered_categories, list) and recovered_categories and (base_failed or merged.get("document_categories") in (None, [], ["other"])):
         merged["document_categories"] = recovered_categories
@@ -535,7 +541,7 @@ def _user_prompt(first_pass: dict[str, Any], page_count: int, gap_reasons: list[
         if first_pass.get("_error")
         else "Improve missing or uncertain visual facts from the first-pass extraction."
     )
-    gaps = "\n".join(f"- {reason}" for reason in gap_reasons[:20]) or "- visual_review_required: no schema gap detected, but audit the visual pages before finalising"
+    gaps = "\n".join(f"- {reason}" for reason in gap_reasons[:20]) or "- low_confidence: first-pass confidence is below the review threshold; audit the visual pages before finalising"
     return (
         f"{mode}\n"
         f"Visual pages available: {page_count}. PDF pages come first, then standalone images.\n\n"
@@ -557,6 +563,10 @@ async def _maybe_await(value):
     if hasattr(value, "__await__"):
         await value
 
+async def _emit_activity(on_llm_activity: Callable[[dict], Any] | None, event_type: str, task: str, **extra) -> None:
+    if on_llm_activity:
+        await _maybe_await(on_llm_activity(llm_activity_payload(event_type, spec=_SPEC, task=task, **extra)))
+
 async def recover_tool_extraction(
     *,
     first_pass: dict[str, Any],
@@ -566,18 +576,18 @@ async def recover_tool_extraction(
     on_tool_start: Callable[[list[dict]], Any] | None = None,
     on_tool_end: Callable[[list[dict]], Any] | None = None,
 ) -> dict[str, Any] | None:
-    if not needs_tool_recovery(first_pass, images, pdfs):
+    gap_reasons = extraction_gap_reasons(first_pass)
+    if not needs_tool_recovery(first_pass, gap_reasons, images, pdfs):
+        logger.extract("document extraction visual review not needed gaps=%d confidence=%s", len(gap_reasons), first_pass.get("confidence"))
         return None
 
     task = LLMTask.DOC_EXTRACT_TOOL_LOOP.value
-    provider, model = pick_llm("LLM_EXTRACTION", task)
+    provider, model = pick_llm(_SPEC, task)
     if provider != "gemini":
         logger.extract("document extraction tool loop skipped - provider %s does not support document tools", provider)
         return None
 
-    temperature, _ = _domain_config("LLM_EXTRACTION")
-    page_count = _visual_page_count(pdfs, images)
-    gap_reasons = extraction_gap_reasons(first_pass)
+    page_count = await asyncio.to_thread(_visual_page_count, pdfs, images)
     parts = [types.Part.from_text(text=_user_prompt(first_pass, page_count, gap_reasons))]
     for data, mime in pdfs:
         parts.append(types.Part.from_bytes(data=data, mime_type=mime))
@@ -586,22 +596,12 @@ async def recover_tool_extraction(
     messages = [types.Content(role="user", parts=parts)]
     system_prompt = _system_prompt()
     tools = _tools()
-    cached = await get_system_cache("LLM_EXTRACTION", system_prompt, tools=tools, task=task)
-    config_kwargs: dict[str, Any] = dict(
-        temperature=temperature,
-        max_output_tokens=settings.EXTRACTION_TOOL_LOOP_MAX_TOKENS,
-        thinking_config=gemini_thinking_config(
-            model,
-            bool(on_llm_activity) and _thinking_enabled_for("LLM_EXTRACTION"),
-            settings.EXTRACTION_TOOL_LOOP_THINKING_BUDGET,
-        ),
+    cached = await get_system_cache(_SPEC, system_prompt, tools=tools, task=task)
+    thinking_config = gemini_thinking_config(
+        model,
+        bool(on_llm_activity) and _SPEC in settings.LLM_THINKING_DOMAINS,
+        settings.EXTRACTION_TOOL_LOOP_THINKING_BUDGET,
     )
-    if cached:
-        config_kwargs["cached_content"] = cached
-    else:
-        config_kwargs["system_instruction"] = system_prompt
-        config_kwargs["tools"] = tools
-    config = types.GenerateContentConfig(**config_kwargs)
 
     tool_calls_used = 0
     crops_used = 0
@@ -622,23 +622,27 @@ async def recover_tool_extraction(
         settings.EXTRACTION_TOOL_LOOP_MAX_CROPS,
     )
     async def _on_thinking(text: str):
-        await _emit_llm_activity(
-            on_llm_activity,
-            _activity_payload("thinking", spec="LLM_EXTRACTION", task=task, text=text),
-        )
+        await _emit_activity(on_llm_activity, "thinking", task, text=text)
 
     for round_index in range(settings.EXTRACTION_TOOL_LOOP_MAX_ROUNDS):
-        await _emit_llm_activity(
-            on_llm_activity,
-            _activity_payload("llm_start", spec="LLM_EXTRACTION", task=task),
-        )
+        await _emit_activity(on_llm_activity, "llm_start", task)
         try:
-            response = await _stream_gemini(model, messages, config, task, None, _on_thinking if on_llm_activity else None, None)
-        finally:
-            await _emit_llm_activity(
-                on_llm_activity,
-                _activity_payload("llm_end", spec="LLM_EXTRACTION", task=task),
+            response = await llm_chat(
+                spec=_SPEC,
+                provider=provider,
+                model=model,
+                messages=messages,
+                tools=tools,
+                system_prompt=system_prompt,
+                temperature=settings.LLM_EXTRACTION_TEMPERATURE,
+                max_tokens=settings.EXTRACTION_TOOL_LOOP_MAX_TOKENS,
+                task=task,
+                on_thinking=_on_thinking if on_llm_activity else None,
+                thinking_config=thinking_config,
+                cached_content=cached,
             )
+        finally:
+            await _emit_activity(on_llm_activity, "llm_end", task)
         tool_calls = response.get("tool_calls") or []
         if not tool_calls:
             raw_text = response.get("text") or ""

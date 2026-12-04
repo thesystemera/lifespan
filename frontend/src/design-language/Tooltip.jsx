@@ -13,9 +13,13 @@ const CSS = `
 
 const inject = createCSSInjector(CSS)
 
+const SHOW_DELAY_MS = 250
+const HIDE_DELAY_MS = 80
+
 export default function Tooltip({ content, children, style }) {
   inject()
   initMotion()
+  const [mounted, setMounted] = useState(false)
   const [visible, setVisible] = useState(false)
   const [pos, setPos] = useState({ x: 0, y: 0 })
   const wrapRef = useRef(null)
@@ -30,28 +34,37 @@ export default function Tooltip({ content, children, style }) {
   const show = useCallback(() => {
     clearTimeout(timer.current)
     updatePos()
-    timer.current = setTimeout(() => setVisible(true), 250)
+    setMounted(true)
+    timer.current = setTimeout(() => setVisible(true), SHOW_DELAY_MS)
   }, [updatePos])
+
   const hide = useCallback(() => {
     clearTimeout(timer.current)
-    timer.current = setTimeout(() => setVisible(false), 80)
+    timer.current = setTimeout(() => {
+      setVisible(false)
+      timer.current = setTimeout(() => setMounted(false), DURATION.quick)
+    }, HIDE_DELAY_MS)
   }, [])
 
   useEffect(() => {
-    if (visible) {
-      const onScroll = () => { updatePos() }
-      window.addEventListener('scroll', onScroll, true)
-      return () => window.removeEventListener('scroll', onScroll, true)
-    }
+    const pending = timer
+    return () => clearTimeout(pending.current)
+  }, [])
+
+  useEffect(() => {
+    if (!visible) return undefined
+    const onScroll = () => { updatePos() }
+    window.addEventListener('scroll', onScroll, true)
+    return () => window.removeEventListener('scroll', onScroll, true)
   }, [visible, updatePos])
 
   if (!content) return children
 
   return (
-    <span ref={wrapRef} className="dl-tooltip-wrap" style={style} onMouseEnter={show} onMouseLeave={hide}>
+    <span ref={wrapRef} className="dl-tooltip-wrap" style={style} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
       {children}
-      {createPortal(
-        <span className={`dl-tooltip-portal${visible ? ' visible' : ''}`} style={{ left: pos.x, top: pos.y, transform: `translate(-50%, -100%)${visible ? '' : ' translateY(4px)'}` }}>
+      {mounted && createPortal(
+        <span role="tooltip" className={`dl-tooltip-portal${visible ? ' visible' : ''}`} style={{ left: pos.x, top: pos.y, transform: `translate(-50%, -100%)${visible ? '' : ' translateY(4px)'}` }}>
           <span className="dl-tooltip-inner">{content}</span>
         </span>,
         document.body

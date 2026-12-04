@@ -18,7 +18,6 @@ from core.config import get_settings
 settings = get_settings()
 
 def _resolve(path):
-    """Resolve a config path against BACKEND_DIR if relative."""
     if os.path.isabs(path):
         return path
     return os.path.normpath(os.path.join(BACKEND_DIR, path))
@@ -148,11 +147,14 @@ def extract_tags_from_flac(directory):
             title = audio.get("TITLE", [None])[0]
             description = audio.get("DESCRIPTION", [None])[0]
             emoji = audio.get("EMOJI", [None])[0] or ""
+            sequence_group = audio.get("SEQUENCE_GROUP", [None])[0] or None
+            sequence_index = audio.get("SEQUENCE_INDEX", [None])[0]
             title = str(title).strip() if title else ""
             description = str(description).strip() if description else ""
             emoji = str(emoji).strip()
+            sequence_index = int(sequence_index) if sequence_group and sequence_index is not None else None
             if title:
-                data.append((filename, title, description, emoji))
+                data.append((filename, title, description, emoji, sequence_group, sequence_index))
         except (MutagenError, OSError, ValueError, RuntimeError):
             pass
 
@@ -162,26 +164,21 @@ def extract_tags_from_flac(directory):
         print(f"  No FLAC files found.")
     return data
 
-def store_embeddings(db_path, table_name, embeddings_data, has_emoji=False):
+def store_embeddings(db_path, table_name, embeddings_data):
     try:
         conn = sqlite3.connect(db_path)
-        c = conn.cursor()
-        if has_emoji:
-            try:
-                c.execute(f"ALTER TABLE {table_name} ADD COLUMN emoji TEXT")
-            except sqlite3.OperationalError:
-                pass
-            for filename, title, description, emoji, embedding in embeddings_data:
-                c.execute(
-                    f"INSERT OR REPLACE INTO {table_name} (filename, title, description, emoji, embedding) VALUES (?, ?, ?, ?, ?)",
-                    (filename, title, description, emoji, embedding.tobytes()),
-                )
-        else:
-            for filename, title, description, emoji, embedding in embeddings_data:
-                c.execute(
-                    f"INSERT OR REPLACE INTO {table_name} (filename, title, description, embedding) VALUES (?, ?, ?, ?)",
-                    (filename, title, description, embedding.tobytes()),
-                )
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {table_name} (filename TEXT PRIMARY KEY, title TEXT, description TEXT, "
+            f"embedding BLOB, emoji TEXT, sequence_group TEXT, sequence_index INTEGER)"
+        )
+        conn.executemany(
+            f"INSERT OR REPLACE INTO {table_name} "
+            f"(filename, title, description, emoji, embedding, sequence_group, sequence_index) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (filename, title, description, emoji or None, embedding.tobytes(), sequence_group, sequence_index)
+                for filename, title, description, emoji, sequence_group, sequence_index, embedding in embeddings_data
+            ],
+        )
         conn.commit()
         conn.close()
     except sqlite3.Error as e:
@@ -191,15 +188,12 @@ def build_annoy_index(db_path, index_path, table_name, dim):
     try:
         idx = AnnoyIndex(dim, 'angular')
         conn = sqlite3.connect(db_path)
-        c = conn.cursor()
-        c.execute(f"SELECT filename, embedding FROM {table_name}")
-        rows = c.fetchall()
-        for i, (filename, embedding_blob) in enumerate(rows):
-            embedding = np.frombuffer(embedding_blob, dtype=np.float32)
-            idx.add_item(i, embedding)
-        idx.build(10)
-        idx.save(index_path)
+        rows = conn.execute(f"SELECT rowid, embedding FROM {table_name}").fetchall()
         conn.close()
+        for rowid, embedding_blob in rows:
+            idx.add_item(rowid - 1, np.frombuffer(embedding_blob, dtype=np.float32))
+        idx.build(settings.VECTOR_TREE_COUNT)
+        idx.save(index_path)
         print(f"  Annoy index saved ({len(rows)} items) → {index_path}")
     except (sqlite3.Error, OSError) as e:
         print(f"Error building Annoy index: {e}")
@@ -216,31 +210,14 @@ def process_domain(domain, model):
     if not data:
         return 0
 
-    titles = [t for _, t, _, _ in data]
+    titles = [entry[1] for entry in data]
     embeddings = model.encode(titles, convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False)
-
-    has_emoji = (domain == "paralanguage")
-    embeddings_data = [
-        (fn, t, d, e, emb)
-        for (fn, t, d, e), emb in zip(data, embeddings)
-    ]
+    embeddings_data = [(*entry, emb) for entry, emb in zip(data, embeddings)]
 
     if os.path.exists(db_path):
         os.remove(db_path)
-    conn = sqlite3.connect(db_path)
-    c = conn.cursor()
-    if has_emoji:
-        c.execute(
-            f"CREATE TABLE IF NOT EXISTS {table_name} (filename TEXT PRIMARY KEY, title TEXT, description TEXT, emoji TEXT, embedding BLOB)"
-        )
-    else:
-        c.execute(
-            f"CREATE TABLE IF NOT EXISTS {table_name} (filename TEXT PRIMARY KEY, title TEXT, description TEXT, embedding BLOB)"
-        )
-    conn.commit()
-    conn.close()
 
-    store_embeddings(db_path, table_name, embeddings_data, has_emoji=has_emoji)
+    store_embeddings(db_path, table_name, embeddings_data)
     build_annoy_index(db_path, idx_path, table_name, dim=embeddings[0].shape[0])
     return len(data)
 

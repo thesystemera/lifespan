@@ -17,8 +17,13 @@ async def processing_websocket(websocket: WebSocket, ticket: str = Query(...)):
     await hub.register(user_id, websocket)
     try:
         while True:
-            data = await websocket.receive_json()
-            if data.get("action") == "ping":
+            try:
+                data = await websocket.receive_json()
+            except (ValueError, KeyError):
+                continue
+            if isinstance(data, dict) and data.get("action") == "ping":
                 await websocket.send_json({"type": "pong", "timestamp": data.get("timestamp")})
     except WebSocketDisconnect:
+        pass
+    finally:
         hub.disconnect(user_id, websocket)

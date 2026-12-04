@@ -1,6 +1,7 @@
 from sqlalchemy import select
 from models.chat import ChatMessage
 
+_CONTEXT_ROLES = ("user", "assistant", "boss")
 _CURRENT_USER_BUDGET = 600
 _CURRENT_ASSISTANT_BUDGET = 200
 _PRIOR_TURN_BUDGETS = [
@@ -23,14 +24,18 @@ async def build_context_text(
 ) -> str:
     result = await db.execute(
         select(ChatMessage.content, ChatMessage.role)
-        .where(ChatMessage.conversation_id == conversation_id)
+        .where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.role.in_(_CONTEXT_ROLES),
+            ChatMessage.content != "",
+        )
         .order_by(ChatMessage.created_at.desc())
         .limit(max(limit * 4, 20))
     )
     rows = [
         (str(content or "").strip(), str(role or "").strip())
         for content, role in reversed(result.all())
-        if str(content or "").strip() and role in {"user", "assistant", "boss"}
+        if str(content or "").strip()
     ]
 
     if not rows and current_text_override is None:

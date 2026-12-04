@@ -1,5 +1,5 @@
 """Shared TRACKED_DOMAINS config — the SSOT for per-domain differences across
-supplements, medications, and diagnoses. Importable by document_sync, health_data
+supplements, medications, and diagnoses. Importable by document_lifecycle, health_data
 router, and chat_tracked without circular imports.
 
 Rule 27: supplements, medications, diagnoses are three names for ONE process.
@@ -11,7 +11,7 @@ from models.health_record import (
     SupplementStack, MedicationStack, DiagnosisList,
     SupplementResearch, MedicationResearch, DiagnosisResearch,
 )
-from services.document_schemas import tracker_display_columns
+from services.document_schemas import PROVENANCE_DEFAULT, PROVENANCE_INFERRED, tracker_display_columns
 from services.research_service import (
     find_canonical as find_canonical_supplement,
     get_or_research as research_supplement,
@@ -30,6 +30,16 @@ from services.research_service import (
 #   "__effective_date__" → the document's effective date
 #   "__field:<column>__"  → the value already in cols[column]
 #   any literal           → that value
+# manual_defaults: same shape, applied on manual create (router + chat) where the
+#   effective date is "now"; the literal build_defaults are applied after them.
+# event_date_field: the column that dates the manual-create backing document.
+# lifecycle: how a record ends/restarts. end_field is the end date; domains with a
+#   status_field end when status == ended_status and restart to active_status.
+_SUPPLY_MANUAL_DEFAULTS = [
+    ("started_at", "__field:purchase_date__", PROVENANCE_INFERRED),
+    ("started_at", "__effective_date__", PROVENANCE_DEFAULT),
+]
+
 TRACKED_DOMAINS: dict[str, dict] = {
     "supplements": {
         "category": "supplement",
@@ -41,14 +51,16 @@ TRACKED_DOMAINS: dict[str, dict] = {
         "supply": True,
         "has_active": True,
         "default_daily": True,
-        "date_mode": "supply",
+        "event_date_field": "started_at",
         "stop_creates_doc": True,
         "inactive_prefix": "stopped",
         "active_py": lambda r: r.stopped_at is None,
+        "lifecycle": {"end_field": "stopped_at"},
         "build_defaults": [
-            ("purchase_date", "__effective_date__", "inferred"),
-            ("started_at", "__field:purchase_date__", "inferred"),
+            ("purchase_date", "__effective_date__", PROVENANCE_INFERRED),
+            ("started_at", "__field:purchase_date__", PROVENANCE_INFERRED),
         ],
+        "manual_defaults": _SUPPLY_MANUAL_DEFAULTS,
         "update_blankable": {"brand", "form", "delivery_format", "frequency"},
         "gap_fields": ("form", "dose_mg"),
         "research": {
@@ -67,16 +79,17 @@ TRACKED_DOMAINS: dict[str, dict] = {
         "supply": True,
         "has_active": True,
         "default_daily": False,
-        "date_mode": "supply",
+        "event_date_field": "started_at",
         "stop_creates_doc": True,
-        "frequency_default": "daily",
         "inactive_prefix": "stopped",
         "active_py": lambda r: r.stopped_at is None,
+        "lifecycle": {"end_field": "stopped_at"},
         "build_defaults": [
-            ("purchase_date", "__effective_date__", "inferred"),
-            ("started_at", "__field:purchase_date__", "inferred"),
-            ("frequency", "daily", "default"),
+            ("purchase_date", "__effective_date__", PROVENANCE_INFERRED),
+            ("started_at", "__field:purchase_date__", PROVENANCE_INFERRED),
+            ("frequency", "daily", PROVENANCE_DEFAULT),
         ],
+        "manual_defaults": _SUPPLY_MANUAL_DEFAULTS,
         "update_blankable": {"brand", "form", "delivery_format", "prescriber", "prescribed_dose", "reason"},
         "gap_fields": ("dose_mg", "frequency"),
         "research": {
@@ -95,13 +108,17 @@ TRACKED_DOMAINS: dict[str, dict] = {
         "supply": False,
         "has_active": False,
         "default_daily": False,
-        "date_mode": "event",
+        "event_date_field": "diagnosed_at",
         "stop_creates_doc": False,
         "inactive_prefix": "resolved",
         "active_py": lambda r: r.status != "resolved",
+        "lifecycle": {"end_field": "resolved_at", "status_field": "status", "ended_status": "resolved", "active_status": "active"},
         "build_defaults": [
-            ("diagnosed_at", "__effective_date__", "inferred"),
-            ("status", "active", "default"),
+            ("diagnosed_at", "__effective_date__", PROVENANCE_INFERRED),
+            ("status", "active", PROVENANCE_DEFAULT),
+        ],
+        "manual_defaults": [
+            ("diagnosed_at", "__effective_date__", PROVENANCE_DEFAULT),
         ],
         "update_blankable": {"status", "severity"},
         "gap_fields": ("status",),

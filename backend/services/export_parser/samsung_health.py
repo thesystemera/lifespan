@@ -2,12 +2,14 @@ import asyncio
 import csv
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
 import zipfile
 from collections import defaultdict
-from datetime import datetime, timezone
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +23,6 @@ from services.export_parser.wearable_import import (
     extract_zip_with_progress,
     metric_date_range,
     persist_metric_rows,
-    write_temp_upload,
 )
 
 _USEFUL_CSVS = {
@@ -47,6 +48,30 @@ _USEFUL_CSVS = {
     "com.samsung.health.movement": "movement",
     "com.samsung.shealth.exercise.recovery_heart_rate": "recovery_hr",
 }
+
+_EXACT_CSV_SUFFIX = re.compile(r"(\.\d+)?\.csv")
+_TIME_OFFSET = re.compile(r"UTC([+-])(\d{2}):?(\d{2})")
+
+_JSON_DATATYPES = {
+    "sleep": "com.samsung.health.sleep",
+    "hrv": "com.samsung.health.hrv",
+    "movement": "com.samsung.health.movement",
+    "recovery_hr": "com.samsung.shealth.exercise.recovery_heart_rate",
+    "stress": "com.samsung.shealth.stress",
+}
+_JSON_DATATYPE_NAMES = frozenset(_JSON_DATATYPES.values())
+
+def _is_useful_member(name: str) -> bool:
+    parts = [part for part in name.replace("\\", "/").split("/") if part]
+    if not parts:
+        return False
+    basename = parts[-1]
+    if basename.endswith(".csv"):
+        return any(basename.startswith(prefix) for prefix in _USEFUL_CSVS)
+    if "jsons" in parts[:-1]:
+        index = parts.index("jsons")
+        return index + 1 < len(parts) - 1 and parts[index + 1] in _JSON_DATATYPE_NAMES
+    return False
 
 _STEP_SOURCE_PREFIXES = (
     "com.samsung.shealth.tracker.pedometer_day_summary",
@@ -147,7 +172,6 @@ _STEP_SPECS = {
 
 class SamsungHealthParser(BaseExportParser):
     platform = "samsung_health"
-    _csv_index: dict[str, str] = {}
     _json_index: dict[tuple[str, str], str] = {}
 
     async def parse(self, path: str, user_id: str, emit=None) -> dict[str, Any]:
@@ -181,45 +205,51 @@ class SamsungHealthParser(BaseExportParser):
                     extracted_dir,
                     emit=emit,
                     stages=stages,
+                    predicate=_is_useful_member,
                 )
             else:
                 extracted_dir = path
                 await _phase("using_existing_dir", {"path": extracted_dir})
 
             await _phase("indexing_started", {"path": extracted_dir})
-            self._csv_index = await asyncio.to_thread(self._index_csvs, extracted_dir)
-            self._json_index = await asyncio.to_thread(self._index_jsons, extracted_dir)
-            await _phase("indexed", {"csv_count": len(self._csv_index), "json_count": len(self._json_index)})
+            csv_index = await asyncio.to_thread(self._index_csvs, extracted_dir)
+            json_index = await asyncio.to_thread(self._index_jsons, extracted_dir)
+            await _phase("indexed", {"csv_count": len(csv_index), "json_count": len(json_index)})
             phase_name = "parsing"
             phase_start = time.time()
 
-            records = []
+            records_raw = 0
+            aggregated: list[dict[str, Any]] = []
             has_step_source = False
             total_csvs = len(_USEFUL_CSVS)
             for idx, (prefix, metric_type) in enumerate(_USEFUL_CSVS.items(), 1):
-                csv_path = self._csv_index.get(prefix)
+                csv_path = csv_index.get(prefix)
                 if not csv_path:
                     continue
                 if prefix in _STEP_SOURCE_PREFIXES and has_step_source:
                     await _emit("skipped", {"metric_type": metric_type, "reason": "higher_priority_step_source_present"})
                     continue
                 await _emit("parsing_started", {"metric_type": metric_type, "progress": f"{idx}/{total_csvs}"})
-                rows = await asyncio.to_thread(self._read_csv, csv_path)
-                parsed = await run_cpu_bound(_normalize_samsung_rows, self._json_index, rows, metric_type, user_id)
-                if prefix in _STEP_SOURCE_PREFIXES and parsed:
+                parsed_count, file_records = await run_cpu_bound(
+                    _parse_samsung_csv,
+                    csv_path,
+                    _json_subset(json_index, metric_type),
+                    metric_type,
+                    user_id,
+                )
+                if prefix in _STEP_SOURCE_PREFIXES and parsed_count:
                     has_step_source = True
-                records.extend(parsed)
-                await _emit("parsed", {"metric_type": metric_type, "count": len(parsed), "progress": f"{idx}/{total_csvs}"})
+                records_raw += parsed_count
+                aggregated.extend(file_records)
+                await _emit("parsed", {"metric_type": metric_type, "count": parsed_count, "progress": f"{idx}/{total_csvs}"})
 
-            await _phase("aggregating_started", {"input_count": len(records)})
-            aggregated = await run_cpu_bound(_aggregate_samsung_records, self._json_index, records)
-            await _phase("aggregated", {"input_count": len(records), "output_count": len(aggregated)})
+            await _phase("aggregated", {"input_count": records_raw, "output_count": len(aggregated)})
             logger.latency("Samsung import parse total %.0fms", (time.time() - parse_start) * 1000)
 
             return {
                 "platform": self.platform,
                 "stages": stages,
-                "records": records,
+                "records_raw": records_raw,
                 "aggregated": aggregated,
             }
         finally:
@@ -229,20 +259,19 @@ class SamsungHealthParser(BaseExportParser):
     @staticmethod
     def _index_csvs(root: str) -> dict[str, str]:
         index: dict[str, str] = {}
+        ranks: dict[str, int] = {}
         for dirpath, _, filenames in os.walk(root):
             for f in filenames:
                 if not f.endswith(".csv"):
                     continue
                 for prefix in _USEFUL_CSVS:
-                    if f.startswith(prefix):
-                        path = os.path.join(dirpath, f)
-                        existing = index.get(prefix)
-                        if existing is None:
-                            index[prefix] = path
-                        else:
-                            existing_base = os.path.basename(existing)
-                            if existing_base[len(prefix)] != "." and f[len(prefix)] == ".":
-                                index[prefix] = path
+                    if not f.startswith(prefix):
+                        continue
+                    rest = f[len(prefix):]
+                    rank = 2 if _EXACT_CSV_SUFFIX.fullmatch(rest) else (1 if rest.startswith(".") else 0)
+                    if rank > ranks.get(prefix, -1):
+                        index[prefix] = os.path.join(dirpath, f)
+                        ranks[prefix] = rank
         return index
 
     @staticmethod
@@ -259,13 +288,14 @@ class SamsungHealthParser(BaseExportParser):
         return index
 
     @staticmethod
-    def _read_csv(path: str) -> list[dict[str, Any]]:
+    def _iter_csv_rows(path: str) -> Iterator[dict[str, Any]]:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             f.readline()
-            reader = csv.DictReader(f)
-            return [row for row in reader if any(v for v in row.values() if v)]
+            for row in csv.DictReader(f):
+                if any(v for v in row.values() if v):
+                    yield row
 
-    def _normalize_rows(self, rows: list[dict], metric_type: str, user_id: str) -> list[dict]:
+    def _normalize_rows(self, rows, metric_type: str, user_id: str) -> list[dict]:
         if metric_type in _SIMPLE_SPECS:
             return self._norm_scalar(rows, _SIMPLE_SPECS[metric_type], user_id)
         if metric_type in _STEP_SPECS:
@@ -298,7 +328,7 @@ class SamsungHealthParser(BaseExportParser):
         meta_fields = spec.get("meta_fields") or {}
 
         for r in rows:
-            dt = self._parse_time(r.get(time_field, ""))
+            dt = self._row_time(r, time_field)
             if not dt:
                 continue
             val = self._parse_float(r.get(value_field, ""))
@@ -327,7 +357,7 @@ class SamsungHealthParser(BaseExportParser):
                     continue
                 dt = datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc)
             else:
-                dt = self._parse_time(r.get(time_field, ""))
+                dt = self._row_time(r, time_field)
                 if not dt:
                     continue
             steps = self._parse_float(r.get(value_field, ""))
@@ -342,21 +372,37 @@ class SamsungHealthParser(BaseExportParser):
         return out
 
     @staticmethod
-    def _parse_time(val: str) -> datetime | None:
+    def _parse_time(val: str, tz: timezone | None = None) -> datetime | None:
         if not val:
             return None
-        try:
-            dt = datetime.strptime(val, "%Y-%m-%d %H:%M:%S.%f")
-            return dt.replace(tzinfo=timezone.utc)
-        except ValueError:
+        dt = None
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
             try:
-                dt = datetime.strptime(val, "%Y-%m-%d %H:%M:%S")
-                return dt.replace(tzinfo=timezone.utc)
+                dt = datetime.strptime(val, fmt).replace(tzinfo=timezone.utc)
+                break
             except ValueError:
-                try:
-                    return datetime.fromisoformat(val)
-                except ValueError:
-                    return None
+                continue
+        if dt is None:
+            try:
+                dt = datetime.fromisoformat(val)
+            except ValueError:
+                return None
+        if tz is not None and dt.tzinfo is not None:
+            return dt.astimezone(tz)
+        return dt
+
+    @staticmethod
+    def _row_offset(r: dict, time_field: str) -> timezone | None:
+        prefix = time_field.rpartition(".")[0]
+        raw = (r.get(f"{prefix}.time_offset") if prefix else None) or r.get("time_offset")
+        match = _TIME_OFFSET.fullmatch(str(raw or "").strip())
+        if not match:
+            return None
+        minutes = int(match.group(2)) * 60 + int(match.group(3))
+        return timezone(timedelta(minutes=-minutes if match.group(1) == "-" else minutes))
+
+    def _row_time(self, r: dict, time_field: str) -> datetime | None:
+        return self._parse_time(r.get(time_field, ""), self._row_offset(r, time_field))
 
     @staticmethod
     def _parse_float(val: str) -> float | None:
@@ -392,7 +438,7 @@ class SamsungHealthParser(BaseExportParser):
     def _norm_blood_pressure(self, rows: list[dict], user_id: str) -> list[dict]:
         out = []
         for r in rows:
-            dt = self._parse_time(r.get("com.samsung.health.blood_pressure.start_time", ""))
+            dt = self._row_time(r, "com.samsung.health.blood_pressure.start_time")
             if not dt:
                 continue
             systolic = self._parse_float(r.get("com.samsung.health.blood_pressure.systolic", ""))
@@ -406,10 +452,10 @@ class SamsungHealthParser(BaseExportParser):
     def _norm_sleep(self, rows: list[dict], user_id: str) -> list[dict]:
         out = []
         for r in rows:
-            dt = self._parse_time(r.get("com.samsung.health.sleep.start_time", ""))
+            dt = self._row_time(r, "com.samsung.health.sleep.start_time")
             if not dt:
                 continue
-            end_dt = self._parse_time(r.get("com.samsung.health.sleep.end_time", ""))
+            end_dt = self._row_time(r, "com.samsung.health.sleep.end_time")
             score = self._parse_float(r.get("sleep_score", ""))
             efficiency = self._parse_float(r.get("efficiency", ""))
             duration = self._parse_float(r.get("sleep_duration", ""))
@@ -425,19 +471,19 @@ class SamsungHealthParser(BaseExportParser):
         stage_map = {"40001": "awake", "40002": "light", "40003": "deep", "40004": "rem"}
         out = []
         for r in rows:
-            dt = self._parse_time(r.get("start_time", ""))
+            dt = self._row_time(r, "start_time")
             if not dt:
                 continue
             raw_stage = r.get("stage", "")
             stage = stage_map.get(str(raw_stage), raw_stage)
-            end_dt = self._parse_time(r.get("end_time", ""))
+            end_dt = self._row_time(r, "end_time")
             out.append(self._base_record("sleep_stage", user_id, stage, "stage", dt, {"device": r.get("deviceuuid"), "sleep_id": r.get("sleep_id"), "end_time": end_dt.isoformat() if end_dt else None}))
         return out
 
     def _norm_weight(self, rows: list[dict], user_id: str) -> list[dict]:
         out = []
         for r in rows:
-            dt = self._parse_time(r.get("start_time", ""))
+            dt = self._row_time(r, "start_time")
             if not dt:
                 continue
             weight = self._parse_float(r.get("weight", ""))
@@ -487,7 +533,7 @@ class SamsungHealthParser(BaseExportParser):
     def _norm_hrv(self, rows: list[dict], user_id: str) -> list[dict]:
         out = []
         for r in rows:
-            dt = self._parse_time(r.get("start_time", ""))
+            dt = self._row_time(r, "start_time")
             if not dt:
                 continue
             binning_file = r.get("binning_data", "")
@@ -528,7 +574,7 @@ class SamsungHealthParser(BaseExportParser):
     def _norm_exercise(self, rows: list[dict], user_id: str) -> list[dict]:
         out = []
         for r in rows:
-            dt = self._parse_time(r.get("com.samsung.health.exercise.start_time", ""))
+            dt = self._row_time(r, "com.samsung.health.exercise.start_time")
             if not dt:
                 continue
             exercise_type = r.get("com.samsung.health.exercise.exercise_type", "")
@@ -606,7 +652,7 @@ class SamsungHealthParser(BaseExportParser):
             first_ts = bins[0].get("start_time")
             if not isinstance(first_ts, (int, float)):
                 continue
-            dt = datetime.fromtimestamp(first_ts / 1000, tz=timezone.utc)
+            dt = datetime.fromtimestamp(first_ts / 1000, tz=self._row_offset(r, "start_time") or timezone.utc)
             levels = [b.get("activity_level") for b in bins if isinstance(b.get("activity_level"), (int, float))]
             if not levels:
                 continue
@@ -628,7 +674,7 @@ class SamsungHealthParser(BaseExportParser):
             chart = payload.get("chart_data") or []
             if not isinstance(chart, list) or len(chart) < 2:
                 continue
-            dt = self._parse_time(r.get("start_time", ""))
+            dt = self._row_time(r, "start_time")
             if not dt:
                 continue
             samples = [(c.get("elapsed_time"), c.get("heart_rate")) for c in chart
@@ -779,12 +825,13 @@ class SamsungHealthParser(BaseExportParser):
                 bins = self._load_json_extra("com.samsung.shealth.stress", bf)
                 if not isinstance(bins, list):
                     continue
+                record_tz = datetime.fromisoformat(r["recorded_at"]).tzinfo or timezone.utc
                 for b in bins:
                     score = b.get("score")
                     ts = b.get("start_time")
                     if not isinstance(score, (int, float)) or not isinstance(ts, (int, float)):
                         continue
-                    hr = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).hour
+                    hr = datetime.fromtimestamp(ts / 1000, tz=record_tz).hour
                     hourly_sum[hr] += score
                     hourly_count[hr] += 1
             curve = [round(hourly_sum[i] / hourly_count[i], 1) if hourly_count[i] else None for i in range(24)]
@@ -846,26 +893,25 @@ class SamsungHealthParser(BaseExportParser):
 
         return None
 
-def _normalize_samsung_rows(
+def _json_subset(json_index: dict[tuple[str, str], str], metric_type: str) -> dict[tuple[str, str], str]:
+    datatype = _JSON_DATATYPES.get(metric_type)
+    if not datatype:
+        return {}
+    return {key: path for key, path in json_index.items() if key[0] == datatype}
+
+def _parse_samsung_csv(
+    csv_path: str,
     json_index: dict[tuple[str, str], str],
-    rows: list[dict],
     metric_type: str,
     user_id: str,
-) -> list[dict]:
+) -> tuple[int, list[dict[str, Any]]]:
     parser = SamsungHealthParser()
     parser._json_index = json_index
-    return parser._normalize_rows(rows, metric_type, user_id)
-
-def _aggregate_samsung_records(
-    json_index: dict[tuple[str, str], str],
-    records: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    parser = SamsungHealthParser()
-    parser._json_index = json_index
-    return parser.aggregate(records)
+    normalized = parser._normalize_rows(SamsungHealthParser._iter_csv_rows(csv_path), metric_type, user_id)
+    return len(normalized), parser.aggregate(normalized)
 
 async def import_samsung_health_zip(
-    content: bytes,
+    path: str,
     user_id: str,
     db: AsyncSession,
     *,
@@ -873,52 +919,43 @@ async def import_samsung_health_zip(
     dedup: bool = True,
     source_document_id: str | None = None,
 ) -> dict:
-    tmp_path = await asyncio.to_thread(write_temp_upload, content, ".zip")
+    parser = SamsungHealthParser()
+    result = await parser.parse(
+        path,
+        user_id=user_id,
+        emit=emit,
+    )
 
-    try:
-        parser = SamsungHealthParser()
-        result = await parser.parse(
-            tmp_path,
-            user_id=user_id,
-            emit=emit,
-        )
+    records = result["aggregated"]
+    stages = result.setdefault("stages", [])
 
-        records = result.get("aggregated", result.get("records", []))
-        stages = result.setdefault("stages", [])
+    await emit_import_stage(emit, stages, "building_rows_started", {"input_count": len(records)})
+    metric_rows = await run_cpu_bound(
+        build_metric_insert_rows,
+        records,
+        user_id,
+        source_document_id,
+        "samsung_health",
+    )
+    await emit_import_stage(emit, stages, "rows_built", {"row_count": len(metric_rows)})
 
-        await emit_import_stage(emit, stages, "building_rows_started", {"input_count": len(records)})
-        metric_rows = await run_cpu_bound(
-            build_metric_insert_rows,
-            records,
-            user_id,
-            source_document_id,
-            "samsung_health",
-        )
-        await emit_import_stage(emit, stages, "rows_built", {"row_count": len(metric_rows)})
+    metric_rows, skipped = await persist_metric_rows(
+        db,
+        user_id,
+        "samsung_health",
+        metric_rows,
+        dedup=dedup,
+        emit=emit,
+        stages=stages,
+    )
 
-        metric_rows, skipped = await persist_metric_rows(
-            db,
-            user_id,
-            "samsung_health",
-            metric_rows,
-            dedup=dedup,
-            emit=emit,
-            stages=stages,
-        )
+    date_range = await run_cpu_bound(metric_date_range, metric_rows)
 
-        date_range = await run_cpu_bound(metric_date_range, metric_rows)
-
-        return {
-            "platform": result["platform"],
-            "stages": result.get("stages", []),
-            "records_raw": len(records),
-            "metrics": metric_rows,
-            "skipped": skipped,
-            "date_range": date_range,
-        }
-    finally:
-        try:
-            if os.path.exists(tmp_path):
-                await asyncio.to_thread(os.remove, tmp_path)
-        except OSError:
-            pass
+    return {
+        "platform": result["platform"],
+        "stages": result.get("stages", []),
+        "records_raw": len(records),
+        "metrics": metric_rows,
+        "skipped": skipped,
+        "date_range": date_range,
+    }

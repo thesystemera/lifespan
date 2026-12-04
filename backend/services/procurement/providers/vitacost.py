@@ -12,7 +12,7 @@ class VitacostProvider(BaseHtmlProvider):
         "CA": "https://www.vitacost.com",
     }
     default_country = "US"
-    currency_by_country = {"US": "USD", "CA": "CAD"}
+    currency_by_country = {"US": "USD", "CA": "USD"}
     default_currency = "USD"
     product_href_pattern = re.compile(r"(/[a-z0-9][a-z0-9\-]{12,})(?:[?#]|$)")
     search_link_selector = "a[href]"

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from core.config import get_settings
+from core.security import is_admin_email
 from models.user import User
 from routers.auth import get_current_user
 from services.llm_telemetry import get_snapshot, get_user_snapshot, reset as reset_usage
@@ -8,10 +8,7 @@ from services.llm_telemetry import get_snapshot, get_user_snapshot, reset as res
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 def _require_admin(user: User) -> None:
-    settings = get_settings()
-    whitelist = [e.lower() for e in settings.ADMIN_EMAIL_WHITELIST]
-    user_email = (user.email or "").lower()
-    if not user_email or user_email not in whitelist:
+    if not is_admin_email(user.email):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin only")
 
 @router.get("/llm-usage")

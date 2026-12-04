@@ -13,7 +13,6 @@ import PageShell from '../components/PageShell'
 import { getCategory } from '../design-language/theme'
 import { logger } from '../services/logger'
 import LoadingState from '../design-language/LoadingState'
-import EmptyState from '../design-language/EmptyState'
 import ErrorState from '../design-language/ErrorState'
 import { computeUnavailable, confirmRegenerate } from '../utils/analysis'
 import { useAnalysisTypes, useAnalysisHistory } from '../hooks/useAnalysis'
@@ -25,7 +24,7 @@ const SPECIALTIES = [
 ]
 
 export default function Reports({ embedded, sources }) {
-  const { types: reportTypes, currentType: reportType, setCurrentType: setReportType } = useAnalysisTypes('/reports/types', 'report_', 'doctor_visit')
+  const { types: reportTypes, currentType: reportType, setCurrentType: setReportType } = useAnalysisTypes('/reports/types', 'report_', '')
   const { items: reports, setItems: setReports, loading: historyLoading, error, setError, deleteItem: deleteReport } = useAnalysisHistory({
     entity: 'report',
     scope: 'reports',
@@ -45,29 +44,30 @@ export default function Reports({ embedded, sources }) {
 
   const unavailableReportTypes = useMemo(() => computeUnavailable(reportTypes, sources), [reportTypes, sources])
 
-  const _postReport = useCallback(async (rt, force) => {
+  const _postReport = useCallback(async (rt, force, chosenSpecialty) => {
     const payload = { report_type: rt, force: !!force }
-    if (rt === 'specialist_referral' && specialty) payload.specialty = specialty
+    if (rt === 'specialist_referral' && chosenSpecialty) payload.specialty = chosenSpecialty
     const res = await api.post('/reports/generate', payload, { timeout: 180000 })
     setReports((prev) => [res.data, ...prev])
     markDataChanged(['reports', 'documents', 'sources'])
     return res.data
-  }, [specialty, markDataChanged, setReports])
+  }, [markDataChanged, setReports])
 
-  const generate = useCallback(async (type) => {
+  const generate = useCallback(async (type, chosenSpecialty = specialty) => {
     const rt = type || reportType
     const label = reportTypes[rt]?.label || rt
+    setReportType(rt)
     setGenerating(true)
     setError('')
     try {
-      await _postReport(rt, false)
+      await _postReport(rt, false, chosenSpecialty)
     } catch (err) {
       const detail = err.response?.data?.detail
       if (err.response?.status === 409 && detail?.cooldown) {
         const ok = await confirmRegenerate(confirm, label, detail.cooldown)
         if (ok) {
           try {
-            await _postReport(rt, true)
+            await _postReport(rt, true, chosenSpecialty)
           } catch (retryErr) {
             logger.error('Report regenerate failed', retryErr)
             setError(extractApiError(retryErr, 'Failed to regenerate report'))
@@ -83,7 +83,7 @@ export default function Reports({ embedded, sources }) {
     } finally {
       setGenerating(false)
     }
-  }, [reportType, reportTypes, confirm, setError, _postReport])
+  }, [reportType, reportTypes, specialty, confirm, setError, _postReport, setReportType])
 
   const reportJob = useMemo(() => {
     return activeJobs.find((j) => j.jobType === 'report')
@@ -118,8 +118,9 @@ export default function Reports({ embedded, sources }) {
             tone: specialty === s ? 'info' : 'meta',
             icon: specialty === s ? Check : undefined,
             onClick: () => {
-              setSpecialty(specialty === s ? '' : s)
-              if (specialty !== s) generate('specialist_referral')
+              const next = specialty === s ? '' : s
+              setSpecialty(next)
+              if (next) generate('specialist_referral', next)
             },
           }))}
         />
@@ -127,8 +128,8 @@ export default function Reports({ embedded, sources }) {
 
       {generating && (
         <GeneratingIndicator
-          icon={reportTypes[reportType].icon}
-          label={reportTypes[reportType].label}
+          icon={reportTypes[reportType]?.icon || getCategory('report_' + reportType).icon}
+          label={reportTypes[reportType]?.label || getCategory('report_' + reportType).label}
           stage={reportJob?.stage}
           tools={reportJob?.tools || []}
         />
@@ -154,11 +155,7 @@ export default function Reports({ embedded, sources }) {
         </TileGrid>
       )}
 
-      {historyLoading ? (
-        <LoadingState>Loading report history...</LoadingState>
-      ) : !generating && reports.length === 0 && (
-        <EmptyState><p>No reports yet. Select a type above to generate your first report.</p></EmptyState>
-      )}
+      {historyLoading && <LoadingState>Loading report history...</LoadingState>}
     </>
   )
 

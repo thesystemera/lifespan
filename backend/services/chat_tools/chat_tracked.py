@@ -1,24 +1,25 @@
-import asyncio
-from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.document_ingest import create_generated_document
 from services.document_schemas import (
     PROVENANCE_USER,
     chat_tool_properties,
     collect_values,
-    manual_create_item,
     surface_field_names,
-    tracker_field_values,
     update_field_plan,
 )
-from services.document_lifecycle import find_active_tracked
-from services.health_utils import compute_supply_status, normalise_name, parse_iso_date
+from services.health_utils import normalise_name, parse_iso_date
 from services.tracked_domains import TRACKED_DOMAINS, _KIND_BY_SINGULAR
-from services.tracked_entity import build_manual_extracted_data, create_tracked_record, entity_research_cascade, resolve_entity_identity
+from services.tracked_entity import (
+    create_manual_tracked,
+    entity_research_cascade,
+    reconcile_resolution,
+    record_stop_event,
+    restart_tracked,
+    tracked_supply,
+)
 
 from .helpers import SORT_VALUES, apply_sort
 
@@ -55,18 +56,19 @@ TRACKED_SCHEMAS = [
         "name": "manage_tracked",
         "cost": "low",
         "description": (
-            "Create or update a tracked health entity — supplement, medication, or diagnosis are three variants "
+            "Create, update, or restart a tracked health entity — supplement, medication, or diagnosis are three variants "
             "of one record. Set `kind` and `action`, and `name`. Fields by kind — " + _kind_field_help() +
             ". Only fields valid for the chosen kind are applied; others are ignored. Setting stopped_at "
-            "(supplements/medications) marks it inactive; for diagnoses use status='resolved' with resolved_at. "
-            "On update, name is fuzzy-matched ('mag' -> 'Magnesium Glycinate')."
+            "(supplements/medications) marks it inactive; for diagnoses set status='resolved' (resolved_at defaults to "
+            "today unless given). action='restart' resumes a stopped supplement/medication or reopens a resolved "
+            "diagnosis. On update/restart, name is fuzzy-matched ('mag' -> 'Magnesium Glycinate')."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "kind": {"type": "string", "enum": list(TRACKED_DOMAINS.keys()), "description": "Which tracked entity: supplements, medications, or diagnoses."},
-                "action": {"type": "string", "enum": ["create", "update"], "description": "create adds a new entity; update modifies or stops an existing one."},
-                "name": {"type": "string", "description": "Entity name. On create it's the new name; on update it's fuzzy-matched against existing entities of this kind."},
+                "action": {"type": "string", "enum": ["create", "update", "restart"], "description": "create adds a new entity; update modifies or stops an existing one; restart resumes a stopped/resolved one."},
+                "name": {"type": "string", "description": "Entity name. On create it's the new name; on update/restart it's fuzzy-matched against existing entities of this kind."},
                 **_TRACKED_FIELD_PROPS,
             },
             "required": ["kind", "action", "name"],
@@ -91,11 +93,7 @@ def _tracked_output(row, domain: dict) -> dict:
     for col in domain["output_fields"]:
         out[col] = _serialize(getattr(row, col))
     if domain["supply"]:
-        out["supply"] = compute_supply_status(
-            quantity=row.quantity, purchase_date=row.purchase_date,
-            started_at=row.started_at, frequency=row.frequency,
-            provenance=row.field_provenance,
-        )
+        out["supply"] = tracked_supply(domain, row)
     if domain["has_active"]:
         out["active"] = domain["active_py"](row)
     return out
@@ -112,88 +110,46 @@ async def _query_tracked(args: dict, user_id: str, db: AsyncSession) -> list[dic
     rows = (await db.execute(query)).scalars().all()
     return [_tracked_output(r, domain) for r in rows]
 
-def _finalize_create_dates(domain: dict, values: dict) -> datetime:
-    now = datetime.now(timezone.utc)
-    if domain["date_mode"] == "supply":
-        purchase_date = values.get("purchase_date")
-        started_at = values.get("started_at") or purchase_date or now
-        values["started_at"] = started_at
-        if domain.get("frequency_default") and not values.get("frequency"):
-            values["frequency"] = domain["frequency_default"]
-        return started_at
-    diagnosed_at = values.get("diagnosed_at") or now
-    values["diagnosed_at"] = diagnosed_at
-    values["status"] = values.get("status") or "active"
-    return diagnosed_at
-
 async def _create_tracked(args: dict, user_id: str, db: AsyncSession, kind: str, domain: dict) -> dict:
     name = (args.get("name") or "").strip()
-    if not name or len(name) < 2:
+    if len(name) < 2 or not normalise_name(name):
         raise ValueError(f"{domain['noun']} name is too short or invalid")
-    identity = await resolve_entity_identity(name, kind, db, domain["find_fn"])
-    existing = await find_active_tracked(db, domain["model"], user_id, identity["canonical_key"])
+    values = collect_values(kind, "create", {**args, domain["name_field"]: name}, date_parser=parse_iso_date)
+    record, existing = await create_manual_tracked(
+        db,
+        kind=kind,
+        domain=domain,
+        user_id=user_id,
+        name=name,
+        values=values,
+        origin="Chat",
+        notes=args.get("notes"),
+        raw_notes=args.get("notes", f"AI-created: {name}"),
+        source="chat",
+        confidence=0.9,
+    )
     if existing:
         out = _tracked_output(existing, domain)
         out["duplicate"] = True
         out["message"] = f"'{name}' is already tracked as '{getattr(existing, domain['name_field'])}'. Use manage_tracked action='update' to modify it."
         return out
-    values = collect_values(kind, "create", {**args, domain["name_field"]: name}, date_parser=parse_iso_date)
-    values[domain["name_field"]] = name
-    recorded_at = _finalize_create_dates(domain, values)
-    record = await create_tracked_record(
-        db,
-        user_id=user_id,
-        name=name,
-        category=domain["category"],
-        array_key=kind,
-        model_cls=domain["model"],
-        find_fn=domain["find_fn"],
-        identity=identity,
-        item=manual_create_item(kind, values),
-        field_values=tracker_field_values(kind, values),
-        recorded_at=recorded_at,
-        title_prefix=f"Chat {domain['title_prefix']}",
-        raw_summary=f"Chat {domain['title_prefix']}: {name}",
-        content_md=f"# Chat {domain['title_prefix']}: {name}\n\n{args.get('notes', '')}".strip(),
-        raw_notes=args.get("notes", f"AI-created: {name}"),
-        source="chat",
-        confidence=0.9,
-    )
     out = _tracked_output(record, domain)
     out["timeline_document_id"] = str(record.source_document_id)
     return out
 
-async def _stop_document(db: AsyncSession, user_id: str, domain: dict, kind: str, row, stopped_at: datetime) -> None:
-    label = domain["noun"].title()
-    entity_name = getattr(row, domain["name_field"])
-    await create_generated_document(
-        db,
-        user_id=user_id,
-        document_type=domain["category"],
-        title=f"Stopped {label}: {entity_name}",
-        extracted_data=build_manual_extracted_data(
-            category=domain["category"], array_key=kind,
-            item={"name": entity_name}, recorded_at=stopped_at,
-            raw_summary=f"Stopped {entity_name}", confidence=0.9, source="chat",
-            extra_meta={"action": "stopped", f"{domain['noun']}_id": str(row.id)},
-        ),
-        content_md=f"# Stopped {label}: {entity_name}",
-        raw_notes=f"AI-updated: stopped {entity_name}",
-        recorded_at=stopped_at,
-    )
-
-async def _update_tracked(args: dict, user_id: str, db: AsyncSession, kind: str, domain: dict) -> dict:
+async def _match_tracked(args: dict, user_id: str, db: AsyncSession, kind: str, domain: dict):
+    """Fuzzy-match one existing row by name. Returns (row, None) or (None, response for the model)."""
     name = (args.get("name") or "").strip()
-    if not name or len(name) < 2:
+    norm = normalise_name(name)
+    if len(name) < 2 or not norm:
         raise ValueError(f"{domain['noun']} name is too short or invalid")
     model = domain["model"]
     name_field = domain["name_field"]
-    norm = normalise_name(name)
     all_rows = (await db.execute(select(model).where(model.user_id == user_id))).scalars().all()
     matches = []
     for row in all_rows:
         row_norm = normalise_name(getattr(row, name_field))
-        if row_norm == norm or norm in row_norm or row_norm in norm:
+        if row_norm and (row_norm == norm or norm in row_norm or row_norm in norm):
             matches.append(row)
     if len(matches) > 1:
         exact = [m for m in matches if normalise_name(getattr(m, name_field)) == norm]
@@ -201,19 +157,30 @@ async def _update_tracked(args: dict, user_id: str, db: AsyncSession, kind: str,
             matches = exact
     if not matches:
         active_names = [getattr(r, name_field) for r in all_rows if domain["active_py"](r)]
-        return {
+        return None, {
             "found": False, "name": name, "active": active_names,
             "message": f"'{name}' is not in your {kind}. Active: {', '.join(active_names) if active_names else '(none)'}. Re-run query_tracked if you need exact names.",
         }
     if len(matches) > 1:
-        return {
+        return None, {
             "found": True, "multiple": True, "name": name,
             "matches": [{"id": str(m.id), "name": getattr(m, name_field), "active": domain["active_py"](m)} for m in matches],
             "message": f"Multiple {kind} match '{name}'. Ask the user which one they mean.",
         }
-    row = matches[0]
-    changes: dict = {}
-    prov = dict(row.field_provenance or {})
+    return matches[0], None
+
+def _serialize_changes(changes: dict) -> dict:
+    return {field: {"from": _serialize(before), "to": _serialize(after)} for field, (before, after) in changes.items()}
+
+async def _update_tracked(args: dict, user_id: str, db: AsyncSession, kind: str, domain: dict) -> dict:
+    row, miss = await _match_tracked(args, user_id, db, kind, domain)
+    if miss:
+        return miss
+    name_field = domain["name_field"]
+    lifecycle = domain["lifecycle"]
+    status_field = lifecycle.get("status_field")
+    previous_status = getattr(row, status_field) if status_field else None
+    updates: list[tuple[str, str, object]] = []
     for field, column, fkind in update_field_plan(kind):
         if field == name_field or field not in args:
             continue
@@ -223,35 +190,63 @@ async def _update_tracked(args: dict, user_id: str, db: AsyncSession, kind: str,
                 continue
             try:
                 value = parse_iso_date(value.strip()) if isinstance(value, str) else value
-            except (ValueError, AttributeError):
-                value = datetime.now(timezone.utc)
+            except ValueError as exc:
+                raise ValueError(f"{field} must be an ISO date (YYYY-MM-DD), got {value!r}") from exc
         elif fkind in ("text", "array"):
             value = value or None
-        changes[field] = {"from": _serialize(getattr(row, column)), "to": _serialize(value)}
+        updates.append((field, column, value))
+
+    changes: dict = {}
+    prov = dict(row.field_provenance or {})
+    for field, column, value in updates:
+        previous = getattr(row, column)
+        changes[field] = {"from": _serialize(previous), "to": _serialize(value)}
         setattr(row, column, value)
         prov[column] = PROVENANCE_USER
-        if field == "stopped_at" and value and domain["stop_creates_doc"]:
-            await _stop_document(db, user_id, domain, kind, row, value)
+        if field == "stopped_at" and value and value != previous and domain["stop_creates_doc"]:
+            await record_stop_event(
+                db, user_id=user_id, kind=kind, domain=domain, row=row, stopped_at=value,
+                source="chat", raw_notes=f"AI-updated: stopped {getattr(row, name_field)}",
+            )
     if not changes:
         return {"id": str(row.id), "name": getattr(row, name_field), "message": "No changes provided."}
     row.field_provenance = prov
+    end_given = args.get(lifecycle["end_field"]) is not None
+    changes.update(_serialize_changes(reconcile_resolution(row, domain, previous_status, end_date_given=end_given)))
     await db.commit()
     await db.refresh(row)
     out = _tracked_output(row, domain)
     out["changes"] = changes
     return out
 
+async def _restart_tracked(args: dict, user_id: str, db: AsyncSession, kind: str, domain: dict) -> dict:
+    row, miss = await _match_tracked(args, user_id, db, kind, domain)
+    if miss:
+        return miss
+    changes = restart_tracked(row, domain)
+    if not changes:
+        return {"id": str(row.id), "name": getattr(row, domain["name_field"]), "message": "Already active; nothing to restart."}
+    await db.commit()
+    await db.refresh(row)
+    out = _tracked_output(row, domain)
+    out["changes"] = _serialize_changes(changes)
+    return out
+
+_ACTIONS = {
+    "create": _create_tracked,
+    "update": _update_tracked,
+    "restart": _restart_tracked,
+}
+
 async def _manage_tracked(args: dict, user_id: str, db: AsyncSession) -> dict:
     kind = args.get("kind")
     domain = TRACKED_DOMAINS.get(kind)
     if not domain:
         return {"error": "kind must be supplements, medications, or diagnoses"}
-    action = args.get("action")
-    if action == "create":
-        return await _create_tracked(args, user_id, db, kind, domain)
-    if action == "update":
-        return await _update_tracked(args, user_id, db, kind, domain)
-    raise ValueError("action must be create or update")
+    handler = _ACTIONS.get(args.get("action"))
+    if not handler:
+        raise ValueError(f"action must be one of: {', '.join(_ACTIONS)}")
+    return await handler(args, user_id, db, kind, domain)
 
 def _research_to_dict(result, source: str, **extra) -> dict:
     out = {
@@ -298,15 +293,14 @@ async def tracked_research(kind_singular: str, args: dict, user_id: str, db: Asy
             ],
         }
     auto_research = args.get("auto_research", False)
-    resolved = await asyncio.gather(*[
-        entity_research_cascade(
+    resolved = []
+    for n in names:
+        resolved.append(await entity_research_cascade(
             n, category=plural, find_fn=domain["find_fn"], research_fn=rconf["research_fn"],
             record_formatter=_research_to_dict, name_key=domain["name_field"],
             failed_noun=domain["noun"], notfound_noun=rconf["notfound_noun"],
             auto_research=auto_research, user_id=user_id, db=db,
-        )
-        for n in names
-    ])
+        ))
     if len(resolved) == 1:
         return resolved[0]
     return {"mode": "batch", "total": len(resolved), "results": resolved}

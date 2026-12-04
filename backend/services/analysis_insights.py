@@ -4,15 +4,14 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.config import get_settings
 from services.analysis_common import check_cooldown
 from services.llm_service import LLMTask, parse_llm_json
 from services.document_ingest import create_generated_document
 from services.health_utils import get_user_demographics
 from services.progress_hub import ProgressTracker, make_group_key, make_llm_activity_callback, make_thinking_callback, make_tool_start_callback
 from services.chat_tool_loop import run_tool_loop
+from services.chat_tools import register_tool
 
-settings = get_settings()
 
 BASE_INSIGHT_FIELDS = """
   "assessment": "Excellent|Good|Moderate|Needs Review — your overall single-word assessment. REQUIRED. Appears on the summary card.",
@@ -456,7 +455,7 @@ async def generate_insights_with_tools(
     on_llm_activity=None,
 ) -> dict[str, Any]:
 
-    type_config = INSIGHT_TYPES.get(insight_type, INSIGHT_TYPES["full"])
+    type_config = INSIGHT_TYPES[insight_type]
     demographic_context = ""
     if insight_type == "population_norms":
         demographics = await get_user_demographics(db, user_id)
@@ -495,7 +494,7 @@ async def generate_insights_with_tools(
         on_llm_activity=on_llm_activity,
     )
 
-    final_text = result["final_text"]
+    final_text = result.get("final_text") or ""
 
     data = parse_llm_json(final_text)
     if not data or isinstance(data, dict) and data.get("_error"):
@@ -508,9 +507,67 @@ async def generate_insights_with_tools(
     data["_tool_calls"] = [c["name"] for c in result["tool_calls"]]
     return data
 
+def _insight_array_fields(insights: dict[str, Any]) -> list[str]:
+    return [k for k, v in insights.items() if isinstance(v, list) and not k.startswith("_")]
+
+def _insight_summary(insights: dict[str, Any], label: str) -> str:
+    parts = []
+    for field in _insight_array_fields(insights)[:4]:
+        count = len(insights[field])
+        parts.append(f"{count} {field.replace('_', ' ')}{'s' if count != 1 else ''}")
+    return ", ".join(parts) if parts else label
+
+async def run_insight_job(insight_type: str, user_id: str, db: AsyncSession) -> tuple[dict[str, Any], str]:
+    type_config = INSIGHT_TYPES[insight_type]
+    label = type_config["label"]
+    tracker = ProgressTracker(
+        user_id=user_id,
+        job_id=f"insights_{uuid.uuid4().hex[:8]}",
+        job_type="insights",
+        title=label,
+        group_key=make_group_key("task", "insights"),
+    )
+    await tracker.started()
+    async with tracker.guard():
+        insights = await generate_insights_with_tools(
+            insight_type=insight_type,
+            user_id=user_id,
+            db=db,
+            on_thinking=make_thinking_callback(tracker),
+            on_tool_start=make_tool_start_callback(tracker),
+            on_llm_activity=make_llm_activity_callback(tracker),
+        )
+        if insights.get("_error"):
+            raise ValueError(f"Insight generation failed: {insights['_error']}")
+
+        insights["raw_summary"] = _insight_summary(insights, label)
+        generated_at = datetime.now(timezone.utc)
+        doc = await create_generated_document(db,
+            user_id=user_id,
+            document_type="analysis_insight",
+            title=label,
+            extracted_data=insights,
+            content_md=f"# {label}\n\n{insights['raw_summary']}",
+            raw_notes=f"{label} generated on {generated_at.strftime('%Y-%m-%d %H:%M')}",
+            recorded_at=generated_at,
+        )
+        await db.commit()
+        await db.refresh(doc)
+
+        await tracker.completed({
+            "insight_type": insight_type,
+            "run_id": str(doc.id),
+            **{f"{k}_count": len(insights[k]) for k in _insight_array_fields(insights)[:5]},
+            "tools_used": insights.get("_tool_calls", []),
+            "message": f"{label} saved",
+        }, stage=f"{label} saved")
+    return insights, str(doc.id)
+
 async def _create_insight(args: dict, user_id: str, db: AsyncSession) -> dict:
-    insight_type = args.get("insight_type", "full")
-    type_config = INSIGHT_TYPES.get(insight_type, INSIGHT_TYPES["full"])
+    insight_type = args.get("insight_type") or "full"
+    if insight_type not in INSIGHT_TYPES:
+        raise ValueError(f"Unknown insight_type: {insight_type}. Valid: {', '.join(INSIGHT_TYPES)}")
+    type_config = INSIGHT_TYPES[insight_type]
 
     if not args.get("force"):
         status = await check_cooldown(
@@ -529,73 +586,11 @@ async def _create_insight(args: dict, user_id: str, db: AsyncSession) -> dict:
                 "insight_type": insight_type,
             }
 
-    job_id = f"insights_{str(uuid.uuid4())[:8]}"
-    tracker = ProgressTracker(
-        user_id=user_id,
-        job_id=job_id,
-        job_type="insights",
-        title=type_config["label"],
-        group_key=make_group_key("task", "insights"),
-    )
-    await tracker.started()
-    _on_tool_start = make_tool_start_callback(tracker)
-    _on_thinking = make_thinking_callback(tracker)
-    _on_llm_activity = make_llm_activity_callback(tracker)
-
-    try:
-        insights = await generate_insights_with_tools(
-            insight_type=insight_type,
-            user_id=user_id,
-            db=db,
-            on_thinking=_on_thinking,
-            on_tool_start=_on_tool_start,
-            on_llm_activity=_on_llm_activity,
-        )
-    except (ValueError, RuntimeError, OSError) as e:
-        await tracker.failed(str(e))
-        raise
-
-    if insights.get("_error"):
-        await tracker.failed(insights["_error"])
-        return {"status": "error", "error": insights["_error"], "insight_type": insight_type}
-
-    array_fields = [k for k, v in insights.items() if isinstance(v, list) and not k.startswith("_")]
-    parts = []
-    for field in array_fields[:4]:
-        count = len(insights[field])
-        label = field.replace("_", " ")
-        parts.append(f"{count} {label}{'s' if count != 1 else ''}")
-    insights["raw_summary"] = ", ".join(parts) if parts else type_config["label"]
-
-    generated_at = datetime.now(timezone.utc)
-    doc = await create_generated_document(db,
-        user_id=user_id,
-        document_type="analysis_insight",
-        title=type_config["label"],
-        extracted_data=insights,
-        content_md=f"# {type_config['label']}\n\n{insights['raw_summary']}",
-        raw_notes=f"{type_config['label']} via chat on {generated_at.strftime('%Y-%m-%d %H:%M')}",
-        recorded_at=generated_at,
-    )
-    await db.commit()
-    await db.refresh(doc)
-
-    array_counts = {}
-    for field in array_fields[:5]:
-        array_counts[field] = len(insights[field])
-
-    await tracker.completed({
-        "insight_type": insight_type,
-        **{f"{k}_count": v for k, v in array_counts.items()},
-        "tools_used": insights.get("_tool_calls", []),
-        "message": f"{type_config['label']} saved",
-    }, stage=f"{type_config['label']} saved")
-
+    insights, run_id = await run_insight_job(insight_type, user_id, db)
     return {
-        "run_id": str(doc.id),
+        "run_id": run_id,
         "insight_type": insight_type,
-        **{k: insights.get(k, []) for k in array_counts},
+        **{k: insights[k] for k in _insight_array_fields(insights)[:5]},
     }
 
-from services.chat_tools import register_tool
 register_tool("generate_insight", _create_insight)

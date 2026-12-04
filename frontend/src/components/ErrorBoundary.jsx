@@ -19,13 +19,14 @@ export default class ErrorBoundary extends Component {
   render() {
     if (this.state.error) {
       return (
-        <div className="page" style={{ maxWidth: 500, margin: '4rem auto', textAlign: 'center' }}>
+        <div className="page" role="alert" style={{ maxWidth: 500, margin: '4rem auto', textAlign: 'center' }}>
           <EmptyState>
             <p><strong>Something went wrong</strong></p>
             <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '1rem' }}>
               {this.state.error.message || 'An unexpected error occurred'}
             </p>
             <button
+              type="button"
               className="btn-primary"
               onClick={() => {
                 this.setState({ error: null })

@@ -8,8 +8,16 @@ from models.document import HealthDocument
 from models.health_record import HealthMetric, SupplementStack
 from models.integration import UserIntegration
 from models.report import HealthReport
-from services.health_utils import normalise_name, parse_iso_date
+from services.health_utils import get_user_demographics, normalise_name, parse_iso_date, research_records_map, suggest_ratings_map
 from services.tracked_domains import TRACKED_DOMAINS
+
+def _low_confidence(raw: str | None) -> bool:
+    if raw is None:
+        return False
+    try:
+        return float(raw) < 0.5
+    except (TypeError, ValueError):
+        return False
 
 async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
     now = datetime.now(timezone.utc)
@@ -19,7 +27,10 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
         await db.execute(
             select(
                 HealthDocument.document_type,
-                HealthDocument.extracted_data,
+                HealthDocument.extracted_data["document_category"].astext,
+                HealthDocument.extracted_data["document_date"].astext,
+                HealthDocument.extracted_data["follow_up_required"].astext,
+                HealthDocument.extracted_data["confidence"].astext,
                 HealthDocument.recorded_at,
                 HealthDocument.created_at,
             )
@@ -29,21 +40,21 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
     )
 
     def _lab_date(doc):
-        raw = (doc[1] or {}).get("document_date")
-        if raw and isinstance(raw, str):
+        raw = doc[2]
+        if raw:
             try:
                 return parse_iso_date(raw)
             except (ValueError, TypeError):
                 pass
-        return doc[2]
+        return doc[5]
 
     last_lab = None
     last_lab_date = None
     for d in lab_docs:
-        cat = (d[1] or {}).get("document_category") or d[0] or ""
+        cat = d[1] or d[0] or ""
         if cat == "lab_results":
             d_date = _lab_date(d)
-            if last_lab_date is None or d_date > last_lab_date:
+            if d_date and (last_lab_date is None or d_date > last_lab_date):
                 last_lab = d
                 last_lab_date = d_date
 
@@ -58,29 +69,29 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
     else:
         nuggets.append({"icon": "labs", "key": "No lab results found.", "detail": "Upload blood work to track biomarkers over time."})
 
-    flagged_rows = await fetch_all_tuples(await db.execute(
-        select(HealthMetric.metric_type, HealthMetric.record_metadata)
+    latest_flags = await fetch_all_tuples(await db.execute(
+        select(
+            HealthMetric.metric_type,
+            HealthMetric.record_metadata["flag"].astext,
+            HealthMetric.recorded_at,
+        )
         .where(
             HealthMetric.user_id == user_id,
-            HealthMetric.record_metadata["flag"].astext.in_(["high", "low", "critical"]),
+            HealthMetric.record_metadata["flag"].astext.isnot(None),
         )
-        .order_by(HealthMetric.recorded_at.desc())
-        .limit(50)
+        .order_by(HealthMetric.metric_type, HealthMetric.recorded_at.desc())
+        .distinct(HealthMetric.metric_type)
     ))
-
-    seen_types = set()
-    flagged_metrics = []
-    for m in flagged_rows:
-        if m[0] not in seen_types:
-            seen_types.add(m[0])
-            flagged_metrics.append(m)
-        if len(flagged_metrics) >= 5:
-            break
+    flagged_metrics = sorted(
+        (m for m in latest_flags if m[1] in ("high", "low", "critical")),
+        key=lambda m: m[2],
+        reverse=True,
+    )[:5]
 
     if flagged_metrics:
         items = []
         for m in flagged_metrics:
-            flag = (m[1] or {}).get("flag", "abnormal")
+            flag = m[1]
             name = m[0].replace("_", " ").title()
             items.append(f"{name} ({flag})")
         if len(flagged_metrics) == 1:
@@ -88,10 +99,7 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
         else:
             nuggets.append({"icon": "labs", "key": f"{len(flagged_metrics)} biomarkers out of range", "detail": f"{', '.join(items)}."})
 
-    follow_up_count = sum(
-        1 for d in lab_docs
-        if (d[1] or {}).get("follow_up_required") is True
-    )
+    follow_up_count = sum(1 for d in lab_docs if d[3] == "true")
     if follow_up_count:
         nuggets.append({"icon": "documents", "key": f"{follow_up_count} document{'s' if follow_up_count > 1 else ''} ha{'ve' if follow_up_count > 1 else 's'} follow-up actions pending."})
 
@@ -106,11 +114,7 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
         )
     )).scalar() or 0
 
-    doc_gap_count = sum(
-        1 for d in lab_docs
-        if (d[1] or {}).get("confidence", 1) is not None
-        and (d[1] or {}).get("confidence", 1) < 0.5
-    )
+    doc_gap_count = sum(1 for d in lab_docs if _low_confidence(d[4]))
 
     total_gaps = supp_gap_count + doc_gap_count
     if total_gaps:
@@ -128,7 +132,6 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
     }
     _LONGEST_ICONS = {"supplements": "stack", "medications": "medications"}
 
-    # ── Generic tracked-entity nuggets ──
     for _kind, _domain in TRACKED_DOMAINS.items():
         _model = _domain["model"]
         _name_field = _domain["name_field"]
@@ -143,29 +146,22 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
             nuggets.append({"icon": _icon, "key": _empty_key, "detail": _empty_detail})
             continue
 
-        # Bulk pre-fetch all research for local matching (fast path for all three domains)
-        _all_research = (await db.execute(select(
-            _research_model.canonical_name,
-            _research_model.aliases,
-            _research_model.scientific_rating,
-        ))).all()
-
-        _researched = 0
-        _strong = 0
-        _seen: set[str] = set()
-        _unique_active = []
+        _unique: dict[str, object] = {}
         for _row in _active:
-            _ckey = _row.canonical_key or normalise_name(getattr(_row, _name_field))
-            if _ckey in _seen:
-                continue
-            _seen.add(_ckey)
-            _unique_active.append(_row)
-            for _r_name, _r_aliases, _r_rating in _all_research:
-                if normalise_name(_r_name) == _ckey or any(normalise_name(a) == _ckey for a in (_r_aliases or [])):
-                    _researched += 1
-                    if _r_rating == "Strong":
-                        _strong += 1
-                    break
+            _unique.setdefault(_row.canonical_key or normalise_name(getattr(_row, _name_field)), _row)
+        _unique_active = list(_unique.values())
+        _research_map = await research_records_map(db, _research_model, _unique.keys())
+        _researched = sum(1 for _ckey in _unique if _ckey in _research_map)
+        _suggest_ratings = await suggest_ratings_map(db, _kind, {
+            _ckey: [getattr(_row, _name_field), _row.canonical_name] for _ckey, _row in _unique.items()
+            if not (_ckey in _research_map and _research_map[_ckey].scientific_rating)
+        })
+        _ratings = {
+            _ckey: (_research_map[_ckey].scientific_rating if _ckey in _research_map and _research_map[_ckey].scientific_rating else _suggest_ratings.get(_ckey))
+            for _ckey in _unique
+        }
+        _strong = sum(1 for _rating in _ratings.values() if _rating == "Strong")
+        _suggested = len(_suggest_ratings)
 
         _noun = _domain["noun"]
         _parts = [f"{len(_unique_active)} active {_noun}{'s' if len(_unique_active) != 1 else ''}"]
@@ -174,9 +170,10 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
             _extra.append(f"{_researched} researched")
         if _strong:
             _extra.append(f"{_strong} with strong evidence")
+        if _suggested:
+            _extra.append(f"{_suggested} rated from quick lookup")
         nuggets.append({"icon": _icon, "key": _parts[0], "detail": ", ".join(_extra) + "." if _extra else None})
 
-        # Longest-in-stack nugget (supplements and medications)
         if _icon in _LONGEST_ICONS:
             _with_dates = [r for r in _unique_active if getattr(r, "started_at", None)]
             if _with_dates:
@@ -217,8 +214,8 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
         nuggets.append({"icon": "metrics", "key": "No health metrics yet.", "detail": "Connect a wearable or upload health data to start tracking."})
 
     if lab_docs:
-        last_doc = max(lab_docs, key=lambda d: d[3] or datetime.min.replace(tzinfo=timezone.utc))
-        days_ago = max(0, (now - (last_doc[3] or now)).days)
+        last_doc = max(lab_docs, key=lambda d: d[6] or datetime.min.replace(tzinfo=timezone.utc))
+        days_ago = max(0, (now - (last_doc[6] or now)).days)
         if days_ago == 0:
             ago = "today"
         elif days_ago == 1:
@@ -254,14 +251,8 @@ async def build_nuggets(user_id: str, db: AsyncSession) -> dict:
         type_label = top_type.replace("_", " ").title()
         nuggets.append({"icon": "documents", "key": f"{doc_count} documents uploaded.", "detail": f"Most: {type_label} ({by_type[top_type]})."})
 
-    has_age = (await db.execute(
-        select(HealthMetric.id).where(
-            HealthMetric.user_id == user_id,
-            HealthMetric.metric_type == "age",
-        ).limit(1)
-    )).first() is not None
-
-    if not has_age:
+    demographics = await get_user_demographics(db, user_id)
+    if demographics["missing"]:
         nuggets.append({"icon": "metrics", "key": "Add your age and sex", "detail": "to unlock population norms for your metrics."})
 
     return {"nuggets": nuggets, "generated_at": now.isoformat()}

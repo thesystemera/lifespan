@@ -62,3 +62,6 @@ backend/data/
 # Docker volumes (if ever committed)
 postgres_data/
 redis_data/
+
+# private, never public
+abc-amega-dispute.txt

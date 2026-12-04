@@ -1,19 +1,20 @@
-import threading
 import numpy as np
 from pydub import AudioSegment
 
 class RoomTonePlayer:
 
-    def __init__(self, path: str, sample_rate: int = 24000, volume_db: float = -6):
+    def __init__(self, path: str, sample_rate: int = 24000, volume_db: float = -6, data: np.ndarray | None = None):
         self.path = path
         self.sample_rate = sample_rate
-        self._base_volume = 10 ** (volume_db / 20)
-        self._target_volume = self._base_volume
-        self._current_volume = self._base_volume
-        self._volume_lock = threading.Lock()
-        self._data: np.ndarray | None = None
+        self.volume_db = volume_db
+        self._volume = 10 ** (volume_db / 20)
+        self._data: np.ndarray | None = data
         self._idx = 0
-        self._load()
+        if data is None:
+            self._load()
+
+    def fork(self) -> "RoomTonePlayer":
+        return RoomTonePlayer(self.path, self.sample_rate, self.volume_db, data=self._data)
 
     def _load(self):
         audio = AudioSegment.from_file(self.path)
@@ -50,11 +51,7 @@ class RoomTonePlayer:
     def get_chunk(self, n_frames: int) -> np.ndarray:
         if self._data is None:
             return np.zeros((n_frames, 1), dtype=np.float32)
-        ramp_coeff = 0.06
-        with self._volume_lock:
-            target = self._target_volume
-        self._current_volume = self._current_volume * (1.0 - ramp_coeff) + target * ramp_coeff
-        vol = self._current_volume
+        vol = self._volume
         result = np.zeros((n_frames, self._data.shape[1]), dtype=np.float32)
         pos = 0
         while pos < n_frames:

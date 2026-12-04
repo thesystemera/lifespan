@@ -10,7 +10,7 @@ class HealthMetric(Base):
     __tablename__ = "health_metrics"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     metric_type = Column(Text, nullable=False)
     value = Column(Numeric, nullable=False)
     unit = Column(Text, nullable=True)
@@ -75,12 +75,27 @@ class MetricNorm(Base):
         Index("idx_norms_unique", "metric_type", "age_bracket", "sex", unique=True),
     )
 
+class ScheduledJobRun(Base):
+    __tablename__ = "scheduled_job_runs"
+
+    name = Column(Text, primary_key=True)
+    last_run_at = Column(DateTime(timezone=True), nullable=True)
+    last_status = Column(Text, nullable=True)
+    last_error = Column(Text, nullable=True)
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
 class SupplementResearch(Base):
     __tablename__ = "supplement_research"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     canonical_name = Column(Text, nullable=False, unique=True, index=True)
     aliases = Column(JSONB, nullable=True)
+    alias_keys = Column(JSONB, nullable=True)
     scientific_rating = Column(Text, nullable=True)
     quick_summary = Column(Text, nullable=True)
     benefits = Column(JSONB, nullable=True)
@@ -97,12 +112,17 @@ class SupplementResearch(Base):
     researched_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
+    __table_args__ = (
+        Index("idx_supplement_research_alias_keys", "alias_keys", postgresql_using="gin"),
+    )
+
 class MedicationResearch(Base):
     __tablename__ = "medication_research"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     canonical_name = Column(Text, nullable=False, unique=True, index=True)
     aliases = Column(JSONB, nullable=True)
+    alias_keys = Column(JSONB, nullable=True)
     scientific_rating = Column(Text, nullable=True)
     quick_summary = Column(Text, nullable=True)
     benefits = Column(JSONB, nullable=True)
@@ -116,6 +136,10 @@ class MedicationResearch(Base):
     sources = Column(JSONB, nullable=True)
     researched_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_medication_research_alias_keys", "alias_keys", postgresql_using="gin"),
+    )
 
 class DiagnosisResearch(Base):
     __tablename__ = "diagnosis_research"
@@ -123,6 +147,7 @@ class DiagnosisResearch(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     canonical_name = Column(Text, nullable=False, unique=True, index=True)
     aliases = Column(JSONB, nullable=True)
+    alias_keys = Column(JSONB, nullable=True)
     scientific_rating = Column(Text, nullable=True)
     quick_summary = Column(Text, nullable=True)
     benefits = Column(JSONB, nullable=True)
@@ -136,6 +161,10 @@ class DiagnosisResearch(Base):
     sources = Column(JSONB, nullable=True)
     researched_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_diagnosis_research_alias_keys", "alias_keys", postgresql_using="gin"),
+    )
 
 class MedicationStack(Base):
     __tablename__ = "medication_stack"

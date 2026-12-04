@@ -43,6 +43,8 @@ _PRODUCT_FORMS = {
     "gummy": ("gummy", "gummies"),
 }
 
+_COMPACT_FORM_MIN_LEN = 6
+
 _REVIEW_PRIOR_RATING = 4.2
 _REVIEW_PRIOR_COUNT = 80
 
@@ -396,12 +398,13 @@ def parse_product_form(text: str) -> str | None:
 
 def extract_forms(text: str) -> list[str]:
     clean = text.lower()
-    compact = normalise_name(text).replace(" ", "")
+    compact = _normalise_form(text)
     forms = []
     for label, patterns in _FORM_PATTERNS.items():
         for pattern in patterns:
-            pattern_key = normalise_name(pattern).replace(" ", "")
-            if pattern.lower() in clean or (pattern_key and pattern_key in compact):
+            pattern_key = _normalise_form(pattern)
+            bounded = re.search(rf"(?<![a-z0-9]){re.escape(pattern.lower())}(?![a-z0-9])", clean)
+            if bounded or (len(pattern_key) >= _COMPACT_FORM_MIN_LEN and pattern_key in compact):
                 forms.append(label)
                 break
     return sorted(set(forms))

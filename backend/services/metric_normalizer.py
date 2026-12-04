@@ -1,10 +1,17 @@
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from collections.abc import Sequence
 from typing import Any
+from zoneinfo import ZoneInfo
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.user_time import DEFAULT_TIMEZONE, valid_timezone_name
 from models.health_record import HealthMetric
+from models.user import User
 from services.metric_lens import (
+    SERIES_REGISTRY,
     expand_metric_row,
     get_series_category,
     get_series_clinical_bounds,
@@ -15,7 +22,7 @@ from services.metric_lens import (
     parse_optimal_range,
     series_keys_for,
 )
-from services.metric_rows import metric_row_attr
+from services.metric_rows import metric_local_day, metric_row_attr
 from services.health_utils import parse_iso_date
 
 METRIC_ROW_COLUMNS = (
@@ -28,6 +35,21 @@ METRIC_ROW_COLUMNS = (
     HealthMetric.recorded_at,
     HealthMetric.record_metadata,
 )
+
+_DIRECTIONAL = {"higher_better", "lower_better"}
+
+async def fetch_user_timezone(db: AsyncSession, user_id) -> ZoneInfo:
+    name = (await db.execute(select(User.timezone).where(User.id == user_id))).scalar_one_or_none()
+    return ZoneInfo(valid_timezone_name(name) or DEFAULT_TIMEZONE)
+
+def week_start_of(day: str) -> str:
+    d = date.fromisoformat(day)
+    return (d - timedelta(days=d.weekday())).isoformat()
+
+def _month_start_of(day: str) -> str:
+    return f"{day[:7]}-01"
+
+_BUCKET_STARTS = {"weekly": week_start_of, "monthly": _month_start_of}
 
 def _parse_date(d: str) -> datetime:
     return parse_iso_date(d)
@@ -50,6 +72,12 @@ def _ema(values: list[float], window: int) -> list[float]:
         smoothed.append((v - smoothed[-1]) * multiplier + smoothed[-1])
     return smoothed
 
+def _resolve_category(series_key: str, source: str | None, panel: str | None) -> str:
+    cat = get_series_category(series_key)
+    if cat == "other" and source == "lab_document":
+        return panel or "labs"
+    return cat
+
 def _score_optimal(value: float, opt_lo: float | None, opt_hi: float | None,
                    bound_lo: float, bound_hi: float) -> float:
     lo_ok = opt_lo is None or value >= opt_lo
@@ -68,6 +96,11 @@ def _score_optimal(value: float, opt_lo: float | None, opt_hi: float | None,
         return max(0.0, 100.0 - (value - opt_hi) / (bound_hi - opt_hi) * 100.0)
 
     return 0.0
+
+def _composite_weight(series_key: str, attrs: dict) -> float:
+    if not attrs["optimal"] and (series_key not in SERIES_REGISTRY or attrs["direction"] not in _DIRECTIONAL):
+        return 0.0
+    return get_series_weight(series_key)
 
 def _expand_composite_filter(composite_filter: list[str] | None) -> set[str] | None:
     if not composite_filter:
@@ -101,7 +134,66 @@ def normalize_metrics_data(
     metric_types: list[str] | None = None,
     composite_metric_types: list[str] | None = None,
     norms: dict | None = None,
+    *,
+    tz: tzinfo | None = None,
 ) -> dict[str, Any]:
+    return _normalize(rows, smooth_days, metric_types, composite_metric_types, norms, tz)[0]
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values)
+
+def bucket_metrics_data(
+    rows: Sequence[HealthMetric | tuple],
+    resolution: str,
+    smooth_days: int = 30,
+    metric_types: list[str] | None = None,
+    composite_metric_types: list[str] | None = None,
+    norms: dict | None = None,
+    *,
+    tz: tzinfo | None = None,
+) -> dict[str, Any]:
+    bucket_of = _BUCKET_STARTS[resolution]
+    data, observed = _normalize(rows, smooth_days, metric_types, composite_metric_types, norms, tz)
+
+    metrics_out: dict[str, dict] = {}
+    for key, info in data["metrics"].items():
+        by_day = {p["date"]: p for p in info["daily"]}
+        grouped: dict[str, list[str]] = defaultdict(list)
+        for day in sorted(observed.get(key, {})):
+            grouped[bucket_of(day)].append(day)
+        buckets = []
+        for start, days in grouped.items():
+            readings = [v for d in days for v in observed[key][d]]
+            points = [by_day[d] for d in days if d in by_day]
+            buckets.append({
+                "start": start,
+                "days": len(days),
+                "mean": round(_mean([_mean(observed[key][d]) for d in days]), 2),
+                "min": round(min(readings), 2),
+                "max": round(max(readings), 2),
+                "normalized": round(_mean([p["normalized"] for p in points]), 1) if points else None,
+                "score": round(_mean([p["score"] for p in points]), 1) if points else None,
+            })
+        metrics_out[key] = {**{k: v for k, v in info.items() if k != "daily"}, "buckets": buckets}
+
+    comp_grouped: dict[str, list[float]] = defaultdict(list)
+    for p in data["composite"]:
+        comp_grouped[bucket_of(p["date"])].append(p["score"])
+    composite = [
+        {"start": start, "days": len(scores), "mean": round(_mean(scores), 1),
+         "min": min(scores), "max": max(scores)}
+        for start, scores in comp_grouped.items()
+    ]
+    return {"metrics": metrics_out, "composite": composite}
+
+def _normalize(
+    rows: Sequence[HealthMetric | tuple],
+    smooth_days: int,
+    metric_types: list[str] | None,
+    composite_metric_types: list[str] | None,
+    norms: dict | None,
+    tz: tzinfo | None,
+) -> tuple[dict[str, Any], dict[str, dict[str, list[float]]]]:
 
     INTERP_WINDOW = 14
     MAX_FORWARD_FILL = 90
@@ -111,16 +203,21 @@ def normalize_metrics_data(
         type_set = set(metric_types)
         rows = [r for r in rows if metric_row_attr(r, "metric_type") in type_set]
     if not rows:
-        return {"metrics": {}, "composite": []}
+        return {"metrics": {}, "composite": []}, {}
 
     by_series_date: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     series_units: dict[str, str | None] = {}
     series_to_metric_type: dict[str, str] = {}
+    series_to_source: dict[str, str] = {}
+    series_to_panel: dict[str, str | None] = {}
     all_dates: set[str] = set()
 
     for m in rows:
-        date_str = metric_row_attr(m, "recorded_at").strftime("%Y-%m-%d")
+        date_str = metric_local_day(metric_row_attr(m, "recorded_at"), tz)
         mt = metric_row_attr(m, "metric_type")
+        src = metric_row_attr(m, "source") or ""
+        meta = metric_row_attr(m, "record_metadata") or {}
+        panel = meta.get("panel") if isinstance(meta, dict) else None
         for series in expand_metric_row(m):
             key = series["series_key"]
             val = series["value"]
@@ -129,10 +226,12 @@ def normalize_metrics_data(
             by_series_date[key][date_str].append(val)
             series_units.setdefault(key, series.get("unit"))
             series_to_metric_type.setdefault(key, mt)
+            series_to_source.setdefault(key, src)
+            series_to_panel.setdefault(key, panel)
             all_dates.add(date_str)
 
     if not all_dates:
-        return {"metrics": {}, "composite": []}
+        return {"metrics": {}, "composite": []}, {}
 
     daily: dict[str, list[dict]] = {}
     series_ranges: dict[str, dict] = {}
@@ -173,28 +272,28 @@ def normalize_metrics_data(
     filled: dict[str, list[dict]] = {}
     for key, series in daily.items():
         lookup = {p["date"]: p["raw"] for p in series}
+        next_actual: list[int | None] = [None] * len(date_range)
+        upcoming: int | None = None
+        for i in range(len(date_range) - 1, -1, -1):
+            if date_range[i] in lookup:
+                upcoming = i
+            next_actual[i] = upcoming
+
         filled_series: list[dict] = []
         last_val = None
-        last_actual_date: str | None = None
-
-        for d in date_range:
+        last_idx: int | None = None
+        for i, d in enumerate(date_range):
             if d in lookup:
                 last_val = lookup[d]
-                last_actual_date = d
+                last_idx = i
                 filled_series.append({"date": d, "raw": last_val})
-            elif last_val is not None and last_actual_date is not None:
-                gap = (_parse_date(d) - _parse_date(last_actual_date)).days
+            elif last_val is not None and last_idx is not None:
+                gap = i - last_idx
                 if gap <= INTERP_WINDOW:
-                    next_date = None
-                    next_val = None
-                    for future_d in date_range[date_range.index(d):]:
-                        if future_d in lookup:
-                            next_date = future_d
-                            next_val = lookup[future_d]
-                            break
-                    if next_val is not None:
-                        total_gap = (_parse_date(next_date) - _parse_date(last_actual_date)).days
-                        progress = gap / total_gap if total_gap > 0 else 1
+                    nxt = next_actual[i]
+                    if nxt is not None:
+                        next_val = lookup[date_range[nxt]]
+                        progress = gap / (nxt - last_idx)
                         interp = last_val + (next_val - last_val) * progress
                         filled_series.append({"date": d, "raw": round(interp, 2)})
                     else:
@@ -253,7 +352,7 @@ def normalize_metrics_data(
     for key, series in normalized.items():
         if composite_keys is not None and key not in composite_keys:
             continue
-        w = get_series_weight(key)
+        w = _composite_weight(key, series_attrs[key])
         if w <= 0:
             continue
         for pt in series:
@@ -280,11 +379,11 @@ def normalize_metrics_data(
         "metrics": {
             key: {
                 "label": get_series_label(key),
-                "category": get_series_category(key),
+                "category": _resolve_category(key, series_to_source.get(key), series_to_panel.get(key)),
                 "direction": series_attrs[key]["direction"],
                 "range": {"min": series_ranges[key]["min"], "max": series_ranges[key]["max"]},
                 "optimal": list(series_attrs[key]["optimal"]) if series_attrs[key]["optimal"] else None,
-                "weight": get_series_weight(key),
+                "weight": _composite_weight(key, series_attrs[key]),
                 "unit": series_units.get(key),
                 "metric_type": series_to_metric_type.get(key),
                 "daily": series,
@@ -292,4 +391,4 @@ def normalize_metrics_data(
             for key, series in normalized.items()
         },
         "composite": composite,
-    }
+    }, by_series_date

@@ -6,6 +6,7 @@ from typing import Any, Callable
 import numpy as np
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import get_settings
 from services.llm_service import LLMTask, llm_json, get_system_cache
@@ -13,38 +14,39 @@ from db.database import async_session_maker
 from models.chat import Conversation, ContextCache
 from services import logger
 from services.chat_history import build_context_text
-from services.semantic_cache import embed_text, match_semantic, md5_hex, normalise_ws, trigram_similarity
+from services.semantic_cache import embed_text, get_embed_model, match_semantic, md5_hex, normalise_ws, trigram_similarity
 from services.vector_index import AnnoyVectorIndex
 
 settings = get_settings()
 
-_context_index: AnnoyVectorIndex | None = None
+_CONTEXT_MODES = ("route", "enrich")
+_context_indices: dict[str, AnnoyVectorIndex] = {}
 
-def _get_context_index() -> AnnoyVectorIndex:
-    global _context_index
-    if _context_index is None:
-        _context_index = AnnoyVectorIndex(
-            name="context_cache",
+def _get_context_index(mode: str) -> AnnoyVectorIndex:
+    index = _context_indices.get(mode)
+    if index is None:
+        index = AnnoyVectorIndex(
+            name=f"context_cache:{mode}",
             dim=settings.SUGGEST_EMBED_DIM,
         )
-    return _context_index
+        _context_indices[mode] = index
+    return index
 
 async def hydrate_context_cache():
     if not settings.CONTEXT_INTELLIGENCE_ENABLED or not settings.CONTEXT_CACHE_ENABLED:
         return
     try:
-        async with async_session_maker() as db:
-            source = _cache_source()
-            result = await db.execute(
-                select(ContextCache.context_hash, ContextCache.embedding)
-                .where(ContextCache.source == source)
-            )
-            rows = [(h, bytes(e)) for h, e in result.all() if e]
-        await _get_context_index().hydrate_async(rows)
-    except (OSError, ValueError, RuntimeError) as e:
+        for mode in _CONTEXT_MODES:
+            async with async_session_maker() as db:
+                result = await db.execute(
+                    select(ContextCache.context_hash, ContextCache.embedding)
+                    .where(ContextCache.source == _cache_source(mode))
+                )
+                rows = [(h, bytes(e)) for h, e in result.all() if e]
+            await _get_context_index(mode).hydrate_async(rows)
+    except (SQLAlchemyError, OSError, ValueError, RuntimeError) as e:
         logger.warning("Context cache hydration failed: %s", e)
 
-_embed_model = None
 _exact_hits = 0
 _semantic_hits = 0
 _trigram_hits = 0
@@ -62,10 +64,6 @@ def get_context_stats() -> dict:
         ) if total > 0 else 0,
     }
 
-def set_context_embed_model(model):
-    global _embed_model
-    _embed_model = model
-
 def _cache_source(mode: str = "route") -> str:
     return f"context:LLM_CONTEXT:thinking:{mode}"
 
@@ -73,7 +71,7 @@ def _cache_hash(text: str, mode: str = "route") -> str:
     return md5_hex(normalise_ws(f"{_cache_source(mode)}\n{text}"))
 
 async def _embed(text: str) -> np.ndarray | None:
-    return await embed_text(_embed_model, text)
+    return await embed_text(get_embed_model(), text)
 
 def _string_list(value, max_items: int = 8) -> list[str]:
     if isinstance(value, str):
@@ -267,7 +265,7 @@ async def _lookup_cache(context_text: str, embedding, db, mode: str = "route") -
         return trigram_similarity(current_turn, _extract_current_turn_context(r.context_text))
 
     match = await match_semantic(
-        _get_context_index(),
+        _get_context_index(mode),
         embedding,
         semantic_threshold=settings.CONTEXT_CACHE_SIMILARITY_THRESHOLD,
         trigram_threshold=0.75,
@@ -276,7 +274,7 @@ async def _lookup_cache(context_text: str, embedding, db, mode: str = "route") -
         trigram_of=_trigram_of,
     )
     if match is None:
-        near = await _get_context_index().query_async(embedding, top_n=1)
+        near = await _get_context_index(mode).query_async(embedding, top_n=1)
         if near:
             near_key, near_sim = near[0]
             near_rows = await _resolve([near_key])
@@ -341,7 +339,7 @@ async def _save_cache(context_text: str, embedding, payload: dict, db, mode: str
     )
     await db.execute(stmt)
     if embedding is not None:
-        await _get_context_index().add_async(context_hash, embedding)
+        await _get_context_index(mode).add_async(context_hash, embedding)
 
 async def get_context_intelligence(
     conversation_id: str,
@@ -436,7 +434,8 @@ async def extract_context(
     try:
         async with async_session_maker() as db:
             return await get_context_intelligence(conversation_id, db, tool_catalog, mode=mode)
-    except (OSError, ValueError, RuntimeError):
+    except (SQLAlchemyError, OSError, ValueError, RuntimeError) as e:
+        logger.warning("Context %s extraction failed: %s: %s", mode, type(e).__name__, e)
         return None
 
 async def _llm_extract_context(
@@ -509,7 +508,7 @@ async def _llm_extract_context(
             return None
         return _sanitize_context_payload(payload, tool_catalog)
     except asyncio.TimeoutError:
-        logger.error("LLM[context_brain] failed: TimeoutError after 60s")
+        logger.error("LLM[context_brain] failed: TimeoutError after %ss", settings.CONTEXT_BRAIN_TIMEOUT)
         return None
     except (OSError, ValueError, RuntimeError) as e:
         logger.error("LLM[context_brain] failed: %s: %s", type(e).__name__, e)

@@ -1,20 +1,35 @@
 import asyncio
+import functools
 import os
+import re
 import shutil
 import uuid
 
 import aiofiles
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import UploadFile
 
 from core.config import get_settings
+from core.document_filesystem import local_storage_path
 from services import logger
 
 settings = get_settings()
 
 def _ensure_local_dir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
+
+@functools.lru_cache(maxsize=1)
+def _s3_client():
+    return boto3.client(
+        "s3",
+        endpoint_url=settings.S3_ENDPOINT_URL or None,
+        aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
+        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+    )
+
+def _safe_ext(filename: str) -> str:
+    ext = re.sub(r"[^a-z0-9]", "", os.path.splitext(filename or "")[1].lower())[:16]
+    return f".{ext}" if ext else ""
 
 def get_user_storage_bytes(user_id: str) -> dict:
     if settings.STORAGE_TYPE == "s3":
@@ -55,12 +70,7 @@ def get_user_storage_bytes(user_id: str) -> dict:
     return {"used_bytes": total, "file_count": count}
 
 def _s3_user_storage(user_id: str) -> dict:
-    s3 = boto3.client(
-        "s3",
-        endpoint_url=settings.S3_ENDPOINT_URL or None,
-        aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-    )
+    s3 = _s3_client()
     total = 0
     count = 0
     paginator = s3.get_paginator("list_objects_v2")
@@ -104,12 +114,7 @@ def delete_user_files(user_id: str) -> None:
                     logger.warning("Failed to remove avatar %s: %s", name, exc)
 
 def _s3_delete_user_prefix(user_id: str) -> None:
-    s3 = boto3.client(
-        "s3",
-        endpoint_url=settings.S3_ENDPOINT_URL or None,
-        aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-    )
+    s3 = _s3_client()
     paginator = s3.get_paginator("list_objects_v2")
     try:
         for page in paginator.paginate(Bucket=settings.S3_BUCKET, Prefix=f"{user_id}/"):
@@ -123,13 +128,7 @@ def _s3_delete_user_prefix(user_id: str) -> None:
         logger.warning("S3 user deletion failed for %s: %s", user_id, exc)
 
 def _write_s3(file_key: str, content: bytes, content_type: str) -> None:
-    s3 = boto3.client(
-        "s3",
-        endpoint_url=settings.S3_ENDPOINT_URL or None,
-        aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-    )
-    s3.put_object(
+    _s3_client().put_object(
         Bucket=settings.S3_BUCKET,
         Key=file_key,
         Body=content,
@@ -137,17 +136,19 @@ def _write_s3(file_key: str, content: bytes, content_type: str) -> None:
     )
 
 def _delete_s3(file_key: str) -> None:
-    s3 = boto3.client(
-        "s3",
-        endpoint_url=settings.S3_ENDPOINT_URL or None,
-        aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-    )
-    s3.delete_object(Bucket=settings.S3_BUCKET, Key=file_key)
+    _s3_client().delete_object(Bucket=settings.S3_BUCKET, Key=file_key)
+
+def _read_s3(file_key: str) -> bytes:
+    return _s3_client().get_object(Bucket=settings.S3_BUCKET, Key=file_key)["Body"].read()
+
+def _remove_local(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
 
 async def _write_local(file_key: str, content: bytes) -> None:
-    upload_dir = settings.LOCAL_UPLOAD_DIR
-    dest_path = os.path.join(upload_dir, file_key)
+    dest_path = local_storage_path(file_key)
     await asyncio.to_thread(_ensure_local_dir, os.path.dirname(dest_path))
     async with aiofiles.open(dest_path, "wb") as f:
         await f.write(content)
@@ -166,21 +167,45 @@ async def delete_file(file_key: str) -> None:
             await asyncio.to_thread(_delete_s3, file_key)
             return
 
-        file_path = os.path.join(settings.LOCAL_UPLOAD_DIR, file_key)
-        if os.path.exists(file_path):
-            await asyncio.to_thread(os.remove, file_path)
-    except (BotoCoreError, ClientError, OSError) as exc:
+        await asyncio.to_thread(_remove_local, local_storage_path(file_key))
+    except (BotoCoreError, ClientError, OSError, ValueError) as exc:
         logger.warning("Failed to delete stored file %s: %s", file_key, exc)
 
+async def read_bytes(file_key: str) -> bytes:
+    if settings.STORAGE_TYPE == "s3":
+        return await asyncio.to_thread(_read_s3, file_key)
+    async with aiofiles.open(local_storage_path(file_key), "rb") as f:
+        return await f.read()
+
+async def read_bytes_or_none(file_key: str) -> bytes | None:
+    if not file_key:
+        return None
+    try:
+        return await read_bytes(file_key)
+    except (BotoCoreError, ClientError, OSError, ValueError) as exc:
+        logger.warning("Stored file unavailable %s: %s", file_key, exc)
+        return None
+
+def _new_file_key(filename: str, user_id: str) -> str:
+    return f"{user_id}/{uuid.uuid4().hex}{_safe_ext(filename)}"
+
 async def upload_bytes(content: bytes, filename: str, user_id: str = "system") -> str:
-    ext = os.path.splitext(filename or "")[1]
-    file_key = f"{user_id}/{uuid.uuid4().hex}{ext}"
+    file_key = _new_file_key(filename, user_id)
     await _store_file(file_key, content)
     return file_key
 
-async def upload(file: UploadFile, user_id: str, content_bytes: bytes = None) -> str:
-    ext = os.path.splitext(file.filename or "")[1]
-    file_key = f"{user_id}/{uuid.uuid4().hex}{ext}"
-    content = content_bytes if content_bytes is not None else await file.read()
-    await _store_file(file_key, content, file.content_type or "application/octet-stream")
+def _upload_s3_file(path: str, file_key: str) -> None:
+    _s3_client().upload_file(path, settings.S3_BUCKET, file_key, ExtraArgs={"ContentType": "application/octet-stream"})
+
+def _copy_local_file(path: str, file_key: str) -> None:
+    dest_path = local_storage_path(file_key)
+    _ensure_local_dir(os.path.dirname(dest_path))
+    shutil.copyfile(path, dest_path)
+
+async def upload_file(path: str, filename: str, user_id: str = "system") -> str:
+    file_key = _new_file_key(filename, user_id)
+    if settings.STORAGE_TYPE == "s3":
+        await asyncio.to_thread(_upload_s3_file, path, file_key)
+    else:
+        await asyncio.to_thread(_copy_local_file, path, file_key)
     return file_key

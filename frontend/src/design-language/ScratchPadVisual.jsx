@@ -1,6 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { Maximize2 } from 'lucide-react'
-import { CloseButton } from './BaseModal'
+import { Maximize2, GripVertical, Trash2 } from 'lucide-react'
 import MarkdownRenderer from './MarkdownRenderer'
 import TableRenderer from './TableRenderer'
 import { createCSSInjector } from './theme'
@@ -8,21 +7,23 @@ import { ChartCardShell } from './ChartShell'
 
 const CSS = `
 .sp-card-shell{position:relative}
-.sp-card-shell.interactive,.sp-note-card.interactive,.sp-table-card.interactive{cursor:pointer}
-.sp-card-shell.interactive:focus-visible,.sp-note-card.interactive:focus-visible,.sp-table-card.interactive:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .sp-card-actions{position:absolute;top:.55rem;right:.55rem;z-index:3;display:flex;align-items:center;gap:.35rem}
-.sp-card-action{width:28px;height:28px;border:1px solid var(--border);border-radius:var(--radius-sm);background:rgba(15,23,42,.78);color:var(--text-muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background var(--transition),color var(--transition),border-color var(--transition)}
+.sp-card-action{width:28px;height:28px;border:1px solid var(--border-visible);border-radius:var(--radius-sm);background:rgba(15,23,42,.78);color:var(--text-secondary);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background var(--transition),color var(--transition),border-color var(--transition)}
 .sp-card-action:hover{background:var(--surface-raised);color:var(--text);border-color:var(--accent)}
-.sp-card-close{position:static;opacity:.65}
-.sp-card-close:hover{opacity:1}
+.sp-card-action svg{pointer-events:none}
+.sp-card-drag{cursor:grab}
+.sp-card-drag:active{cursor:grabbing}
+.sp-card-delete:hover{color:var(--danger);border-color:var(--danger);background:var(--danger-surface)}
+.sp-reordering{opacity:.45}
+.sp-drop-target{outline:2px dashed var(--accent);outline-offset:3px}
 .sp-note-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1rem;position:relative}
-.sp-note-title{font-size:.85rem;font-weight:600;color:var(--text);margin:0 4.25rem .5rem 0}
-.sp-note-content{font-size:.8rem;color:#cbd5e1;line-height:1.5}
+.sp-note-title{font-size:.85rem;font-weight:600;color:var(--text);margin:0 5.9rem .5rem 0}
+.sp-note-content{font-size:.8rem;color:var(--text-secondary);line-height:1.5}
 .sp-note-content h1,.sp-note-content h2,.sp-note-content h3{font-size:.9rem;margin:.5rem 0 .25rem;color:var(--text)}
 .sp-note-content ul,.sp-note-content ol{padding-left:1.25rem;margin:.25rem 0}
 .sp-note-content p{margin:.25rem 0}
 .sp-table-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1rem;position:relative}
-.sp-table-title{font-size:.85rem;font-weight:600;color:var(--text);margin:0 4.25rem .5rem 0}
+.sp-table-title{font-size:.85rem;font-weight:600;color:var(--text);margin:0 5.9rem .5rem 0}
 .sp-table-wrap{overflow-x:auto}
 .sp-table-wrap .data-table{width:100%;font-size:.78rem}
 `
@@ -30,56 +31,35 @@ const CSS = `
 const inject = createCSSInjector(CSS)
 const ChartCard = lazy(() => import('./ChartCard'))
 
-function openProps(onOpen) {
-  if (!onOpen) return {}
-  return {
-    role: 'button',
-    tabIndex: 0,
-    onClick: onOpen,
-    onKeyDown: (event) => {
-      if (event.key !== 'Enter' && event.key !== ' ') return
-      event.preventDefault()
-      onOpen()
-    },
-  }
-}
-
-function CardActions({ onOpen, onRemove }) {
-  if (!onOpen && !onRemove) return null
+function CardActions({ onOpen, onRemove, dragHandleProps }) {
+  if (!onOpen && !onRemove && !dragHandleProps) return null
   return (
     <div className="sp-card-actions">
+      {dragHandleProps && (
+        <button type="button" className="sp-card-action sp-card-drag" title="Drag to reorder" aria-label="Drag to reorder" {...dragHandleProps}>
+          <GripVertical size={14} />
+        </button>
+      )}
       {onOpen && (
-        <button
-          type="button"
-          className="sp-card-action"
-          title="Open"
-          onClick={(event) => {
-            event.stopPropagation()
-            onOpen()
-          }}
-        >
+        <button type="button" className="sp-card-action" title="Open" aria-label="Open" onClick={(event) => { event.stopPropagation(); onOpen() }}>
           <Maximize2 size={14} />
         </button>
       )}
       {onRemove && (
-        <CloseButton
-          className="sp-card-close"
-          onClick={(event) => {
-            event?.stopPropagation?.()
-            onRemove()
-          }}
-        />
+        <button type="button" className="sp-card-action sp-card-delete" title="Remove" aria-label="Remove" onClick={(event) => { event.stopPropagation(); onRemove() }}>
+          <Trash2 size={14} />
+        </button>
       )}
     </div>
   )
 }
 
-function TableCard({ visual, onOpen, onRemove }) {
+function TableCard({ visual, onOpen, onRemove, reorder }) {
   const { columns = [], rows = [] } = visual
   if (!columns.length || !rows.length) return null
   return (
-    <div className={`sp-table-card${onOpen ? ' interactive' : ''}`} {...openProps(onOpen)}>
-      <CardActions onOpen={onOpen} onRemove={onRemove} />
+    <div className={`sp-table-card${reorder?.dragging ? ' sp-reordering' : ''}${reorder?.dropTarget ? ' sp-drop-target' : ''}`} {...(reorder?.dropProps || {})}>
+      <CardActions onOpen={onOpen} onRemove={onRemove} dragHandleProps={reorder?.dragHandleProps} />
       <h4 className="sp-table-title">{visual.title}</h4>
       <div className="sp-table-wrap">
         <TableRenderer columns={columns} rows={rows} />
@@ -88,20 +68,20 @@ function TableCard({ visual, onOpen, onRemove }) {
   )
 }
 
-function NoteCard({ visual, onOpen, onRemove }) {
+function NoteCard({ visual, onOpen, onRemove, reorder }) {
   return (
-    <div className={`sp-note-card${onOpen ? ' interactive' : ''}`} {...openProps(onOpen)}>
-      <CardActions onOpen={onOpen} onRemove={onRemove} />
+    <div className={`sp-note-card${reorder?.dragging ? ' sp-reordering' : ''}${reorder?.dropTarget ? ' sp-drop-target' : ''}`} {...(reorder?.dropProps || {})}>
+      <CardActions onOpen={onOpen} onRemove={onRemove} dragHandleProps={reorder?.dragHandleProps} />
       <h4 className="sp-note-title">{visual.title}</h4>
       <MarkdownRenderer content={visual.content} className="sp-note-content" />
     </div>
   )
 }
 
-function ChartVisual({ visual, onOpen, onRemove, height }) {
+function ChartVisual({ visual, onOpen, onRemove, height, reorder }) {
   return (
-    <div className={`sp-card-shell${onOpen ? ' interactive' : ''}`} {...openProps(onOpen)}>
-      <CardActions onOpen={onOpen} onRemove={onRemove} />
+    <div className={`sp-card-shell${reorder?.dragging ? ' sp-reordering' : ''}${reorder?.dropTarget ? ' sp-drop-target' : ''}`} {...(reorder?.dropProps || {})}>
+      <CardActions onOpen={onOpen} onRemove={onRemove} dragHandleProps={reorder?.dragHandleProps} />
       <Suspense fallback={<ChartCardShell title={visual.title} />}>
         <ChartCard visual={visual} height={height} />
       </Suspense>
@@ -125,10 +105,10 @@ export function ScratchPadVisualDocument({ extracted }) {
   )
 }
 
-export default function ScratchPadVisualCard({ visual, onOpen, onRemove, expanded = false }) {
+export default function ScratchPadVisualCard({ visual, onOpen, onRemove, expanded = false, reorder }) {
   inject()
-  if (visual.type === 'chart') return <ChartVisual visual={visual} onOpen={onOpen} onRemove={onRemove} height={expanded ? 420 : 220} />
-  if (visual.type === 'table') return <TableCard visual={visual} onOpen={onOpen} onRemove={onRemove} />
-  if (visual.type === 'note') return <NoteCard visual={visual} onOpen={onOpen} onRemove={onRemove} />
+  if (visual.type === 'chart') return <ChartVisual visual={visual} onOpen={onOpen} onRemove={onRemove} reorder={reorder} height={expanded ? 420 : 220} />
+  if (visual.type === 'table') return <TableCard visual={visual} onOpen={onOpen} onRemove={onRemove} reorder={reorder} />
+  if (visual.type === 'note') return <NoteCard visual={visual} onOpen={onOpen} onRemove={onRemove} reorder={reorder} />
   return null
 }

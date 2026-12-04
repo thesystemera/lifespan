@@ -1,8 +1,6 @@
-﻿import os
+﻿from uuid import UUID
 
-import aiofiles
-from uuid import UUID
-
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import select, cast, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +12,6 @@ from core.document_filesystem import (
     document_write_filter,
     normalize_document_directory,
 )
-from core.config import get_settings
 from services.document_schemas import (
     ALL_CATEGORIES,
     DOCUMENT_TYPE_META,
@@ -25,14 +22,13 @@ from services.document_schemas import (
     empty_extracted,
     normalise_categories,
 )
-from services.document_processor import process_multimodal
-from services.document_ingest import ingest_preparsed_document_bytes
-from services.document_lifecycle import delete_document_projections, on_document_created
+from services.document_ingest import ingest_preparsed_document_bytes, reprocess_document
 from services.health_utils import parse_iso_date
 
-from .helpers import HealthDocument, SORT_VALUES, apply_sort
+from models.document import HealthDocument
 
-settings = get_settings()
+from .helpers import SORT_VALUES, apply_sort
+
 _VALID_DOC_TYPES = set(ALL_CATEGORIES)
 _QUERY_DOC_TYPES = set(DOCUMENT_TYPE_META)
 
@@ -114,7 +110,7 @@ DOCUMENTS_SCHEMAS = [
                 },
                 "document_date": {
                     "type": "string",
-                    "description": "ISO date (YYYY-MM-DD) of the health event. This is the date the event happened â€” the diagnosis date, the appointment date, the symptom onset date. NOT the date the user told you about it. Resolve relative dates like 'last summer' or 'two years ago' to your best estimate."
+                    "description": "ISO date (YYYY-MM-DD) of the health event. This is the date the event happened — the diagnosis date, the appointment date, the symptom onset date. NOT the date the user told you about it. Resolve relative dates like 'last summer' or 'two years ago' to your best estimate."
                 },
                 "extracted_data": {
                     "type": "object",
@@ -303,50 +299,15 @@ async def _refresh_document(args: dict, user_id: str, db: AsyncSession) -> dict:
     if not doc:
         raise ValueError("Document not found")
 
-    file_path = os.path.join(settings.LOCAL_UPLOAD_DIR, doc.file_key)
-    if not os.path.exists(file_path):
-        raise ValueError("File not found on disk")
-
-    async with aiofiles.open(file_path, "rb") as f:
-        content = await f.read()
-
-    ext = os.path.splitext(doc.file_key)[1].lower()
-    text = None
-    images = []
-    pdfs = []
-
-    if ext in (".txt", ".md", ".csv"):
-        text = content.decode("utf-8", errors="ignore")
-    elif ext in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
-        mime_map = {
-            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-            ".gif": "image/gif", ".webp": "image/webp",
-        }
-        images.append((content, mime_map.get(ext, "image/jpeg")))
-    elif ext == ".pdf":
-        pdfs.append((content, "application/pdf"))
-    else:
-        text = content.decode("utf-8", errors="ignore")
-
-    extracted = await process_multimodal(
-        text=text,
-        images=images,
-        pdfs=pdfs,
-        user_id=user_id,
-        db=db,
-        prior_category=doc.document_type if doc.document_type != "auto" else None,
-    )
-
-    await delete_document_projections(db, user_id, doc.id)
-    doc.extracted_data = extracted
-    await db.commit()
-    await db.refresh(doc)
-    await on_document_created(doc, db)
+    try:
+        extracted = await reprocess_document(db, doc)
+    except (FileNotFoundError, BotoCoreError, ClientError) as e:
+        raise ValueError("Stored file not found") from e
 
     return {
         "status": "processed",
         "document_id": str(doc.id),
-        "category": extracted.get("document_category") if isinstance(extracted, dict) else None,
+        "category": extracted.get("document_category"),
     }
 
 DOCUMENTS_HANDLERS = {

@@ -1,12 +1,39 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import api from '../services/api'
-import { performLogout } from '../services/authBus'
+import api, { getAccessToken, refreshAccessToken } from '../services/api'
 import { useConfirm } from '../context/ConfirmContext'
 import { mutationKey, useProcessingActions, useProcessingMutations } from '../context/ProcessingContext'
 import { logger } from '../services/logger'
 
 function normaliseMessageText(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
+}
+
+const DUPLICATE_REPLY_POLLS = 5
+const DUPLICATE_REPLY_POLL_MS = 3000
+const STREAM_TEXT_EVENT_TYPES = new Set(['text', 'speech', 'thinking'])
+
+function newClientMessageId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID()
+  const bytes = window.crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+function dropFailedRoundText(events) {
+  let lastToolIndex = -1
+  events.forEach((event, index) => { if (event.type === 'tool') lastToolIndex = index })
+  return events.filter((event, index) => (
+    index <= lastToolIndex || event.voice_filler || !STREAM_TEXT_EVENT_TYPES.has(event.type)
+  ))
+}
+
+function hasReplyAfter(messages, userMessageId) {
+  const index = messages.findIndex((msg) => msg.id === userMessageId)
+  if (index < 0) return false
+  for (const msg of messages.slice(index + 1)) {
+    if (msg.role === 'user' || msg.role === 'boss') return false
+    if (msg.role === 'assistant' && msg.content?.trim()) return true
+  }
+  return false
 }
 
 function mergeIntelligence(base, incoming) {
@@ -30,6 +57,9 @@ export function useChat({ autoOpenFirst } = {}) {
   const [loadingConversations, setLoadingConversations] = useState(true)
   const [streaming, setStreaming] = useState(null)
   const [taskSignal, setTaskSignal] = useState(null)
+  const [hasOlderMessages, setHasOlderMessages] = useState(false)
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
+  const oldestMessageIdRef = useRef(null)
   const draftMsgIdRef = useRef(null)
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
@@ -39,6 +69,8 @@ export function useChat({ autoOpenFirst } = {}) {
   const pendingVoiceEventsRef = useRef([])
   const voiceEventIdRef = useRef(0)
   const taskSignalTimerRef = useRef(null)
+  const activeConversationIdRef = useRef(null)
+  const messagesRequestRef = useRef(0)
   const confirm = useConfirm()
   const { mutateAction } = useProcessingActions()
   const { isMutating } = useProcessingMutations()
@@ -47,7 +79,12 @@ export function useChat({ autoOpenFirst } = {}) {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }
 
-  useEffect(() => { scrollToBottom() }, [messages, streaming])
+  const lastMessage = messages[messages.length - 1]
+  useEffect(() => { scrollToBottom() }, [lastMessage, streaming])
+
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId
+  }, [activeConversationId])
 
   useEffect(() => () => {
     streamAbortRef.current?.abort()
@@ -106,28 +143,66 @@ export function useChat({ autoOpenFirst } = {}) {
   }, [])
 
   const loadMessagesRaw = useCallback(async (conversationId) => {
+    if (streamAbortRef.current) {
+      if (conversationId === activeConversationIdRef.current) return null
+      cancelStream()
+    }
+    const requestId = ++messagesRequestRef.current
     try {
       const res = await api.get(`/chat/conversations/${conversationId}/messages`)
+      if (requestId !== messagesRequestRef.current) return null
       const loadedMessages = res.data.messages || []
+      oldestMessageIdRef.current = loadedMessages[0]?.id || null
+      setHasOlderMessages(!!res.data.has_more)
       setMessages(loadedMessages)
       setActiveConversationId(conversationId)
+      activeConversationIdRef.current = conversationId
       return loadedMessages
     } catch (e) {
       logger.error('Failed to load messages', e)
       return null
     }
-  }, [])
+  }, [cancelStream])
+
+  const loadOlderMessages = useCallback(async () => {
+    const conversationId = activeConversationIdRef.current
+    const before = oldestMessageIdRef.current
+    if (!conversationId || !before || loadingOlderMessages) return
+    const requestId = messagesRequestRef.current
+    setLoadingOlderMessages(true)
+    try {
+      const res = await api.get(`/chat/conversations/${conversationId}/messages`, { params: { before } })
+      if (requestId !== messagesRequestRef.current || conversationId !== activeConversationIdRef.current) return
+      const older = res.data.messages || []
+      if (older.length) oldestMessageIdRef.current = older[0].id
+      setHasOlderMessages(!!res.data.has_more && older.length > 0)
+      setMessages((prev) => {
+        const known = new Set(prev.map((msg) => msg.id))
+        return [...older.filter((msg) => !known.has(msg.id)), ...prev]
+      })
+    } catch (e) {
+      logger.error('Failed to load older messages', e)
+    } finally {
+      setLoadingOlderMessages(false)
+    }
+  }, [loadingOlderMessages])
 
   const loadMessages = useCallback(async (conversationId) => {
     if (conversationId) return loadMessagesRaw(conversationId)
-    const res = await api.get('/chat/conversations')
-    const convs = res.data.conversations || []
-    setConversations(convs)
-    if (convs.length > 0) {
-      await loadMessagesRaw(convs[0].id)
+    try {
+      const res = await api.get('/chat/conversations')
+      const convs = res.data.conversations || []
+      setConversations(convs)
+      if (convs.length > 0) {
+        await loadMessagesRaw(convs[0].id)
+      }
+      return convs
+    } catch (e) {
+      logger.error('Failed to load conversations', e)
+      return null
+    } finally {
+      setLoadingConversations(false)
     }
-    setLoadingConversations(false)
-    return convs
   }, [loadMessagesRaw])
 
   const loadConversations = useCallback(async () => {
@@ -135,7 +210,7 @@ export function useChat({ autoOpenFirst } = {}) {
       const res = await api.get('/chat/conversations')
       const convs = res.data.conversations || []
       setConversations(convs)
-      if (autoOpenFirst && convs.length > 0 && !activeConversationId && !suppressAutoOpenRef.current) {
+      if (autoOpenFirst && convs.length > 0 && !activeConversationIdRef.current && !suppressAutoOpenRef.current && !streamAbortRef.current) {
         loadMessages(convs[0].id)
       }
       suppressAutoOpenRef.current = false
@@ -144,14 +219,19 @@ export function useChat({ autoOpenFirst } = {}) {
     } finally {
       setLoadingConversations(false)
     }
-  }, [autoOpenFirst, activeConversationId, loadMessages])
+  }, [autoOpenFirst, loadMessages])
 
   const startNewChat = useCallback((initialMessages = []) => {
+    if (streamAbortRef.current) cancelStream()
+    messagesRequestRef.current += 1
     suppressAutoOpenRef.current = true
     setActiveConversationId(null)
+    activeConversationIdRef.current = null
+    oldestMessageIdRef.current = null
+    setHasOlderMessages(false)
     setMessages(initialMessages)
     inputRef.current?.focus()
-  }, [])
+  }, [cancelStream])
 
   const deleteConversation = useCallback(async (convId, e) => {
     e?.stopPropagation()
@@ -184,13 +264,15 @@ export function useChat({ autoOpenFirst } = {}) {
     setLoading(true)
     setStreaming(null)
     let requestConversationId = conversationId ?? activeConversationId
+    const clientMessageId = endpoint ? null : newClientMessageId()
 
     if (!skipUserMsg) {
       const userMsg = { id: 'user-' + Date.now(), role: 'user', content: displayContent ?? userContent, input_method: 'text', attachments }
       setMessages((prev) => [...prev, userMsg])
     }
 
-    const token = localStorage.getItem('token')
+    let token = await getAccessToken()
+    if (controller.signal.aborted) return
     if (!token) {
       setMessages((prev) => [...prev, { id: 'error-' + Date.now(), role: 'assistant', content: 'Please log in again.', isError: true }])
       setLoading(false)
@@ -198,20 +280,33 @@ export function useChat({ autoOpenFirst } = {}) {
       return
     }
 
+    const postStream = () => fetch(endpoint || '/api/chat/send/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ conversation_id: requestConversationId, content: userContent, voice: !!voice, attachments, client_message_id: clientMessageId }),
+      signal: controller.signal,
+    })
+
     let res
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        res = await fetch(endpoint || '/api/chat/send/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ conversation_id: requestConversationId, content: userContent, voice: !!voice, attachments }),
-          signal: controller.signal,
-        })
+        res = await postStream()
         break
       } catch {
         if (controller.signal.aborted) return
         if (attempt === 1) break
         await new Promise((r) => setTimeout(r, 2000))
+      }
+    }
+
+    if (res?.status === 401) {
+      try {
+        token = await refreshAccessToken(token)
+        if (controller.signal.aborted) return
+        res = await postStream()
+      } catch (err) {
+        if (controller.signal.aborted || err?.name === 'AbortError') return
+        logger.warn('Chat stream re-auth failed', err)
       }
     }
 
@@ -223,9 +318,45 @@ export function useChat({ autoOpenFirst } = {}) {
     }
 
     if (res.status === 401 || res.status === 403) {
+      setMessages((prev) => [...prev, { id: 'error-' + Date.now(), role: 'assistant', content: 'Your session could not be verified. Please try again or sign in again.', isError: true }])
       setLoading(false)
       if (streamAbortRef.current === controller) streamAbortRef.current = null
-      performLogout({ redirect: true })
+      return
+    }
+    if (res.status === 409) {
+      let detail = null
+      try {
+        detail = (await res.json())?.detail
+      } catch (err) {
+        logger.warn('Chat duplicate response unreadable', err)
+      }
+      const duplicateConversationId = detail?.conversation_id || requestConversationId
+      if (duplicateConversationId && !activeConversationIdRef.current) {
+        setActiveConversationId(duplicateConversationId)
+        activeConversationIdRef.current = duplicateConversationId
+      }
+      if (detail?.reply) {
+        setMessages((prev) => (prev.some((msg) => msg.id === detail.reply.id) ? prev : [...prev, detail.reply]))
+      } else if (duplicateConversationId && detail?.user_message_id) {
+        for (let attempt = 0; attempt < DUPLICATE_REPLY_POLLS; attempt++) {
+          await new Promise((r) => setTimeout(r, DUPLICATE_REPLY_POLL_MS))
+          if (controller.signal.aborted || activeConversationIdRef.current !== duplicateConversationId) break
+          try {
+            const page = await api.get(`/chat/conversations/${duplicateConversationId}/messages`)
+            const loaded = page.data.messages || []
+            if (hasReplyAfter(loaded, detail.user_message_id)) {
+              oldestMessageIdRef.current = loaded[0]?.id || null
+              setHasOlderMessages(!!page.data.has_more)
+              setMessages(loaded)
+              break
+            }
+          } catch (err) {
+            logger.warn('Chat duplicate reply poll failed', err)
+          }
+        }
+      }
+      setLoading(false)
+      if (streamAbortRef.current === controller) streamAbortRef.current = null
       return
     }
     if (res.status === 429) {
@@ -301,7 +432,7 @@ export function useChat({ autoOpenFirst } = {}) {
           copy[idx] = { ...copy[idx], ...turn }
           return copy
         })
-        setStreaming({ active: true })
+        setStreaming((prev) => (prev?.active ? prev : { active: true }))
       }
 
       const appendEvent = (type, text) => {
@@ -349,70 +480,89 @@ export function useChat({ autoOpenFirst } = {}) {
         return streamEvents
       }
 
+      const parseLines = (lines) => {
+        for (const rawLine of lines) {
+          const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+          if (!line.startsWith('data:')) continue
+          const payload = line.slice(5).trimStart()
+          if (!payload) continue
+          let event
+          try {
+            event = JSON.parse(payload)
+          } catch (parseErr) {
+            logger.warn('Chat stream - dropped malformed SSE event', parseErr)
+            continue
+          }
+          if (event.type === 'conversation') {
+            requestConversationId = event.conversation_id || requestConversationId
+            ensureConversationShell(requestConversationId)
+            if (!activeConversationId && requestConversationId) setActiveConversationId(requestConversationId)
+          } else if (event.type === 'context_intelligence_start') {
+            contextIntelligenceStatus = 'checking'
+            syncStreamTurn()
+          } else if (event.type === 'context_intelligence_skipped') {
+            contextIntelligenceStatus = 'skipped'
+            contextIntelligenceSkippedReason = event.reason
+            syncStreamTurn()
+          } else if (event.type === 'context_intelligence') {
+            contextIntelligence = mergeIntelligence(contextIntelligence, event.context_intelligence)
+            contextIntelligenceStatus = contextIntelligence?.cache_hit ? 'cache' : 'llm'
+            updateConversationFromIntelligence(requestConversationId, contextIntelligence)
+            syncStreamTurn()
+          } else if (event.type === 'context_enrich') {
+            contextIntelligence = mergeIntelligence(contextIntelligence, event.context_enrich)
+            updateConversationFromIntelligence(requestConversationId, contextIntelligence)
+            syncStreamTurn()
+          } else if (event.type === 'context_thinking') {
+            contextIntelligenceStatus = 'thinking'
+            appendEvent('context_thinking', event.text)
+            syncStreamTurn()
+          } else if (event.type === 'thinking') {
+            appendEvent('thinking', event.text)
+            syncStreamTurn()
+          } else if (event.type === 'text') {
+            appendEvent('text', event.text)
+            syncStreamTurn()
+          } else if (event.type === 'speech') {
+            appendEvent('speech', event.text)
+            syncStreamTurn({ input_method: 'voice' })
+          } else if (event.type === 'tool_start') {
+            appendToolStartEvent(event.calls)
+            syncStreamTurn()
+          } else if (event.type === 'tool_end') {
+            const results = event.results || []
+            const bossResult = results.find((r) => r.tool === 'complete_boss_task' && r.status === 'ok')
+            if (bossResult) showTaskSignal(bossResult)
+            completeToolEvent(results)
+            syncStreamTurn()
+          } else if (event.type === 'restart') {
+            streamEvents = [
+              ...dropFailedRoundText(streamEvents),
+              { id: `notice-${streamEventId++}`, type: 'notice', message: `Switched to backup model (${event.provider || 'fallback'}) — continuing` },
+            ]
+            syncStreamTurn()
+          } else if (event.type === 'error') {
+            streamEvents = [...streamEvents, { id: `error-${streamEventId++}`, type: 'error', message: event.message }]
+            syncStreamTurn()
+          } else if (event.type === 'done') {
+            doneData = event
+          }
+        }
+      }
+
       while (true) {
         const { done, value } = await reader.read()
         if (controller.signal.aborted) return
-        if (done) break
+        if (done) {
+          buffer += decoder.decode()
+          if (buffer) parseLines([buffer])
+          break
+        }
 
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split('\n')
         buffer = lines.pop() || ''
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue
-          try {
-            const event = JSON.parse(line.slice(6))
-
-            if (event.type === 'conversation') {
-              requestConversationId = event.conversation_id || requestConversationId
-              ensureConversationShell(requestConversationId)
-              if (!activeConversationId && requestConversationId) setActiveConversationId(requestConversationId)
-            } else if (event.type === 'context_intelligence_start') {
-              contextIntelligenceStatus = 'checking'
-              syncStreamTurn()
-            } else if (event.type === 'context_intelligence_skipped') {
-              contextIntelligenceStatus = 'skipped'
-              contextIntelligenceSkippedReason = event.reason
-              syncStreamTurn()
-            } else if (event.type === 'context_intelligence') {
-              contextIntelligence = mergeIntelligence(contextIntelligence, event.context_intelligence)
-              contextIntelligenceStatus = contextIntelligence?.cache_hit ? 'cache' : 'llm'
-              updateConversationFromIntelligence(requestConversationId, contextIntelligence)
-              syncStreamTurn()
-            } else if (event.type === 'context_enrich') {
-              contextIntelligence = mergeIntelligence(contextIntelligence, event.context_enrich)
-              updateConversationFromIntelligence(requestConversationId, contextIntelligence)
-              syncStreamTurn()
-            } else if (event.type === 'context_thinking') {
-              contextIntelligenceStatus = 'thinking'
-              appendEvent('context_thinking', event.text)
-              syncStreamTurn()
-            } else if (event.type === 'thinking') {
-              appendEvent('thinking', event.text)
-              syncStreamTurn()
-            } else if (event.type === 'text') {
-              appendEvent('text', event.text)
-              syncStreamTurn()
-            } else if (event.type === 'speech') {
-              appendEvent('speech', event.text)
-              syncStreamTurn({ input_method: 'voice' })
-            } else if (event.type === 'tool_start') {
-              appendToolStartEvent(event.calls)
-              syncStreamTurn()
-            } else if (event.type === 'tool_end') {
-              const results = event.results || []
-              const bossResult = results.find((r) => r.tool === 'complete_boss_task' && r.status === 'ok')
-              if (bossResult) showTaskSignal(bossResult)
-              completeToolEvent(results)
-              syncStreamTurn()
-            } else if (event.type === 'error') {
-              streamEvents = [...streamEvents, { id: `error-${streamEventId++}`, type: 'error', message: event.message }]
-              syncStreamTurn()
-            } else if (event.type === 'done') {
-              doneData = event
-            }
-          } catch { /* skip partial JSON */ }
-        }
+        parseLines(lines)
       }
 
       if (doneData) {
@@ -545,10 +695,11 @@ export function useChat({ autoOpenFirst } = {}) {
     loadConversations, loadMessages, startNewChat, deleteConversation, doSend, continueConversation, cancelStream,
     showDraftTranscript, finalizeTranscript, addVoiceMessage,
     injectUserMessage, updateMessage,
+    hasOlderMessages, loadingOlderMessages, loadOlderMessages,
     isDeletingConversation: (id) => isMutating?.(mutationKey('conversation', id)),
     setActiveConversationId, setMessages, setConversations, setLoadingConversations,
   }), [conversations, activeConversationId, messages, input, loading, loadingConversations,
     streaming, loadConversations, loadMessages, startNewChat, deleteConversation, doSend, continueConversation, cancelStream,
     showDraftTranscript, finalizeTranscript, addVoiceMessage, isMutating,
-    injectUserMessage, updateMessage, taskSignal])
+    injectUserMessage, updateMessage, taskSignal, hasOlderMessages, loadingOlderMessages, loadOlderMessages])
 }

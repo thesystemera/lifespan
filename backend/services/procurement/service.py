@@ -1,12 +1,15 @@
 import asyncio
 import hashlib
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import UUID as UUIDValue
+from uuid import UUID as UUIDValue, uuid4
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
@@ -20,7 +23,7 @@ from models.procurement import (
 )
 from models.user import User
 from services import logger
-from services.health_utils import clean_text, compute_supply_status, normalise_name
+from services.health_utils import clean_text, compute_supply_status, normalise_name, research_records_map
 from services.tracked_domains import TRACKED_DOMAINS
 from services.procurement.common import ProductProvider, ProgressCallback, as_decimal, coerce_float, coerce_int, provider_config_int, provider_error_status
 from services.procurement.providers import IHERB_PROVIDER
@@ -39,6 +42,8 @@ from services.procurement.ranking import (
     rank_products,
     ranking_snapshot_to_public,
 )
+
+_query_fetch_locks: dict[tuple[str, str, str], list] = {}
 
 def locale_from_user(user: User | None, explicit_locale: str | None = None) -> str:
     if explicit_locale:
@@ -125,63 +130,15 @@ async def search_products(
         raise ValueError("query is required")
     locale_key = normalise_country(locale)
     provider = provider or _default_provider()
-    now = datetime.now(timezone.utc)
     query_key = _query_key(clean_query)
+    started_at = datetime.now(timezone.utc)
     cache = await _get_search_cache(db, provider.provider_name, locale_key, query_key)
-    if cache and not refresh:
-        products = await _products_by_ids(db, cache.product_ids or [])
-        cache_state = "hit" if cache.expires_at > now else "stale"
-        if (products and cache.expires_at > now) or not allow_fetch:
-            logger.procurement(
-                "%s search cache %s query=%r locale=%s status=%s products=%d",
-                provider.provider_name,
-                cache_state,
-                clean_query,
-                locale_key,
-                cache.status,
-                len(products),
-            )
-            return {
-                "provider": provider.provider_name,
-                "locale": locale_key,
-                "query": clean_query,
-                "status": cache.status,
-                "cache": cache_state,
-                "cached_at": cache.fetched_at.isoformat() if cache.fetched_at else None,
-                "expires_at": cache.expires_at.isoformat() if cache.expires_at else None,
-                "error": cache.error,
-                "products": [_product_to_dict(p, include_raw=include_raw) for p in products],
-            }
-        if products:
-            logger.procurement(
-                "%s search cache stale query=%r locale=%s products=%d; fetching provider",
-                provider.provider_name,
-                clean_query,
-                locale_key,
-                len(products),
-            )
-        blocked_until = (cache.fetched_at or now) + timedelta(hours=get_settings().SCRAPER_BLOCKED_CACHE_TTL_HOURS)
-        if cache.status == "blocked" and blocked_until > now:
-            logger.procurement(
-                "%s search blocked cache query=%r locale=%s expires=%s",
-                provider.provider_name,
-                clean_query,
-                locale_key,
-                blocked_until.isoformat(),
-            )
-            return {
-                "provider": provider.provider_name,
-                "locale": locale_key,
-                "query": clean_query,
-                "status": cache.status,
-                "cache": cache_state,
-                "cached_at": cache.fetched_at.isoformat() if cache.fetched_at else None,
-                "expires_at": blocked_until.isoformat(),
-                "error": cache.error,
-                "products": [],
-            }
+    if cache and (not refresh or not allow_fetch):
+        cached = await _fresh_cached_search(db, provider.provider_name, locale_key, clean_query, cache, include_raw=include_raw, allow_stale=not allow_fetch)
+        if cached is not None:
+            return cached
         logger.procurement(
-            "%s search cache empty query=%r locale=%s status=%s; fetching provider",
+            "%s search cache stale query=%r locale=%s status=%s; fetching provider",
             provider.provider_name,
             clean_query,
             locale_key,
@@ -200,10 +157,28 @@ async def search_products(
             "products": [],
         }
 
-    logger.procurement("%s search cache miss query=%r locale=%s refresh=%s", provider.provider_name, clean_query, locale_key, refresh)
-    try:
-        scraped = await provider.search_products(clean_query, locale_key, progress_callback=progress_callback)
-        result = await _cache_provider_products(
+    async with _query_fetch_lock(provider.provider_name, locale_key, query_key):
+        cache = await _get_search_cache(db, provider.provider_name, locale_key, query_key)
+        if cache and cache.fetched_at and cache.fetched_at >= started_at:
+            cached = await _fresh_cached_search(db, provider.provider_name, locale_key, clean_query, cache, include_raw=include_raw, allow_stale=False)
+            if cached is not None:
+                return cached
+        logger.procurement("%s search cache miss query=%r locale=%s refresh=%s", provider.provider_name, clean_query, locale_key, refresh)
+        try:
+            scraped = await provider.search_products(clean_query, locale_key, progress_callback=progress_callback)
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
+            status = provider_error_status(e)
+            logger.procurement("%s search cache miss failed query=%r locale=%s status=%s error=%s", provider.provider_name, clean_query, locale_key, status, e)
+            return await _cache_provider_error(
+                db,
+                provider.provider_name,
+                locale_key,
+                clean_query,
+                status,
+                str(e),
+                include_raw=include_raw,
+            )
+        return await _cache_provider_products(
             db,
             provider.provider_name,
             locale_key,
@@ -212,18 +187,56 @@ async def search_products(
             include_raw=include_raw,
             cache_state="refresh" if refresh else "miss",
         )
-        return result
-    except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
-        status = provider_error_status(e)
-        logger.procurement("%s search cache miss failed query=%r locale=%s status=%s error=%s", provider.provider_name, clean_query, locale_key, status, e)
-        return await _cache_provider_error(
-            db,
-            provider.provider_name,
-            locale_key,
-            clean_query,
-            status,
-            str(e),
-        )
+
+async def _fresh_cached_search(
+    db: AsyncSession,
+    provider_name: str,
+    locale_key: str,
+    clean_query: str,
+    cache: ProcurementSearchCache,
+    *,
+    include_raw: bool,
+    allow_stale: bool,
+) -> dict[str, Any] | None:
+    now = datetime.now(timezone.utc)
+    fresh = cache.expires_at > now
+    if not fresh and not allow_stale:
+        return None
+    products = await _products_by_ids(db, cache.product_ids or [])
+    cache_state = "hit" if fresh else "stale"
+    logger.procurement(
+        "%s search cache %s query=%r locale=%s status=%s products=%d",
+        provider_name,
+        cache_state,
+        clean_query,
+        locale_key,
+        cache.status,
+        len(products),
+    )
+    return {
+        "provider": provider_name,
+        "locale": locale_key,
+        "query": clean_query,
+        "status": cache.status,
+        "cache": cache_state,
+        "cached_at": cache.fetched_at.isoformat() if cache.fetched_at else None,
+        "expires_at": cache.expires_at.isoformat() if cache.expires_at else None,
+        "error": cache.error,
+        "products": [_product_to_dict(p, include_raw=include_raw) for p in products],
+    }
+
+@asynccontextmanager
+async def _query_fetch_lock(provider_name: str, locale_key: str, query_key: str) -> AsyncIterator[None]:
+    key = (provider_name, locale_key, query_key)
+    entry = _query_fetch_locks.setdefault(key, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            yield
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0 and _query_fetch_locks.get(key) is entry:
+            _query_fetch_locks.pop(key, None)
 
 async def _cache_provider_products(
     db: AsyncSession,
@@ -236,23 +249,22 @@ async def _cache_provider_products(
     cache_state: str,
 ) -> dict[str, Any]:
     rows = []
-    existing_by_product_id = await _products_by_provider_ids(
+    items = [item for item in scraped if item.get("provider_product_id")]
+    rows_by_product_id = await _ensure_product_rows(
         db,
         provider_name,
         locale_key,
-        [str(item.get("provider_product_id") or "") for item in scraped],
+        {str(item["provider_product_id"]): item.get("title") or str(item["provider_product_id"]) for item in items},
     )
-    for item in scraped:
-        product_id = str(item.get("provider_product_id") or "")
+    for item in items:
         rows.append(await _upsert_product(
             db,
             provider_name,
             locale_key,
             item,
             clean_query,
-            existing=existing_by_product_id.get(product_id),
+            existing=rows_by_product_id[str(item["provider_product_id"])],
             flush=False,
-            prefetched=True,
         ))
     await db.flush()
     for row in rows:
@@ -285,27 +297,30 @@ async def _cache_provider_error(
     clean_query: str,
     status: str,
     error: str,
+    *,
+    include_raw: bool,
 ) -> dict[str, Any]:
-    await _upsert_search_cache(
+    cache = await _upsert_search_cache(
         db,
         provider_name,
         locale_key,
         clean_query,
         status,
-        [],
-        raw_data={"count": 0},
+        None,
+        raw_data=None,
         error=error,
         ttl_hours=get_settings().SCRAPER_BLOCKED_CACHE_TTL_HOURS if status == "blocked" else max(1, provider_search_ttl_hours(provider_name) // 4),
     )
     await db.commit()
+    stale_products = await _products_by_ids(db, cache.product_ids or [])
     return {
         "provider": provider_name,
         "locale": locale_key,
         "query": clean_query,
         "status": status,
-        "cache": "negative",
+        "cache": "stale" if stale_products else "negative",
         "error": error,
-        "products": [],
+        "products": [_product_to_dict(p, include_raw=include_raw) for p in stale_products],
     }
 
 async def get_product_detail(
@@ -492,27 +507,8 @@ async def search_products_multi(
     }
 
 async def _entity_alias_map(db: AsyncSession, canonical_keys: set[str], research_model) -> dict[str, tuple[str, ...]]:
-    """canonical_key -> research alias names, so the matcher recognises a tracked item under any
-    name the provider sells it as (e.g. 'TMG' for Trimethylglycine). Research is the SSOT for aliases."""
-    keys = {k for k in canonical_keys if k}
-    if not keys:
-        return {}
-    normalised_col = func.regexp_replace(
-        func.regexp_replace(func.lower(research_model.canonical_name), '[^a-z0-9\\s]', '', 'g'),
-        '\\s+', ' ', 'g',
-    )
-    result = await db.execute(select(research_model).where(normalised_col.in_(list(keys))))
-    out: dict[str, tuple[str, ...]] = {}
-    for record in result.scalars().all():
-        names = tuple(record.aliases or ())
-        ckey = normalise_name(record.canonical_name)
-        if ckey:
-            out.setdefault(ckey, names)
-        for alias in (record.aliases or ()):
-            akey = normalise_name(alias)
-            if akey:
-                out.setdefault(akey, names)
-    return out
+    records = await research_records_map(db, research_model, canonical_keys)
+    return {key: tuple(record.aliases or ()) for key, record in records.items()}
 
 async def next_best_purchase_options(
     db: AsyncSession,
@@ -624,15 +620,17 @@ async def next_best_purchase_options(
                 if not fetched_item:
                     continue
                 query = state["query"]
-                if fetched_item["status"] == "ok":
-                    provider_searches[query] = await _cache_provider_products(
-                        db, name, locale_key, query, fetched_item["products"],
-                        include_raw=True, cache_state="refresh" if refresh else "miss",
-                    )
-                else:
-                    provider_searches[query] = await _cache_provider_error(
-                        db, name, locale_key, query, fetched_item["status"], fetched_item["error"],
-                    )
+                async with _query_fetch_lock(name, locale_key, _query_key(query)):
+                    if fetched_item["status"] == "ok":
+                        provider_searches[query] = await _cache_provider_products(
+                            db, name, locale_key, query, fetched_item["products"],
+                            include_raw=True, cache_state="refresh" if refresh else "miss",
+                        )
+                    else:
+                        provider_searches[query] = await _cache_provider_error(
+                            db, name, locale_key, query, fetched_item["status"], fetched_item["error"],
+                            include_raw=True,
+                        )
                 if progress_callback:
                     await progress_callback({"event": "item_cached", "index": state["index"], "item_name": getattr(state["row"], name_field)})
         for state in states:
@@ -945,11 +943,13 @@ async def _hydrate_ranked_product_details(
 
 async def _get_search_cache(db: AsyncSession, provider: str, locale: str, query_key: str) -> ProcurementSearchCache | None:
     result = await db.execute(
-        select(ProcurementSearchCache).where(
+        select(ProcurementSearchCache)
+        .where(
             ProcurementSearchCache.provider == provider,
             ProcurementSearchCache.locale == locale,
             ProcurementSearchCache.query_key == query_key,
         )
+        .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 
@@ -959,7 +959,7 @@ async def _upsert_search_cache(
     locale: str,
     query: str,
     status: str,
-    product_ids: list[str],
+    product_ids: list[str] | None,
     *,
     raw_data: dict[str, Any] | None,
     error: str | None,
@@ -968,21 +968,29 @@ async def _upsert_search_cache(
     now = datetime.now(timezone.utc)
     ttl = ttl_hours if ttl_hours is not None else provider_search_ttl_hours(provider)
     query_key = _query_key(query)
-    row = await _get_search_cache(db, provider, locale, query_key)
-    if not row:
-        row = ProcurementSearchCache(
+    await db.execute(
+        pg_insert(ProcurementSearchCache)
+        .values(
+            id=uuid4(),
             provider=provider,
             locale=locale,
             query=query,
             query_key=query_key,
             status=status,
+            product_ids=[],
+            fetched_at=now,
             expires_at=now + timedelta(hours=ttl),
+            created_at=now,
+            updated_at=now,
         )
-        db.add(row)
+        .on_conflict_do_nothing(constraint="uq_procurement_search_provider_locale_query")
+    )
+    row = await _get_search_cache(db, provider, locale, query_key)
     row.query = query
     row.status = status
-    row.product_ids = product_ids
-    row.raw_data = raw_data
+    if product_ids is not None:
+        row.product_ids = product_ids
+        row.raw_data = raw_data
     row.error = error
     row.fetched_at = now
     row.expires_at = now + timedelta(hours=ttl)
@@ -1017,19 +1025,10 @@ async def _upsert_product(
     existing: ProcurementProduct | None = None,
     *,
     flush: bool = True,
-    prefetched: bool = False,
 ) -> ProcurementProduct:
     product_id = str(data["provider_product_id"])
-    row = existing or (None if prefetched else await _product_by_provider_id(db, provider, product_id, locale))
+    row = existing or (await _ensure_product_rows(db, provider, locale, {product_id: data.get("title") or product_id}))[product_id]
     now = datetime.now(timezone.utc)
-    if not row:
-        row = ProcurementProduct(
-            provider=provider,
-            provider_product_id=product_id,
-            locale=locale,
-            title=data.get("title") or product_id,
-        )
-        db.add(row)
     for field in (
         "title", "brand", "canonical_url", "image_url", "currency", "serving_unit",
         "dose_unit", "product_form", "availability",
@@ -1083,10 +1082,16 @@ async def _master_by_signature(db: AsyncSession, signature: str) -> ProcurementM
 
 async def _link_master_product(db: AsyncSession, row: ProcurementProduct) -> None:
     if row.barcode:
+        now = datetime.now(timezone.utc)
+        await db.execute(
+            pg_insert(ProcurementMasterProduct)
+            .values(id=uuid4(), barcode=row.barcode, created_at=now, updated_at=now)
+            .on_conflict_do_nothing(
+                index_elements=[ProcurementMasterProduct.barcode],
+                index_where=ProcurementMasterProduct.barcode.isnot(None),
+            )
+        )
         master = await _master_by_barcode(db, row.barcode)
-        if not master:
-            master = ProcurementMasterProduct(barcode=row.barcode)
-            db.add(master)
     else:
         signature = _row_match_signature(row)
         if not signature:
@@ -1118,24 +1123,40 @@ async def _product_by_provider_id(db: AsyncSession, provider: str, product_id: s
     )
     return result.scalar_one_or_none()
 
-async def _products_by_provider_ids(
+async def _ensure_product_rows(
     db: AsyncSession,
     provider: str,
     locale: str,
-    product_ids: list[str],
+    titles_by_product_id: dict[str, str],
 ) -> dict[str, ProcurementProduct]:
-    clean_ids = sorted({str(product_id) for product_id in product_ids if product_id})
-    if not clean_ids:
+    if not titles_by_product_id:
         return {}
+    now = datetime.now(timezone.utc)
+    await db.execute(
+        pg_insert(ProcurementProduct)
+        .values([
+            {
+                "id": uuid4(),
+                "provider": provider,
+                "provider_product_id": product_id,
+                "locale": locale,
+                "title": title,
+                "scraped_at": now,
+                "created_at": now,
+                "updated_at": now,
+            }
+            for product_id, title in sorted(titles_by_product_id.items())
+        ])
+        .on_conflict_do_nothing(constraint="uq_procurement_product_provider_locale")
+    )
     result = await db.execute(
         select(ProcurementProduct).where(
             ProcurementProduct.provider == provider,
             ProcurementProduct.locale == locale,
-            ProcurementProduct.provider_product_id.in_(clean_ids),
+            ProcurementProduct.provider_product_id.in_(list(titles_by_product_id)),
         )
     )
-    rows = result.scalars().all()
-    return {row.provider_product_id: row for row in rows}
+    return {row.provider_product_id: row for row in result.scalars().all()}
 
 async def _products_by_ids(db: AsyncSession, ids: list[str]) -> list[ProcurementProduct]:
     parsed = []
@@ -1219,7 +1240,7 @@ def _tracked_item_purchase_dict(kind: str, row, supply: dict[str, Any]) -> dict[
     }
 
 def _query_key(query: str) -> str:
-    return hashlib.md5(normalise_name(query).encode()).hexdigest()
+    return hashlib.md5(clean_text(query).lower().encode()).hexdigest()
 
 def _supply_priority(supply: dict[str, Any]) -> int:
     return {"out": 0, "low": 1, "soon": 2}.get(supply.get("status"), 9)

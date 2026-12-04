@@ -8,6 +8,7 @@ const CSS = `
 .accordion-section:hover{border-color:var(--border-visible);box-shadow:var(--shadow)}
 .accordion-header{display:flex;justify-content:space-between;align-items:center;padding:.85rem 1.25rem;cursor:pointer;user-select:none;transition:background var(--transition)}
 .accordion-header:hover{background:rgba(255,255,255,.02)}
+.accordion-header:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .accordion-title{font-size:.95rem;font-weight:600;color:var(--text)}
 .accordion-chevron{font-size:.75rem;color:var(--text-muted);transition:transform ${DURATION.normal}ms;flex-shrink:0}
 .accordion-chevron.open{transform:rotate(180deg)}
@@ -27,16 +28,33 @@ const CSS = `
 
 const inject = createCSSInjector(CSS)
 
-export default function AccordionSection({ id, title, icon, defaultExpanded, muted, glowKey, actions, children }) {
+function readSaved(id) {
+  try {
+    return localStorage.getItem(`accordion-${id}`)
+  } catch {
+    return null
+  }
+}
+
+function writeSaved(id, value) {
+  try {
+    localStorage.setItem(`accordion-${id}`, String(value))
+  } catch {
+    return
+  }
+}
+
+export default function AccordionSection({ id, title, icon, defaultExpanded, muted, glowKey, revealKey, actions, children }) {
   inject()
   initMotion()
   const [expanded, setExpanded] = useState(() => {
-    const saved = localStorage.getItem(`accordion-${id}`)
+    const saved = readSaved(id)
     return saved !== null ? saved === 'true' : defaultExpanded
   })
   const [glowing, setGlowing] = useState(false)
   const glowTimer = useRef(null)
   const prevGlowKey = useRef(glowKey)
+  const prevRevealKey = useRef(revealKey)
 
   useEffect(() => {
     if (glowKey !== undefined && glowKey !== prevGlowKey.current) {
@@ -50,29 +68,51 @@ export default function AccordionSection({ id, title, icon, defaultExpanded, mut
 
   useEffect(() => {
     setExpanded((_prev) => {
-      const saved = localStorage.getItem(`accordion-${id}`)
+      const saved = readSaved(id)
       if (saved !== null) return saved === 'true'
       return defaultExpanded
     })
   }, [defaultExpanded, id])
 
+  useEffect(() => {
+    if (revealKey === undefined || revealKey === prevRevealKey.current) return
+    prevRevealKey.current = revealKey
+    setExpanded(true)
+  }, [revealKey])
+
   const toggle = () => {
     if (muted) return
     setExpanded((prev) => {
       const next = !prev
-      localStorage.setItem(`accordion-${id}`, String(next))
+      writeSaved(id, next)
       return next
     })
   }
 
   const isOpen = muted ? false : expanded
 
+  const handleHeaderKeyDown = (e) => {
+    if (e.target !== e.currentTarget) return
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      toggle()
+    }
+  }
+
   return (
     <section
       className={`accordion-section${muted ? ' muted' : ''}${glowing ? ' glow' : ''}`}
       id={id}
     >
-      <div className={`accordion-header${muted ? ' muted' : ''}`} onClick={toggle}>
+      <div
+        className={`accordion-header${muted ? ' muted' : ''}`}
+        onClick={toggle}
+        onKeyDown={handleHeaderKeyDown}
+        tabIndex={muted ? -1 : 0}
+        aria-expanded={isOpen}
+        aria-controls={id ? `${id}-body` : undefined}
+        aria-disabled={muted || undefined}
+      >
         <span className="accordion-title">{icon && (() => { const Icon = icon; return <Icon size={18} className="accordion-icon" /> })()} {title}</span>
         {actions && (
           <span className="accordion-actions" onClick={(e) => e.stopPropagation()}>
@@ -81,7 +121,7 @@ export default function AccordionSection({ id, title, icon, defaultExpanded, mut
         )}
         {!muted && <ChevronDown size={14} className={`accordion-chevron ${isOpen ? 'open' : ''}`} />}
       </div>
-      <div className={`accordion-body ${isOpen ? 'open' : 'collapsed'}`}>
+      <div id={id ? `${id}-body` : undefined} className={`accordion-body ${isOpen ? 'open' : 'collapsed'}`}>
         <div className="accordion-body-inner">
           {children}
         </div>

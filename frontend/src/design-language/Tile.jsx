@@ -3,27 +3,36 @@ import { GripVertical, Trash2, Loader, RefreshCw, Pencil, Pause, Play } from 'lu
 import Tooltip from './Tooltip'
 import { ANIM, DURATION, EASING, initMotion } from './motion'
 import { getCategory, createCSSInjector } from './theme'
-
-// Injected once at module load. No CSS file, no build step, no dependency.
+import useDragReorder from '../hooks/useDragReorder'
 
 const CSS = `
-.tile{background:rgba(20,28,50,.55);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;position:relative;box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.045);transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut};animation:${ANIM.cardEnter} ${DURATION.slow}ms ${EASING.easeOut} both;will-change:transform}
-.tile[data-category]{border-color:color-mix(in srgb,var(--tile-color,#5eead4) 40%,rgba(255,255,255,.06));background:linear-gradient(145deg,color-mix(in srgb,var(--tile-color,#5eead4) 22%,rgba(18,25,45,.30)) 0%,color-mix(in srgb,var(--tile-color,#5eead4) 6%,rgba(12,18,35,.55)) 100%)}
+.tile{background:rgba(20,28,50,.55);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;position:relative;min-height:0;aspect-ratio:1/1;box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.045);transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut};animation:${ANIM.cardEnter} ${DURATION.slow}ms ${EASING.easeOut} both;will-change:transform}
+.tile[data-category]{border-color:color-mix(in srgb,var(--tile-color,#5eead4) 40%,rgba(255,255,255,.06));background:linear-gradient(145deg,color-mix(in srgb,var(--tile-color,#5eead4) 22%,rgba(18,25,45,.30)) 0%,color-mix(in srgb,var(--tile-color,#5eead4) 6%,rgba(12,18,35,.55)) 100%);--text-secondary:color-mix(in srgb,var(--tile-color,#5eead4) 45%,#d2d9e0);--text-muted:color-mix(in srgb,var(--tile-color,#5eead4) 36%,#aab4bf)}
 .tile[data-category]::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent 0%,var(--tile-color) 20%,var(--tile-color) 80%,transparent 100%);opacity:.55;transition:opacity var(--transition),height ${DURATION.normal}ms;border-radius:var(--radius) var(--radius) 0 0;z-index:1}
 .tile[data-category]:hover::before{opacity:1;height:3px}
 .tile[data-category] h4,.tile[data-category] .tile-header h4,.tile[data-category] .trigger-name{color:var(--tile-color)}
-.tile-inner{position:relative;z-index:1;padding-block:var(--tile-chrome-top-space,0) var(--tile-chrome-bottom-space,0)}
+.tile-inner{position:relative;z-index:1;height:100%;display:flex;flex-direction:column;min-height:0;padding-block:var(--tile-chrome-top-space,0) var(--tile-chrome-bottom-space,0)}
 .tile-backdrop{position:absolute;inset:0;z-index:0;pointer-events:none}
-.tile-backdrop-split{overflow:visible;transform:rotate(var(--bd-rotate,0deg)) scale(1);transition:transform ${DURATION.glacial}ms ${EASING.easeOut},left ${DURATION.glacial}ms ${EASING.easeOut},top ${DURATION.glacial}ms ${EASING.easeOut}}
-.tile-backdrop-split::before{content:'';position:absolute;inset:-35%;background:radial-gradient(circle at center,color-mix(in srgb,var(--tile-color,#5eead4) 20%,transparent) 0%,transparent 65%);opacity:0.6;transition:opacity ${DURATION.glacial}ms ${EASING.ease}}
-.tile-backdrop-back{color:var(--tile-color,#5eead4);opacity:0.12;transition:opacity var(--transition),transform ${DURATION.glacial}ms ${EASING.easeOut}}
-.tile-backdrop-front{color:#fff;opacity:0.05;position:absolute;top:var(--bd-split,-7px);left:var(--bd-split,-7px);transition:opacity var(--transition),top ${DURATION.glacial}ms ${EASING.easeOut},left ${DURATION.glacial}ms ${EASING.easeOut}}
-.tile:hover .tile-backdrop-split{transform:rotate(var(--bd-rotate,0deg)) scale(1.12)}
+.tile-backdrop-split{position:absolute;z-index:0;pointer-events:none;top:var(--bd-top,50%);left:var(--bd-left,50%);width:var(--bd-size,64%);aspect-ratio:1;overflow:visible;transform:translate(-50%,-50%) rotate(var(--bd-rotate,-8deg));transition:transform ${DURATION.glacial}ms ${EASING.easeOut}}
+.tile-backdrop-split::before{content:'';position:absolute;inset:-30%;background:radial-gradient(circle at center,color-mix(in srgb,var(--tile-color,#5eead4) 20%,transparent) 0%,transparent 65%);opacity:0.6;transition:opacity ${DURATION.glacial}ms ${EASING.ease}}
+.tile-backdrop-back,.tile-backdrop-front{position:absolute;inset:0;width:100%;height:100%;display:block}
+.tile-backdrop-back{color:var(--tile-color,#5eead4);opacity:0.14;transition:opacity var(--transition)}
+.tile-backdrop-front{color:#fff;opacity:0.06;transform:translate(var(--bd-split,-7%),var(--bd-split,-7%));transition:opacity var(--transition),transform ${DURATION.glacial}ms ${EASING.easeOut}}
+.tile.w-quarter .tile-backdrop-split{--bd-size:84%}
+.tile.w-half .tile-backdrop-split{--bd-size:54%}
+.tile.w-full .tile-backdrop-split{--bd-size:72%}
+.tile.w-max .tile-backdrop-split{--bd-size:36%}
+.tile:hover .tile-backdrop-split{transform:translate(-50%,-50%) rotate(var(--bd-rotate,-8deg)) scale(1.1)}
 .tile:hover .tile-backdrop-split::before{opacity:1}
-.tile:hover .tile-backdrop-back{opacity:0.24;transform:rotate(-3deg)}
-.tile:hover .tile-backdrop-front{opacity:0.09;top:var(--bd-split-hover,-16px);left:var(--bd-split-hover,-16px)}
-@media(prefers-reduced-motion:reduce){.tile-backdrop-split,.tile-backdrop-back,.tile-backdrop-front,.tile-backdrop-split::before{transition:none}.tile:hover .tile-backdrop-split{transform:rotate(var(--bd-rotate,0deg)) scale(1)}}
-.tile-watermark{position:absolute;right:-8px;bottom:-8px;opacity:.09;pointer-events:none;z-index:0;transform:rotate(-8deg);transition:opacity ${DURATION.slow}ms,transform ${DURATION.slow}ms ${EASING.easeSoft}}
+.tile:hover .tile-backdrop-back{opacity:0.22}
+.tile:hover .tile-backdrop-front{opacity:0.09;transform:translate(var(--bd-split-hover,-13%),var(--bd-split-hover,-13%))}
+@media(prefers-reduced-motion:reduce){.tile-backdrop-split,.tile-backdrop-back,.tile-backdrop-front,.tile-backdrop-split::before{transition:none}.tile:hover .tile-backdrop-split{transform:translate(-50%,-50%) rotate(var(--bd-rotate,-8deg))}}
+.tile-watermark{position:absolute;right:-3%;bottom:-5%;width:var(--wm-size,42%);aspect-ratio:1;opacity:.09;pointer-events:none;z-index:0;transform:rotate(-8deg);transition:opacity ${DURATION.slow}ms,transform ${DURATION.slow}ms ${EASING.easeSoft}}
+.tile-watermark svg{width:100%;height:100%;display:block}
+.tile.w-quarter .tile-watermark{--wm-size:58%}
+.tile.w-half .tile-watermark{--wm-size:36%}
+.tile.w-full .tile-watermark{--wm-size:50%}
+.tile.w-max .tile-watermark{--wm-size:28%}
 .tile-watermarked:hover .tile-watermark{opacity:.16;transform:rotate(-5deg) scale(1.04)}
 .tile:hover{border-color:var(--border-visible);box-shadow:var(--shadow-lg),inset 0 1px 0 rgba(255,255,255,.045);transform:scale(1.01)}
 .tile[data-category]:hover{border-color:color-mix(in srgb,var(--tile-color,#5eead4) 55%,rgba(255,255,255,.06));box-shadow:var(--shadow-lg),0 0 22px color-mix(in srgb,var(--tile-color,#5eead4) 16%,transparent),inset 0 1px 0 rgba(255,255,255,.045)}
@@ -39,14 +48,16 @@ const CSS = `
 .tile.tile-entering{animation:${ANIM.cardEnter} ${DURATION.slow}ms ${EASING.easeOut} both}
 .tile.tile-present{animation:none}
 .tile.tile-leaving{animation:${ANIM.tileExit} ${DURATION.slow}ms ${EASING.easeSoft} forwards;pointer-events:none}
-.tile.w-half{grid-column:span 2}
-.tile.w-full{grid-column:1/-1}
-.tile.h-tall{grid-row:span 2}
-.tile-grid-flow{display:flex;flex-wrap:wrap;align-items:stretch}
-.tile-grid-flow>.tile{flex:1 1 var(--tile-min,280px);min-width:0;transition:border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut},opacity ${DURATION.quick}ms ${EASING.easeOut},flex-grow ${DURATION.slow}ms ${EASING.easeSoft},flex-basis ${DURATION.slow}ms ${EASING.easeSoft}}
-.tile-grid-flow>.tile.w-full{flex-basis:100%}
-.tile-grid-flow>.tile:hover{flex-grow:5}
-.tile-grid-flow>.tile:hover~.tile{flex-basis:calc(var(--tile-min,280px) * .5)}
+.tile.w-half{grid-column:span 2;min-height:0;aspect-ratio:2/1}
+.tile.w-full{grid-column:span 2;grid-row:span 2;min-height:0;aspect-ratio:1/1}
+.tile.w-max{grid-column:1/-1;grid-row:span 2;aspect-ratio:auto}
+.tile-grid-hoverable{display:flex;flex-wrap:nowrap;align-items:stretch}
+.tile-grid-hoverable>.tile{flex:1 1 0%;min-width:0;transition:flex-grow ${DURATION.slow}ms ${EASING.easeSoft},border-color var(--transition),box-shadow var(--transition),transform ${DURATION.quick}ms ${EASING.easeOut}}
+.tile-grid-hoverable>.tile:hover{transform:none}
+.tile-grid-hoverable>.tile.w-half{flex-grow:2;flex-shrink:0}
+.tile-grid-hoverable>.tile.w-full{flex-grow:2;flex-shrink:0}
+.tile-grid-hoverable>.tile.w-max{flex-basis:100%;flex-grow:0;flex-shrink:0}
+.tile-grid-hoverable>.tile.tile-hovered:not(.w-half):not(.w-full):not(.w-max){flex-grow:3;flex-shrink:0}
 .tile-position-container{position:absolute;z-index:4;display:flex;gap:.22rem;align-items:center;opacity:0;transition:opacity var(--transition);pointer-events:none}
 .tile-position-container[data-position="top-left"]{top:.25rem;left:.25rem}
 .tile-position-container[data-position="top-right"]{top:.25rem;right:.25rem}
@@ -79,7 +90,7 @@ const CSS = `
 @media (prefers-reduced-motion:reduce){.tile,.tile.tile-entering,.tile.tile-leaving{animation:none;transition:border-color var(--transition),box-shadow var(--transition)}.tile:hover{transform:none}.tile-watermark{transition:none}.tile-watermarked:hover .tile-watermark{transform:rotate(-8deg)}}
 .tile-spectrum-edge{position:absolute;left:0;top:0;bottom:0;width:7px;background:linear-gradient(to top,hsl(0,85%,42%) 0%,hsl(30,90%,48%) 25%,hsl(52,95%,48%) 50%,hsl(140,55%,42%) 75%,hsl(160,80%,38%) 100%);z-index:2}
 .tile-spectrum-edge .tile-spectrum-dot{position:absolute;left:50%;width:13px;height:13px;border-radius:50%;background:#fff;border:2px solid rgba(0,0,0,.5);transform:translate(-50%,50%);z-index:3;transition:bottom .8s ease}
-@media(max-width:768px){.tile-grid{grid-template-columns:repeat(2,1fr);--tile-gap:0.6rem}.tile{aspect-ratio:1;min-height:0}.tile.w-half,.tile.w-full{grid-column:1/-1;aspect-ratio:auto}.tile.w-half{grid-row:span 2}.tile-grid-compact{grid-template-columns:repeat(4,1fr);grid-auto-rows:auto;--tile-gap:0.4rem}.tile-grid-flow{--tile-gap:0.6rem}.tile-grid-flow>.tile{flex-basis:calc(50% - 0.3rem);aspect-ratio:1;min-height:0}.tile-grid-flow>.tile.w-half,.tile-grid-flow>.tile.w-full{flex-basis:100%;aspect-ratio:auto}}
+@media(max-width:768px){.tile-grid{grid-template-columns:repeat(2,1fr);--tile-gap:0.6rem}.tile{aspect-ratio:1;min-height:0}.tile.w-half,.tile.w-full,.tile.w-max{grid-column:1/-1;aspect-ratio:auto}.tile.w-full,.tile.w-max{grid-row:span 2}.tile-grid-compact{grid-template-columns:repeat(4,1fr);grid-auto-rows:auto;--tile-gap:0.4rem}.tile-grid-hoverable>.tile{flex-basis:calc(50% - 0.3rem);aspect-ratio:1;min-height:0}.tile-grid-hoverable>.tile.w-half,.tile-grid-hoverable>.tile.w-full,.tile-grid-hoverable>.tile.w-max{flex:0 0 100%;aspect-ratio:auto}.tile-grid-hoverable>.tile.tile-hovered:not(.w-half):not(.w-full):not(.w-max){flex:0 0 100%;aspect-ratio:auto}}
 `
 
 const inject = createCSSInjector(CSS)
@@ -87,8 +98,6 @@ const inject = createCSSInjector(CSS)
 const TILE_STAGGER_MS = 620
 const TILE_EXIT_MS = DURATION.slow
 const TILE_ACTION_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right']
-
-
 
 export const DeleteButton = memo(function DeleteButton({ className = '', label, tooltip, title, ...rest }) {
   inject()
@@ -102,30 +111,25 @@ export const DeleteButton = memo(function DeleteButton({ className = '', label, 
   return tooltip || title ? <Tooltip content={tooltip || title}>{btn}</Tooltip> : btn
 })
 
-function backdropLayoutFor(width) {
+function backdropSeed() {
   const r = () => Math.random()
-  if (width === 'half' || width === 'full') {
-    const size = 160 + Math.floor(r() * 50)
-    const rotate = -14 + Math.floor(r() * 28)
-    const splitRest = -(10 + Math.floor(r() * 8))
-    const splitHover = Math.floor(splitRest * 2)
-    const leftPct = 25 + Math.floor(r() * 30)
-    const topPct = 20 + Math.floor(r() * 30)
-    return { size, rotate, splitRest, splitHover, left: `${leftPct}%`, top: `${topPct}%` }
+  const rotate = -18 + Math.floor(r() * 36)
+  const splitRest = -(5 + Math.floor(r() * 7))
+  const splitHover = Math.round(splitRest * 2)
+  const leftPct = 30 + Math.floor(r() * 38)
+  const topPct = 28 + Math.floor(r() * 38)
+  return {
+    '--bd-rotate': `${rotate}deg`,
+    '--bd-left': `${leftPct}%`,
+    '--bd-top': `${topPct}%`,
+    '--bd-split': `${splitRest}%`,
+    '--bd-split-hover': `${splitHover}%`,
   }
-  const size = 100 + Math.floor(r() * 40)
-  const rotate = -22 + Math.floor(r() * 44)
-  const splitRest = -(5 + Math.floor(r() * 6))
-  const splitHover = Math.floor(splitRest * 2.2)
-  const leftPct = 25 + Math.floor(r() * 20)
-  const topPct = 20 + Math.floor(r() * 20)
-  return { size, rotate, splitRest, splitHover, left: `${leftPct}%`, top: `${topPct}%` }
 }
 
 export const Tile = memo(function Tile({
   id,
   width = 'quarter',
-  height = 'default',
   category,
   onRemove,
   onRefresh,
@@ -164,26 +168,22 @@ export const Tile = memo(function Tile({
   const catMeta = category ? getCategory(category) : null
 
   const blSeed = useRef(null)
-  const lastWidth = useRef(null)
-  const bl = useMemo(() => {
+  const splitStyle = useMemo(() => {
     const variant = backdropVariant || (category && !backdrop ? 'split' : '')
     if (variant !== 'split' || !category) return null
-    if (!blSeed.current || lastWidth.current !== width) {
-      blSeed.current = backdropLayoutFor(width)
-      lastWidth.current = width
+    if (!blSeed.current) {
+      blSeed.current = backdropSeed()
     }
-    const { size, rotate, splitRest, splitHover, ...position } = blSeed.current
-    return { style: { '--bd-rotate': `${rotate}deg`, '--bd-split': `${splitRest}px`, '--bd-split-hover': `${splitHover}px`, ...position }, size }
-  }, [backdropVariant, category, backdrop, width])
+    return blSeed.current
+  }, [backdropVariant, category, backdrop])
 
   const cls = [
     'tile',
     `w-${width}`,
-    height === 'tall' ? 'h-tall' : '',
     category ? `cat-${category}` : '',
     watermark ? 'tile-watermarked' : '',
     pendingState ? 'tile-pending' : '',
-    rest.onClick ? 'tile-clickable' : '',
+    typeof rest.onClick === 'function' ? 'tile-clickable' : '',
     className,
   ].filter(Boolean).join(' ')
 
@@ -289,6 +289,15 @@ export const Tile = memo(function Tile({
     }
   }, [actionBuckets, catMeta, pendingState, styleProp])
 
+  const clickable = typeof rest.onClick === 'function'
+  const handleKeyDown = clickable ? (e) => {
+    if (e.target !== e.currentTarget) return
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      rest.onClick(e)
+    }
+  } : undefined
+
   const renderAction = (action, index, position) => {
     const Icon = action.icon
     const actionProps = action.props || {}
@@ -324,22 +333,22 @@ export const Tile = memo(function Tile({
   }
 
   return (
-    <div className={cls} data-tile-id={id} style={style} data-category={category || undefined} aria-busy={pendingState ? 'true' : undefined} {...rest}>
+    <div className={cls} data-tile-id={id} style={style} data-category={category || undefined} aria-busy={pendingState ? 'true' : undefined} tabIndex={clickable ? 0 : undefined} onKeyDown={handleKeyDown} {...rest}>
       {edgeSpectrum != null && (
         <div className="tile-spectrum-edge" title={spectrumTitle}>
           <span className="tile-spectrum-dot" style={{ bottom: `${edgeSpectrum}%` }} />
         </div>
       )}
       {backdrop && <div className="tile-backdrop" aria-hidden="true">{backdrop}</div>}
-      {bl && catMeta && (
-        <div className="tile-backdrop tile-backdrop-split" style={bl.style} aria-hidden="true">
-          <catMeta.icon size={bl.size} className="tile-backdrop-back" />
-          <catMeta.icon size={bl.size} className="tile-backdrop-front" />
+      {splitStyle && catMeta && (
+        <div className="tile-backdrop-split" style={splitStyle} aria-hidden="true">
+          <catMeta.icon className="tile-backdrop-back" />
+          <catMeta.icon className="tile-backdrop-front" />
         </div>
       )}
-      {!bl && watermark && catMeta && (
+      {!splitStyle && watermark && catMeta && (
         <div className="tile-watermark" aria-hidden="true">
-          <catMeta.icon size={64} />
+          <catMeta.icon />
         </div>
       )}
       {TILE_ACTION_POSITIONS.map((position) => {
@@ -375,7 +384,7 @@ export const TileGrid = memo(function TileGrid({
   orderKey = '',
   reorderable = false,
   motion = true,
-  flow = true,
+  hoverable = false,
   style,
   children,
 }) {
@@ -438,26 +447,13 @@ export const TileGrid = memo(function TileGrid({
     for (const el of grid.children) state.ro.observe(el)
   })
   const storageKey = orderKey ? `tile-order:${orderKey}` : ''
-  const [order, setOrder] = useState([])
-  const [draggingKey, setDraggingKey] = useState('')
-  const [dropKey, setDropKey] = useState('')
+  const { order, saveOrder, sortByOrder, getReorderProps } = useDragReorder(storageKey)
   const [presence, setPresence] = useState(() => keyedItems.map((item) => ({
     ...item,
     phase: motion ? 'entering' : 'present',
   })))
-  const dragKey = useRef('')
   const timers = useRef(new Map())
   const mounted = useRef(true)
-
-  useEffect(() => {
-    if (!storageKey || typeof localStorage === 'undefined') return
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || '[]')
-      if (Array.isArray(saved)) setOrder(saved)
-    } catch {
-      setOrder([])
-    }
-  }, [storageKey])
 
   useEffect(() => {
     if (!reorderable || order.length === 0) return
@@ -467,11 +463,8 @@ export const TileGrid = memo(function TileGrid({
       ...keyedItems.map((item) => item.key).filter((key) => !order.includes(key)),
     ]
     if (next.length === order.length && next.every((key, index) => key === order[index])) return
-    setOrder(next)
-    if (storageKey && typeof localStorage !== 'undefined') {
-      localStorage.setItem(storageKey, JSON.stringify(next))
-    }
-  }, [keyedItems, order, reorderable, storageKey])
+    saveOrder(next)
+  }, [keyedItems, order, reorderable, saveOrder])
 
   useEffect(() => {
     if (!motion) {
@@ -534,81 +527,28 @@ export const TileGrid = memo(function TileGrid({
 
   const orderedItems = useMemo(() => {
     const source = motion ? presence : keyedItems.map((item) => ({ ...item, phase: 'present' }))
-    if (!reorderable || order.length === 0) {
-      return [...source].sort((a, b) => a.index - b.index)
-    }
-    const pos = new Map(order.map((key, index) => [key, index]))
-    return [...source].sort((a, b) => {
-      const ai = pos.has(a.key) ? pos.get(a.key) : Number.MAX_SAFE_INTEGER
-      const bi = pos.has(b.key) ? pos.get(b.key) : Number.MAX_SAFE_INTEGER
-      if (ai !== bi) return ai - bi
-      return a.index - b.index
-    })
-  }, [keyedItems, motion, order, presence, reorderable])
+    if (!reorderable) return [...source].sort((a, b) => a.index - b.index)
+    return sortByOrder(source)
+  }, [keyedItems, motion, presence, reorderable, sortByOrder])
 
-  const commitOrder = (fromKey, toKey) => {
-    if (!fromKey || !toKey || fromKey === toKey) return
-    const current = orderedItems.filter((item) => item.phase !== 'leaving').map((item) => item.key)
-    const from = current.indexOf(fromKey)
-    const to = current.indexOf(toKey)
-    if (from < 0 || to < 0) return
-    const next = [...current]
-    const [moved] = next.splice(from, 1)
-    next.splice(to, 0, moved)
-    setOrder(next)
-    if (storageKey && typeof localStorage !== 'undefined') {
-      localStorage.setItem(storageKey, JSON.stringify(next))
-    }
-  }
+  const liveKeys = orderedItems.filter((item) => item.phase !== 'leaving').map((item) => item.key)
 
   const rendered = orderedItems.map((item) => {
     const { child, key } = item
     if (!isValidElement(child)) return child
+    const reorder = reorderable ? getReorderProps(key, liveKeys, child.props) : null
     const childClass = [
       child.props.className,
       motion ? `tile-${item.phase || 'present'}` : '',
-      draggingKey === key ? 'tile-dragging' : '',
-      dropKey === key && draggingKey !== key ? 'tile-drop-target' : '',
+      reorder?.dragging ? 'tile-dragging' : '',
+      reorder?.dropTarget ? 'tile-drop-target' : '',
     ].filter(Boolean).join(' ')
     const injectedProps = {
       className: childClass,
     }
-    if (reorderable) {
-      injectedProps.onDragOver = (e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        setDropKey(key)
-        child.props.onDragOver?.(e)
-      }
-      injectedProps.onDragLeave = (e) => {
-        e.stopPropagation()
-        if (dropKey === key) setDropKey('')
-        child.props.onDragLeave?.(e)
-      }
-      injectedProps.onDrop = (e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        commitOrder(dragKey.current || e.dataTransfer.getData('text/plain'), key)
-        setDropKey('')
-        child.props.onDrop?.(e)
-      }
-      injectedProps.dragHandleProps = {
-        draggable: true,
-        onDragStart: (e) => {
-          e.stopPropagation()
-          dragKey.current = key
-          setDraggingKey(key)
-          e.dataTransfer.effectAllowed = 'move'
-          e.dataTransfer.setData('application/x-lifespan-tile', key)
-          e.dataTransfer.setData('text/plain', key)
-        },
-        onDragEnd: (e) => {
-          e.stopPropagation()
-          dragKey.current = ''
-          setDraggingKey('')
-          setDropKey('')
-        },
-      }
+    if (reorder) {
+      Object.assign(injectedProps, reorder.dropProps)
+      injectedProps.dragHandleProps = reorder.dragHandleProps
     }
     return cloneElement(child, injectedProps)
   })
@@ -616,7 +556,7 @@ export const TileGrid = memo(function TileGrid({
   return (
     <div
       ref={gridRef}
-      className={`tile-grid ${flow ? 'tile-grid-flow' : ''} ${className}`.trim()}
+      className={`tile-grid${hoverable ? ' tile-grid-hoverable' : ''} ${className}`.trim()}
       style={{ ...style, '--tile-min': minTileWidth, '--tile-gap': gap }}
     >
       {rendered}

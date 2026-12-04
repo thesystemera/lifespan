@@ -110,7 +110,9 @@ export default function Integrations({ embedded }) {
     }
 
     loadIntegrations()
+  }, [integrationsVersion, fetchGmail, fetchDrive, fetchCalendar, fetchFitbit, fetchOura, fetchWithings, fetchProfiles, fetchEmails, fetchDriveProfiles, fetchDriveFiles, fetchCalendarEvents, fetchProcurement])
 
+  useEffect(() => {
     const params = new URLSearchParams(searchParamString)
     if (params.get('gmail') === 'connected') {
       const convId = params.get('conversation_id')
@@ -146,7 +148,11 @@ export default function Integrations({ embedded }) {
       setNotice('Oura connected. Sync your data below.')
       setSearchParams((p) => { const next = new URLSearchParams(p); next.delete('oura'); return next }, { replace: true })
     }
-  }, [integrationsVersion, fetchGmail, fetchDrive, fetchCalendar, fetchFitbit, fetchOura, fetchWithings, fetchProfiles, fetchEmails, fetchDriveProfiles, fetchDriveFiles, fetchCalendarEvents, fetchProcurement, searchParamString, setSearchParams])
+    if (params.get('withings') === 'connected') {
+      setNotice('Withings connected. Sync your data below.')
+      setSearchParams((p) => { const next = new URLSearchParams(p); next.delete('withings'); return next }, { replace: true })
+    }
+  }, [searchParamString, setSearchParams])
 
   useEffect(() => {
     function handleMessage(e) {
@@ -494,7 +500,7 @@ export default function Integrations({ embedded }) {
       {error && <ErrorState>{error}</ErrorState>}
       {notice && <div className="alert alert-success-msg">{notice}</div>}
 
-      <TileGrid minTileWidth="340px" orderKey="integrations:providers" reorderable flow={false}>
+      <TileGrid orderKey="integrations:providers" reorderable>
         <IntegrationTile
           provider="gmail"
           subtitle="Health emails, prescriptions, lab results"
@@ -586,7 +592,7 @@ export default function Integrations({ embedded }) {
 
       {procurementState?.available?.length > 0 && (
         <div style={{ marginTop: '1.75rem' }}>
-          <TileGrid minTileWidth="340px" flow={false}>
+          <TileGrid>
             {procurementState.available.map((provider) => (
               <ProviderToggleTile
                 key={provider}

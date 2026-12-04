@@ -2,9 +2,12 @@ import re
 from services.metric_lens import parse_optimal_range
 
 SI_PREFIX = {
+    "f": -15,
+    "p": -12,
     "n": -9,
     "u": -6,
     "µ": -6,
+    "mc": -6,
     "m": -3,
     "c": -2,
     "d": -1,
@@ -16,7 +19,7 @@ SI_BASE = {"g", "l", "m", "mol", "cal"}
 
 _UNICODE_SUPER = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
 _IMPLICIT_DENOM = re.compile(r"/(cell|day)$")
-_SAME_DIMENSION = re.compile(r"^(g|mol|l|m)/(g|mol|l|m)$")
+_SAME_DIMENSION = re.compile(r"^(g|mol|l|m)/\1$")
 _TIME_SECONDS = {"seconds": 1, "minutes": 60, "hours": 3600}
 _TIME_ALIASES = {
     "sec": "seconds",
@@ -32,6 +35,16 @@ _TIME_ALIASES = {
     "hour": "hours",
     "hours": "hours",
 }
+_MASS_ALIASES = {
+    "lbs": "lb",
+    "pound": "lb",
+    "pounds": "lb",
+    "ozs": "oz",
+    "ounce": "oz",
+    "ounces": "oz",
+}
+_IMPERIAL_MASS_GRAMS = {"lb": 453.59237, "oz": 28.349523125}
+_TEMPERATURE_UNITS = {"celsius", "fahrenheit"}
 _TEMP_ALIASES = {
     "c": "celsius",
     "celsius": "celsius",
@@ -53,6 +66,7 @@ def normalise_unit_string(unit: str | None) -> str | None:
         s = "ratio"
     s = _TIME_ALIASES.get(s, s)
     s = _TEMP_ALIASES.get(s, s)
+    s = _MASS_ALIASES.get(s, s)
     return s if s else None
 
 def _parse_component(s: str) -> dict | None:
@@ -80,6 +94,18 @@ def _factor(parsed: dict | None) -> float | None:
     d = parsed["den"]["exp"] if parsed["den"] else 0
     return 10 ** (n - d)
 
+def _grams_per_unit(unit: str) -> float | None:
+    if unit in _IMPERIAL_MASS_GRAMS:
+        return _IMPERIAL_MASS_GRAMS[unit]
+    parsed = _parse_unit(unit)
+    if parsed and not parsed["den"] and parsed["num"]["base"] == "g":
+        return 10 ** parsed["num"]["exp"]
+    return None
+
+def _convert_temperature(value: float, from_unit: str, to_unit: str) -> float:
+    celsius = (value - 32) * 5 / 9 if from_unit == "fahrenheit" else value
+    return celsius * 9 / 5 + 32 if to_unit == "fahrenheit" else celsius
+
 def convert_unit(value: float, from_unit: str, to_unit: str) -> float | None:
     if value is None:
         return None
@@ -91,6 +117,16 @@ def convert_unit(value: float, from_unit: str, to_unit: str) -> float | None:
         return value
     if fu in _TIME_SECONDS and tu in _TIME_SECONDS:
         return value * (_TIME_SECONDS[fu] / _TIME_SECONDS[tu])
+    if fu in _TEMPERATURE_UNITS and tu in _TEMPERATURE_UNITS:
+        return _convert_temperature(value, fu, tu)
+    if fu in _TEMPERATURE_UNITS or tu in _TEMPERATURE_UNITS:
+        return None
+    if fu in _IMPERIAL_MASS_GRAMS or tu in _IMPERIAL_MASS_GRAMS:
+        from_grams = _grams_per_unit(fu)
+        to_grams = _grams_per_unit(tu)
+        if from_grams is None or not to_grams:
+            return None
+        return value * (from_grams / to_grams)
     f = _parse_unit(fu)
     t = _parse_unit(tu)
     if not f or not t:

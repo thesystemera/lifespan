@@ -3,9 +3,11 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.document import HealthDocument
 from services.document_ingest import create_generated_document
+from services.storage_service import delete_file
 
-from .helpers import HealthDocument, SORT_VALUES
+from .helpers import SORT_VALUES
 
 MEMORY_DOC_TYPE = "memory_note"
 MEMORY_CONTENT_KEY = "content"
@@ -25,12 +27,17 @@ def _select_user_memories(user_id: str):
         HealthDocument.document_type == MEMORY_DOC_TYPE,
     )
 
-async def _fetch_memory(db: AsyncSession, user_id: str, filename: str) -> HealthDocument | None:
+async def _fetch_memories(db: AsyncSession, user_id: str, filename: str) -> list[HealthDocument]:
     stmt = _select_user_memories(user_id).where(
         HealthDocument.extracted_data[MEMORY_FILENAME_KEY].astext == filename
-    )
+    ).order_by(HealthDocument.recorded_at.desc())
     result = await db.execute(stmt)
-    return result.scalar_one_or_none()
+    return list(result.scalars().all())
+
+async def _remove_memories(db: AsyncSession, docs: list[HealthDocument]) -> None:
+    for doc in docs:
+        await delete_file(doc.file_key)
+        await db.delete(doc)
 
 MEMORY_SCHEMAS = [
     {
@@ -105,10 +112,10 @@ async def _list_memories(args: dict, user_id: str, db: AsyncSession) -> list[dic
 
 async def _read_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     filename = args["filename"]
-    doc = await _fetch_memory(db, user_id, filename)
-    if not doc:
+    docs = await _fetch_memories(db, user_id, filename)
+    if not docs:
         return {"filename": filename, "found": False, "content": None}
-    return {"filename": filename, "content": _memory_content(doc)}
+    return {"filename": filename, "content": _memory_content(docs[0])}
 
 async def _query_memories(args: dict, user_id: str, db: AsyncSession):
     if args.get("filename"):
@@ -119,9 +126,9 @@ async def _save_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     filename = args["filename"]
     content = args.get("content") or ""
 
-    existing = await _fetch_memory(db, user_id, filename)
+    existing = await _fetch_memories(db, user_id, filename)
     if existing:
-        await db.delete(existing)
+        await _remove_memories(db, existing)
         await db.flush()
 
     await create_generated_document(
@@ -146,9 +153,9 @@ async def _save_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
 
 async def _delete_memory(args: dict, user_id: str, db: AsyncSession) -> dict:
     filename = args["filename"]
-    doc = await _fetch_memory(db, user_id, filename)
-    if doc:
-        await db.delete(doc)
+    docs = await _fetch_memories(db, user_id, filename)
+    if docs:
+        await _remove_memories(db, docs)
         await db.commit()
     return {"deleted": True, "filename": filename}
 

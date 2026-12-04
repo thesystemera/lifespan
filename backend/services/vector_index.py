@@ -31,28 +31,44 @@ class AnnoyVectorIndex:
         self._lock = threading.Lock()
         self._next_rowid = 0
         self._built = False
+        self._rebuilding = False
+        self._generation = 0
 
     def hydrate(self, rows: list[tuple[str, bytes]]):
+        new_index = AnnoyIndex(self.dim, self.metric)
+        key_to_rowid: dict[str, int] = {}
+        vectors: list[np.ndarray] = []
+        for key, emb_bytes in rows:
+            if not emb_bytes:
+                continue
+            emb = np.frombuffer(emb_bytes, dtype=np.float32)
+            if emb.shape[0] != self.dim:
+                continue
+            if key in key_to_rowid:
+                vectors[key_to_rowid[key]] = emb
+                continue
+            key_to_rowid[key] = len(vectors)
+            vectors.append(emb)
+        for rowid, emb in enumerate(vectors):
+            new_index.add_item(rowid, emb)
+        if vectors:
+            new_index.build(self.tree_count)
         with self._lock:
-            self._index = AnnoyIndex(self.dim, self.metric)
-            self._key_to_rowid.clear()
-            self._rowid_to_key.clear()
+            self._generation += 1
+            self._index = new_index
+            self._key_to_rowid = key_to_rowid
+            self._rowid_to_key = {rowid: key for key, rowid in key_to_rowid.items()}
             self._pending.clear()
-            self._next_rowid = 0
-            for key, emb_bytes in rows:
-                if not emb_bytes:
-                    continue
-                emb = np.frombuffer(emb_bytes, dtype=np.float32)
-                if emb.shape[0] != self.dim:
-                    continue
-                self._index.add_item(self._next_rowid, emb)
-                self._key_to_rowid[key] = self._next_rowid
-                self._rowid_to_key[self._next_rowid] = key
-                self._next_rowid += 1
-            if self._next_rowid > 0:
-                self._index.build(self.tree_count)
-                self._built = True
-        logger.vector("%s: hydrated %d items", self.name, self._next_rowid)
+            self._next_rowid = len(vectors)
+            self._built = bool(vectors)
+            self._rebuilding = False
+        logger.vector("%s: hydrated %d items", self.name, len(vectors))
+
+    def _drop_key_locked(self, key: str):
+        rowid = self._key_to_rowid.pop(key, None)
+        if rowid is not None:
+            self._rowid_to_key.pop(rowid, None)
+        self._pending = [(k, e) for k, e in self._pending if k != key]
 
     def add(self, key: str, embedding):
         if not isinstance(embedding, np.ndarray):
@@ -62,28 +78,55 @@ class AnnoyVectorIndex:
         if embedding.shape[0] != self.dim:
             return
         with self._lock:
+            self._drop_key_locked(key)
             self._pending.append((key, embedding))
-            if len(self._pending) >= self.rebuild_threshold:
-                self._rebuild_locked()
+            if len(self._pending) < self.rebuild_threshold or self._rebuilding:
+                return
+            self._rebuilding = True
+            generation = self._generation
+            base_index = self._index if self._built else None
+            live_rowids = sorted(self._rowid_to_key)
+            base_count = self._next_rowid
+            batch = list(self._pending)
+        threading.Thread(
+            target=self._rebuild,
+            args=(generation, base_index, live_rowids, base_count, batch),
+            name=f"annoy-rebuild-{self.name}",
+            daemon=True,
+        ).start()
 
-    def _rebuild_locked(self):
-        new_index = AnnoyIndex(self.dim, self.metric)
-        for rowid in range(self._next_rowid):
-            try:
-                vec = self._index.get_item_vector(rowid)
-            except IndexError:
-                continue
-            new_index.add_item(rowid, vec)
-        for key, emb in self._pending:
-            new_index.add_item(self._next_rowid, emb)
-            self._key_to_rowid[key] = self._next_rowid
-            self._rowid_to_key[self._next_rowid] = key
-            self._next_rowid += 1
-        new_index.build(self.tree_count)
-        self._index = new_index
-        self._pending.clear()
-        self._built = True
-        logger.vector("%s: rebuilt index, %d items", self.name, self._next_rowid)
+    def _rebuild(self, generation: int, base_index, live_rowids: list[int], base_count: int, batch: list[tuple[str, np.ndarray]]):
+        try:
+            new_index = AnnoyIndex(self.dim, self.metric)
+            if base_index is not None:
+                for rowid in live_rowids:
+                    new_index.add_item(rowid, base_index.get_item_vector(rowid))
+            for offset, (_key, emb) in enumerate(batch):
+                new_index.add_item(base_count + offset, emb)
+            new_index.build(self.tree_count)
+        except (IndexError, ValueError, RuntimeError) as e:
+            with self._lock:
+                self._rebuilding = False
+            logger.warning("%s: index rebuild failed: %s", self.name, e)
+            return
+        with self._lock:
+            self._rebuilding = False
+            if generation != self._generation:
+                return
+            still_pending = {id(emb) for _key, emb in self._pending}
+            batch_ids = {id(emb) for _key, emb in batch}
+            for offset, (key, emb) in enumerate(batch):
+                if id(emb) not in still_pending:
+                    continue
+                rowid = base_count + offset
+                self._key_to_rowid[key] = rowid
+                self._rowid_to_key[rowid] = key
+            self._pending = [(k, e) for k, e in self._pending if id(e) not in batch_ids]
+            self._index = new_index
+            self._next_rowid = base_count + len(batch)
+            self._built = True
+            count = len(self._key_to_rowid)
+        logger.vector("%s: rebuilt index, %d items", self.name, count)
 
     def query(self, query_embedding, top_n: int = 10, search_k: int = -1) -> list[tuple[str, float]]:
         if not isinstance(query_embedding, np.ndarray):
@@ -112,10 +155,7 @@ class AnnoyVectorIndex:
 
     def remove(self, key: str):
         with self._lock:
-            rowid = self._key_to_rowid.pop(key, None)
-            if rowid is not None:
-                self._rowid_to_key.pop(rowid, None)
-            self._pending = [(k, e) for k, e in self._pending if k != key]
+            self._drop_key_locked(key)
 
     def size(self) -> int:
         with self._lock:

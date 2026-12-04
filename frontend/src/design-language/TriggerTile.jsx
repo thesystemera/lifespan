@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import { Loader, Sparkles } from 'lucide-react'
 import { Tile } from './Tile'
-import useTileHoverExpansion from '../hooks/useTileHoverExpansion'
+import useHover from '../hooks/useHover'
 import { getCategory, createCSSInjector } from './theme'
 import { ANIM, DURATION, EASING, initMotion } from './motion'
 import MetaStrip from './MetaStrip'
@@ -14,12 +14,12 @@ const CSS = `
 .tile.tile-trigger-empty[data-category] {
   border-style:dashed;
 }
-.trigger-empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:.5rem .5rem .25rem;gap:.4rem}
+.trigger-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;flex:1;text-align:center;padding:.5rem .5rem .25rem;gap:.4rem}
 .trigger-empty-icon{opacity:.55;margin-bottom:.1rem}
 .trigger-empty-label{font-size:.9rem;color:var(--text);font-weight:600}
 .trigger-empty-hint{font-size:.73rem;color:var(--text-muted);line-height:1.45;max-width:200px}
-.trigger-content{display:flex;flex-direction:column;gap:.25rem;min-height:0}
-.trigger-header{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem}
+.trigger-content{display:flex;flex-direction:column;justify-content:center;flex:1;gap:.25rem;min-height:0}
+.trigger-header{display:flex;justify-content:center;align-items:center;gap:.5rem}
 .trigger-name{font-size:.85rem;color:var(--text);display:flex;align-items:center;gap:.35rem;font-weight:600}
 .trigger-loading{display:flex;align-items:center;gap:.35rem;font-size:.76rem;color:var(--text-muted);padding:.2rem 0}
 .trigger-body{display:flex;flex-direction:column;align-items:center;gap:.25rem;padding:.45rem 0 .3rem}
@@ -114,7 +114,7 @@ const TriggerTile = memo(function TriggerTile({
 }) {
   inject()
   initMotion()
-  const hover = useTileHoverExpansion()
+  const { isHovered, onPointerEnter, onPointerLeave } = useHover()
   const meta = getCategory(category)
   const displayLabel = label || meta.label
   const rating = latest && getRating ? getRating(latest) : null
@@ -129,9 +129,7 @@ const TriggerTile = memo(function TriggerTile({
   const hasContent = !!(latest && (rating || summary))
   const isGenerating = loading && job
   const hasProgress = !!(job?.stage || (job?.tools?.length > 0))
-  const isHovered = !_noExpand && hover.isHovered(category)
   const statusColor = rating ? (STATUS_COLOR[rating] || 'var(--text-muted)') : null
-  const isExpandable = !_noExpand
   const cooldownBlocked = !!cooldown?.blocked
   const cooldownLastDate = cooldown?.last_generated_at ? fmtDate(cooldown.last_generated_at) : null
   const cooldownDaysRemaining = cooldown?.days_remaining || 0
@@ -139,9 +137,9 @@ const TriggerTile = memo(function TriggerTile({
 
   return (
     <Tile
-      width={isHovered ? 'half' : (tileProps.width || 'quarter')}
+      width={tileProps.width || 'quarter'}
       category={category}
-      className={`tile-trigger${!hasContent && !loading ? ' tile-trigger-empty' : ''} ${className}`.trim()}
+      className={`tile-trigger${!hasContent && !loading ? ' tile-trigger-empty' : ''}${isHovered ? ' tile-hovered' : ''} ${className}`.trim()}
       watermark
       onRemove={latest && onRemove ? onRemove : undefined}
       onRefresh={latest && onGenerate ? onGenerate : undefined}
@@ -151,8 +149,9 @@ const TriggerTile = memo(function TriggerTile({
         : `Regenerate ${displayLabel}`}
       refreshLoading={loading}
       refreshDisabled={loading}
-      onClick={() => { if (latest && onView) onView(latest) }}
-      {...(isExpandable ? hover.getHoverProps(category) : {})}
+      onClick={latest && onView ? () => onView(latest) : undefined}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
       {...tileProps}
     >
       {!hasContent && !loading ? (

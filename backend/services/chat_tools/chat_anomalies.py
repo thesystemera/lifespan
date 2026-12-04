@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.health_record import MetricSnapshot
-from services.health_utils import format_snapshot_flag_details
+from core.config import get_settings
+from services.metric_anomaly import fetch_anomaly_weeks
+
+settings = get_settings()
 
 ANOMALY_SCHEMAS = [
     {
@@ -39,48 +40,20 @@ ANOMALY_SCHEMAS = [
 
 async def _get_metric_anomalies(args: dict, user_id: str, db: AsyncSession) -> list[dict]:
     timeframe = args.get("timeframe", "6m")
-    min_distance = args.get("min_distance", 0.08)
-    limit = args.get("limit", 10)
+    min_distance = float(args.get("min_distance") or 0.08)
+    limit = max(1, min(int(args.get("limit") or 10), 50))
 
     months = {"3m": 3, "6m": 6, "1y": 12}.get(timeframe, 6)
     cutoff = datetime.now(timezone.utc) - timedelta(days=months * 30)
 
-    total_count = (await db.execute(
-        select(func.count()).where(
-            MetricSnapshot.user_id == user_id,
-            MetricSnapshot.embedding.isnot(None),
-        )
-    )).scalar() or 0
+    total_count, results = await fetch_anomaly_weeks(db, user_id, cutoff, min_distance, limit)
 
-    if total_count < 4:
-        return [{"anomalies": [], "note": f"Need at least 4 weeks of data for baseline. Currently have {total_count}."}]
+    if total_count < settings.ANOMALY_MIN_BASELINE_WEEKS:
+        return [{"anomalies": [], "note": f"Need at least {settings.ANOMALY_MIN_BASELINE_WEEKS} weeks of data for baseline. Currently have {total_count}."}]
 
-    anomalies = await db.execute(
-        select(MetricSnapshot).where(
-            MetricSnapshot.user_id == user_id,
-            MetricSnapshot.distance_from_baseline >= min_distance,
-            MetricSnapshot.week_start >= cutoff,
-        ).order_by(MetricSnapshot.distance_from_baseline.desc()).limit(limit)
-    )
-    rows = anomalies.scalars().all()
-
-    if not rows:
+    if not results:
         return [{"anomalies": [], "timeframe": timeframe, "total_weeks": total_count,
                  "note": "No anomalous weeks detected. All weekly snapshots are within your personal baseline range."}]
-
-    results = []
-    for snap in rows:
-        entry = {
-            "week_start": snap.week_start.strftime("%Y-%m-%d"),
-            "distance": round(snap.distance_from_baseline, 4),
-            "flags": list(snap.flags.keys()) if snap.flags else [],
-            "flag_details": format_snapshot_flag_details(snap.flags),
-            "summary": snap.summary_text,
-        }
-        if snap.similar_to:
-            entry["similar_to_week"] = snap.similar_to.get("week_start")
-            entry["pattern_similarity"] = snap.similar_to.get("similarity")
-        results.append(entry)
 
     return [{
         "anomalies": results,

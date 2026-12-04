@@ -21,17 +21,19 @@ import DashboardLoading from '../design-language/DashboardLoading'
 import UploadProgressList from '../design-language/UploadProgressList'
 import UploadResultsTray from '../design-language/UploadResultsTray'
 import ScorecardCard from '../components/ScorecardCard'
-import BodyCompositionTile from '../design-language/BodyCompositionTile'
-import { LabPanelTile, DocumentCard, NuggetTile, DataSourcesSummary } from '../components/DashboardTiles'
+import BodyCompositionTile, { BODY_COMP_EXPANDED_WIDTH } from '../design-language/BodyCompositionTile'
+import { LAB_PANEL_EXPANDED_WIDTH, LabPanelTile, DocumentCard, NuggetTile, DataSourcesSummary } from '../components/DashboardTiles'
+import { METRIC_EXPANDED_WIDTH } from '../components/MetricTile'
 import UploadResultTile from '../design-language/UploadResultTile'
 import TriggerTile from '../design-language/TriggerTile'
 import useTriggerTile from '../hooks/useTriggerTile'
-import useTileHoverExpansion from '../hooks/useTileHoverExpansion'
+import useHover from '../hooks/useHover'
 import { useLocalStorage } from '../hooks/useLocalStorage'
 
 import { getCategory } from '../design-language/theme'
 import {
   getComparableNorm, getDisplayValue, getDisplayName, getMetricCategory,
+  getLabPanel,
 } from '../utils/metrics'
 import { smoothSMA } from '../utils/chartMath'
 import { spectrumPosition } from '../design-language/NormsIndicator'
@@ -99,6 +101,8 @@ const LOAD_STEPS = [
 ]
 
 const DOCUMENT_MUTATION_SCOPES = ['documents', 'metrics', 'sources', 'scorecard', 'correlation', 'nuggets', 'insights', 'reports']
+const BODY_COMPOSITE = new Set(['weight', 'bmi', 'body_fat_percentage', 'skeletal_muscle_mass', 'body_water', 'bmr', 'visceral_fat', 'height'])
+const HIDDEN_METRICS = new Set(['height'])
 
 function createLoadingSteps(status = 'pending') {
   return LOAD_STEPS.reduce((acc, step) => ({ ...acc, [step.key]: status }), {})
@@ -122,9 +126,21 @@ function sameId(left, right) {
   return left != null && right != null && String(left) === String(right)
 }
 
-function HoverTile({ hover, hoverKey, expanded, children }) {
-  const viewSize = expanded ? 'full' : hover.isHovered(hoverKey) ? 'half' : 'quarter'
-  return children(viewSize, hover.getHoverProps(hoverKey))
+function HoverableTile({ width, children, className = '', ...tileProps }) {
+  const { isHovered, onPointerEnter, onPointerLeave } = useHover()
+  const isMax = width === 'full' || width === 'max'
+  const viewSize = isMax ? 'full' : isHovered ? 'half' : 'quarter'
+  return (
+    <Tile
+      width={width}
+      className={`${className}${isHovered ? ' tile-hovered' : ''}`}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      {...tileProps}
+    >
+      {children(viewSize)}
+    </Tile>
+  )
 }
 
 export default function Dashboard() {
@@ -152,6 +168,8 @@ export default function Dashboard() {
   const { loadResource, updateResource } = useProcessingResources()
   const initialLoadDone = useRef(false)
   const dataPresence = useRef({ metrics: false, documents: false })
+  const knownDocumentIds = useRef(null)
+  const [documentsRevealKey, setDocumentsRevealKey] = useState(0)
   const documentsVersion = useDataVersion('documents')
   const metricsVersion = useDataVersion('metrics')
   const normsVersion = useDataVersion('norms')
@@ -160,7 +178,7 @@ export default function Dashboard() {
   const nuggetsVersion = useDataVersion(['nuggets', 'metrics', 'documents'])
   const insightsVersion = useDataVersion('insights')
   const confirm = useConfirm()
-  const tileHover = useTileHoverExpansion()
+
   const { types: documentTypes, getDocumentType } = useDocumentTypes()
   const normsGenerateRef = useRef(null)
 
@@ -474,28 +492,27 @@ export default function Dashboard() {
   }, [isEntityDeleted, selectedDoc])
 
   useEffect(() => {
-    if (!initialLoadDone.current) return
-    const timer = setTimeout(() => {
-      const el = document.getElementById('section-documents')
-      if (el) {
-        const body = el.querySelector('.accordion-body')
-        if (body?.classList.contains('collapsed')) {
-          el.querySelector('.accordion-header')?.click()
-        }
+    if (loading) {
+      knownDocumentIds.current = null
+      return
+    }
+    const ids = new Set(allDocuments.map((d) => String(d.id)))
+    const known = knownDocumentIds.current
+    knownDocumentIds.current = ids
+    if (known === null) return
+    for (const id of ids) {
+      if (!known.has(id)) {
+        setDocumentsRevealKey((k) => k + 1)
+        return
       }
-    }, 400)
-    return () => clearTimeout(timer)
-  }, [documentsVersion])
+    }
+  }, [allDocuments, loading])
 
   const { uploadState, uploadResults, uploadResultsExiting, getRootProps, getInputProps, isDragActive, openFilePicker } = useDashboardUploads({ mergeDocument })
 
   const toggleTile = (type) => {
     setExpandedTiles((prev) => ({ ...prev, [type]: !prev[type] }))
   }
-
-  const changeSmoothing = (val) => setSmoothWindow(val)
-
-  const changeDateRange = (val) => setDateRange(val)
 
   const { chartData, latestMetrics, historyByType } = useMemo(() => {
     const byType = {}
@@ -559,9 +576,6 @@ export default function Dashboard() {
 
     return { chartData: byType, latestMetrics: latest, historyByType: history }
   }, [metrics, smoothWindow, dateRange])
-
-  const BODY_COMPOSITE = new Set(['weight', 'bmi', 'body_fat_percentage', 'skeletal_muscle_mass', 'body_water', 'bmr', 'visceral_fat', 'height'])
-  const HIDDEN_METRICS = new Set(['height'])
 
   const metricTypes = Object.keys(latestMetrics)
   const catOf = (t) => getMetricCategory(t, latestMetrics[t]?.source)
@@ -646,7 +660,7 @@ export default function Dashboard() {
 
       {uploadResults.length > 0 && (
         <UploadResultsTray exiting={uploadResultsExiting}>
-          <TileGrid minTileWidth="180px" gap="0.5rem" className="tile-grid-compact" orderKey="uploads:results" reorderable flow={false}>
+          <TileGrid minTileWidth="180px" gap="0.5rem" className="tile-grid-compact" orderKey="uploads:results" reorderable>
             {uploadResults.map((result) => (
               <UploadResultTile key={result.id || result.document_id || result._uploadKey || result._fileName} result={result} onView={setSelectedDoc} />
             ))}
@@ -661,194 +675,72 @@ export default function Dashboard() {
       </AccordionSection>
 
       <AccordionSection id="section-metrics" title="Metrics" icon={getCategory('metrics').icon} defaultExpanded={$('section-metrics').hasData} muted={!$('section-metrics').hasData} glowKey={$('section-metrics').glowKey}>
-        {metricTypes.length === 0 && !scorecard?.vitals?.score ? null : (
-          Object.entries(categories).map(([cat, types], catIdx) => {
-            if (types.length === 0 && cat !== 'labs' && !(cat === 'body' && hasWeight)) return null
-            if (cat === 'other' && types.length === 0) return null
-            if (cat === 'labs' && types.length === 0 && (!scorecard?.labs?.marker_count || scorecard.labs.marker_count === 0)) return null
+        {metricTypes.length === 0 && !scorecard?.vitals?.score ? null : (() => {
+          const tiles = []
 
-            let renderItems
+          if (scorecard?.vitals && scorecard.vitals.contributors > 0) tiles.push(<ScorecardCard key="sc-vitals" kind="vitals" data={scorecard.vitals} />)
+          if (nuggets.length > 0) tiles.push(<Tile key="nuggets" width="half" category="other" className="metric-tile nugget-tile"><NuggetTile nuggets={nuggets} /></Tile>)
+
+          Object.entries(categories).forEach(([cat, types]) => {
+            if (types.length === 0 && cat !== 'labs' && !(cat === 'body' && hasWeight)) return
+            if (cat === 'other' && types.length === 0) return
+            if (cat === 'labs' && types.length === 0 && (!scorecard?.labs?.marker_count || scorecard.labs.marker_count === 0)) return
+
+            if (cat === 'body' && hasWeight) {
+              tiles.push(
+                <HoverableTile key="body-comp" width={expandedTiles['body-composition'] ? BODY_COMP_EXPANDED_WIDTH : 'quarter'} category="body" className="metric-tile body-comp-tile" onClick={() => toggleTile('body-composition')}>
+                  {(viewSize) => <BodyCompositionTile weight={latestMetrics['weight']} bmi={latestMetrics['bmi']} bodyFat={latestMetrics['body_fat_percentage']} muscle={latestMetrics['skeletal_muscle_mass']} bodyWater={latestMetrics['body_water']} bmr={latestMetrics['bmr']} visceralFat={latestMetrics['visceral_fat']} height={latestMetrics['height']} isExpanded={!!expandedTiles['body-composition']} viewSize={viewSize} />}
+                </HoverableTile>
+              )
+            }
+
             if (cat === 'labs') {
+              if (scorecard?.labs && scorecard.labs.marker_count > 0) tiles.push(<ScorecardCard key="sc-labs" kind="labs" data={scorecard.labs} />)
               const panelGroups = {}
               types.forEach((type) => {
-                const slug = latestMetrics[type]?.record_metadata?.panel || 'other'
+                const slug = getLabPanel(latestMetrics[type])
                 if (!panelGroups[slug]) panelGroups[slug] = []
-                panelGroups[slug].push({
-                  metricType: type,
-                  metric: latestMetrics[type],
-                  history: historyByType[type],
-                  chartData: chartData[type],
-                })
+                panelGroups[slug].push({ metricType: type, metric: latestMetrics[type], history: historyByType[type], chartData: chartData[type] })
               })
-              renderItems = Object.entries(panelGroups).map(([panelSlug, markers]) => {
-                const tileKey = `panel:${panelSlug}`
-                return (
-                  <HoverTile hover={tileHover} key={tileKey} hoverKey={tileKey} expanded={!!expandedTiles[tileKey]}>
-                    {(viewSize, hoverProps) => (
-                      <Tile
-                        width={viewSize}
-                        category={panelSlug}
-                        className="metric-tile lab-panel-wrap"
-                        watermark
-                        onClick={() => toggleTile(tileKey)}
-                        {...hoverProps}
-                      >
-                        <LabPanelTile
-                          panelSlug={panelSlug}
-                          markers={markers}
-                          viewSize={viewSize}
-                          isExpanded={!!expandedTiles[tileKey]}
-                          norms={norms}
-                        />
-                      </Tile>
-                    )}
-                  </HoverTile>
+              Object.entries(panelGroups).forEach(([panelSlug, markers]) => {
+                tiles.push(
+                  <HoverableTile key={`lab-${panelSlug}`} width={expandedTiles[`panel:${panelSlug}`] ? LAB_PANEL_EXPANDED_WIDTH : 'quarter'} category={panelSlug} className="metric-tile lab-panel-wrap" watermark onClick={() => toggleTile(`panel:${panelSlug}`)}>
+                    {(viewSize) => <LabPanelTile panelSlug={panelSlug} markers={markers} viewSize={viewSize} isExpanded={!!expandedTiles[`panel:${panelSlug}`]} norms={norms} />}
+                  </HoverableTile>
                 )
               })
-            } else {
-              renderItems = types.map((type) => {
+            } else if (cat !== 'body' || !hasWeight || types.length > 0) {
+              types.forEach((type) => {
                 const display = getDisplayValue(latestMetrics[type])
                 const comparableNorm = getComparableNorm(type, display, norms)
                 const spectrumPos = spectrumPosition(display.value, comparableNorm)
                 const n = comparableNorm
                 let spectrumTitle = ''
                 if (n) {
-                  const val = typeof display.value === 'number' ? display.value.toFixed(1) : display.value
-                  const unit = n.unit ? ` ${n.unit}` : ''
-                  spectrumTitle = `Your ${getDisplayName(type)}: ${val}${unit}`
-                  if (n.percentiles?.p50 != null) spectrumTitle += `\nPopulation median: ${n.percentiles.p50}${unit}`
+                  spectrumTitle = `Your ${getDisplayName(type)}: ${typeof display.value === 'number' ? display.value.toFixed(1) : display.value}${n.unit ? ` ${n.unit}` : ''}`
+                  if (n.percentiles?.p50 != null) spectrumTitle += `\nPopulation median: ${n.percentiles.p50}${n.unit ? ` ${n.unit}` : ''}`
                   if (n.optimal_range) spectrumTitle += `\nOptimal range: ${n.optimal_range}`
                   if (n.source) spectrumTitle += `\nSource: ${n.source}`
                 }
-                return (
-                <HoverTile hover={tileHover} key={type} hoverKey={type} expanded={!!expandedTiles[type]}>
-                  {(viewSize, hoverProps) => (
-                    <Tile
-                      width={viewSize}
-                      category={cat}
-                      className="metric-tile"
-                      edgeSpectrum={spectrumPos}
-                      spectrumTitle={spectrumTitle}
-                      onClick={() => toggleTile(type)}
-                      {...hoverProps}
-                    >
-                      <Suspense fallback={null}>
-                        <MetricTile
-                          metricType={type}
-                          metric={latestMetrics[type]}
-                          history={historyByType[type]}
-                          chartData={chartData[type]}
-                          smoothWindow={smoothWindow}
-                          onChangeSmooth={changeSmoothing}
-                          dateRange={dateRange}
-                          onChangeDateRange={changeDateRange}
-                          isExpanded={!!expandedTiles[type]}
-                          viewSize={viewSize}
-                          category={cat}
-                          norm={comparableNorm}
-                          norms={norms}
-                        />
-                      </Suspense>
-                    </Tile>
-                  )}
-                </HoverTile>
-              )})
+                tiles.push(
+                  <HoverableTile key={`met-${type}`} width={expandedTiles[type] ? METRIC_EXPANDED_WIDTH : 'quarter'} category={cat} className="metric-tile" edgeSpectrum={spectrumPos} spectrumTitle={spectrumTitle} onClick={() => toggleTile(type)}>
+                    {(viewSize) => <Suspense fallback={null}><MetricTile metricType={type} metric={latestMetrics[type]} history={historyByType[type]} chartData={chartData[type]} smoothWindow={smoothWindow} onChangeSmooth={setSmoothWindow} dateRange={dateRange} onChangeDateRange={setDateRange} isExpanded={!!expandedTiles[type]} viewSize={viewSize} category={cat} norm={comparableNorm} norms={norms} /></Suspense>}
+                  </HoverableTile>
+                )
+              })
             }
 
-            return (
-              <div className="metric-category" key={cat}>
-                {(() => { const CatIcon = getCategory(cat).icon; return (
-                <h3 className="section-title">
-                  <CatIcon size={20} /> {getCategory(cat).label}
-                </h3>
-                ) })()}
-                <TileGrid minTileWidth="300px" orderKey={`metrics:${cat}`} reorderable>
-                  {catIdx === 0 && scorecard?.vitals && scorecard.vitals.contributors > 0 && (
-                    <Tile width="half" category="body" className="metric-tile scorecard-tile" watermark>
-                      <ScorecardCard kind="vitals" data={scorecard.vitals} />
-                    </Tile>
-                  )}
-                  {catIdx === 0 && nuggets.length > 0 && (
-                    <Tile width="half" category="other" className="metric-tile nugget-tile">
-                      <NuggetTile nuggets={nuggets} />
-                    </Tile>
-                  )}
-                  {cat === 'labs' && scorecard?.labs && scorecard.labs.marker_count > 0 && (
-                    <Tile width="half" category="labs" className="metric-tile scorecard-tile" watermark>
-                      <ScorecardCard kind="labs" data={scorecard.labs} />
-                    </Tile>
-                  )}
-                  {cat === 'body' && hasWeight && (
-                    (() => {
-                      const tileKey = 'body-composition'
-                      return (
-                    <HoverTile hover={tileHover} key={tileKey} hoverKey={tileKey} expanded={!!expandedTiles[tileKey]}>
-                      {(viewSize, hoverProps) => (
-                        <Tile
-                          width={viewSize}
-                          category="body"
-                          className="metric-tile body-comp-tile"
-                          onClick={() => toggleTile(tileKey)}
-                          {...hoverProps}
-                        >
-                          <BodyCompositionTile
-                            weight={latestMetrics['weight']}
-                            bmi={latestMetrics['bmi']}
-                            bodyFat={latestMetrics['body_fat_percentage']}
-                            muscle={latestMetrics['skeletal_muscle_mass']}
-                            bodyWater={latestMetrics['body_water']}
-                            bmr={latestMetrics['bmr']}
-                            visceralFat={latestMetrics['visceral_fat']}
-                            height={latestMetrics['height']}
-                            isExpanded={!!expandedTiles[tileKey]}
-                            viewSize={viewSize}
-                          />
-                        </Tile>
-                      )}
-                    </HoverTile>
-                      )
-                    })()
-                  )}
-                  {renderItems}
-                  {Object.entries(insightTypes).map(([key, meta]) => {
-                    if (meta.dashboard_subsection !== cat) return null
-                    return (
-                      <InsightTriggerTile
-                        key={key}
-                        typeKey={key}
-                        typeMeta={meta}
-                        insightsVersion={insightsVersion}
-                        insightJob={insightJob}
-                        sources={sources}
-                        onView={(run) => setSelectedDoc(insightToDoc(run))}
-                      />
-                    )
-                  })}
-                </TileGrid>
-              </div>
-            )
+            Object.entries(insightTypes).forEach(([key, meta]) => {
+              if (meta.dashboard_subsection !== cat) return
+              tiles.push(<InsightTriggerTile key={`ins-${key}`} typeKey={key} typeMeta={meta} insightsVersion={insightsVersion} insightJob={insightJob} sources={sources} onView={(run) => setSelectedDoc(insightToDoc(run))} />)
+            })
           })
-        )}
-        {metricTypes.length > 0 && Object.keys(insightTypes).length > 0 && (() => {
-          const generalTypes = Object.entries(insightTypes).filter(([, meta]) => meta.dashboard_section === 'metrics' && !meta.dashboard_subsection)
-          if (generalTypes.length === 0) return null
-          return (
-            <TileGrid minTileWidth="300px" gap="0.875rem" style={{ marginTop: '0.5rem' }} orderKey="metrics:insights" reorderable>
-              {generalTypes.map(([key, meta]) => (
-                <InsightTriggerTile
-                  key={key}
-                  typeKey={key}
-                  typeMeta={meta}
-                  insightsVersion={insightsVersion}
-                  insightJob={insightJob}
-                  sources={sources}
-                  onGenerateOverride={key === 'population_norms' ? startNormsChat : undefined}
-                  generateRef={key === 'population_norms' ? normsGenerateRef : undefined}
-                  onView={(run) => setSelectedDoc(insightToDoc(run))}
-                />
-              ))}
-            </TileGrid>
-          )
+
+          Object.entries(insightTypes).filter(([, meta]) => meta.dashboard_section === 'metrics' && !meta.dashboard_subsection).forEach(([key, meta]) => {
+            tiles.push(<InsightTriggerTile key={`ins-gen-${key}`} typeKey={key} typeMeta={meta} insightsVersion={insightsVersion} insightJob={insightJob} sources={sources} onGenerateOverride={key === 'population_norms' ? startNormsChat : undefined} generateRef={key === 'population_norms' ? normsGenerateRef : undefined} onView={(run) => setSelectedDoc(insightToDoc(run))} />)
+          })
+
+          return <TileGrid minTileWidth="300px" orderKey="metrics:all" reorderable hoverable>{tiles}</TileGrid>
         })()}
       </AccordionSection>
 
@@ -900,7 +792,7 @@ export default function Dashboard() {
         </Suspense>
       </AccordionSection>
 
-      <AccordionSection id="section-documents" title="Documents" icon={getCategory('documents').icon} defaultExpanded={$('section-documents').hasData} muted={!$('section-documents').hasData} glowKey={$('section-documents').glowKey}
+      <AccordionSection id="section-documents" title="Documents" icon={getCategory('documents').icon} defaultExpanded={$('section-documents').hasData} muted={!$('section-documents').hasData} glowKey={$('section-documents').glowKey} revealKey={documentsRevealKey}
         actions={
           <div className="doc-section-actions">
             {sources && <DataSourcesSummary sources={sources} kinds={['documents']} documentTypes={documentTypes} />}
@@ -924,6 +816,7 @@ export default function Dashboard() {
             {groupedDocs.map(({ type, docs }) => {
               const meta = getDocumentType(type)
               const isOpen = expandedGroups[type] ?? false
+              const toggleGroup = () => setExpandedGroups((p) => ({ ...p, [type]: !isOpen }))
 
               const delDoc = async (id) => {
                 const ok = await confirm({ message: 'Delete this document?' })
@@ -968,37 +861,44 @@ export default function Dashboard() {
 
               return (
                 <div key={type} className={`doc-group${isOpen ? ' open' : ''}`}>
-                  <div className="doc-group-header" onClick={() => setExpandedGroups((p) => ({ ...p, [type]: !isOpen }))}>
+                  <div
+                    className="doc-group-header"
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isOpen}
+                    onClick={toggleGroup}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        toggleGroup()
+                      }
+                    }}
+                  >
                     {(() => { const DocIcon = meta.icon; return <span className="doc-group-icon"><DocIcon size={16} /></span> })()}
                     <span className="doc-group-name">{meta.label}</span>
                     <SignalBadge tone="meta" category={type} size="sm">{docs.length}</SignalBadge>
                     <span className="doc-group-chevron">{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
                   </div>
                   {isOpen && (
-                    <TileGrid minTileWidth="280px" gap="0.65rem" orderKey={`documents:${type}`} reorderable>
+                    <TileGrid minTileWidth="280px" gap="0.65rem" orderKey={`documents:${type}`} reorderable hoverable>
                       {docs.map((doc) => {
                         const docMutation = getMutationState?.(mutationKey('document', doc.id))
                         const docDeleting = allDocsDeleting || (docMutation?.status === 'pending' && docMutation?.action === 'delete')
                         const docRefreshing = docMutation?.status === 'pending' && docMutation?.action === 'refresh'
                         const pendingLabel = docDeleting ? 'Deleting' : docRefreshing ? 'Rescanning' : ''
                         return (
-                        <HoverTile hover={tileHover} key={doc.id} hoverKey={doc.id} expanded={false}>
-                          {(viewSize, hoverProps) => (
-                            <Tile category={doc.document_type} className="document-card" width={viewSize} watermark
-                              onClick={() => setSelectedDoc(doc)} onRemove={() => delDoc(doc.id)}
-                              onRefresh={() => rescanDoc(doc.id)}
-                              refreshLabel="Rescan document"
-                              refreshTooltip="Rescan document"
-                              refreshLoading={docRefreshing}
-                              refreshDisabled={docRefreshing || docDeleting}
-                              pendingState={pendingLabel}
-                              pendingLabel={pendingLabel}
-                              {...hoverProps}
-                            >
-                              <DocumentCard doc={doc} documentTypes={documentTypes} />
-                            </Tile>
-                          )}
-                        </HoverTile>
+                        <HoverableTile key={doc.id} category={doc.document_type} className="document-card" width="quarter" watermark
+                          onClick={() => setSelectedDoc(doc)} onRemove={() => delDoc(doc.id)}
+                          onRefresh={() => rescanDoc(doc.id)}
+                          refreshLabel="Rescan document"
+                          refreshTooltip="Rescan document"
+                          refreshLoading={docRefreshing}
+                          refreshDisabled={docRefreshing || docDeleting}
+                          pendingState={pendingLabel}
+                          pendingLabel={pendingLabel}
+                        >
+                          {() => <DocumentCard doc={doc} documentTypes={documentTypes} />}
+                        </HoverableTile>
                       )})}
                     </TileGrid>
                   )}

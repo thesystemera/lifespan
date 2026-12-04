@@ -1,6 +1,3 @@
-import asyncio
-import os
-
 from typing import Any
 from uuid import UUID
 
@@ -8,12 +5,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import class_mapper
 
-from core.config import get_settings
 from core.user_time import user_time_context
-from .helpers import TABLE_MODELS, USER_SCOPED_TABLES, _model_to_dict, User
+from models.chat import ChatMessage, Conversation
+from models.user import User
+from .helpers import ADMIN_HIDDEN_COLUMNS, ADMIN_READONLY_COLUMNS, TABLE_MODELS, _model_to_dict
+from services.document_lifecycle import delete_health_document
 from services.health_utils import get_user_demographics, parse_iso_date
-
-settings = get_settings()
 
 SYSTEM_SCHEMAS = [
     {
@@ -80,23 +77,32 @@ async def _describe_table(args: dict, _user_id: str, _db: AsyncSession) -> list[
 
     columns = []
     for col in class_mapper(model).iterate_properties:
-        if hasattr(col, "columns"):
+        if hasattr(col, "columns") and col.key not in ADMIN_HIDDEN_COLUMNS:
             c = col.columns[0]
             col_type = str(c.type)
             columns.append({
                 "name": col.key,
                 "type": col_type,
                 "nullable": c.nullable,
+                "read_only": col.key in ADMIN_READONLY_COLUMNS,
             })
     return columns
+
+def _writable_columns(model: Any) -> set[str]:
+    return {c.key for c in class_mapper(model).column_attrs} - ADMIN_READONLY_COLUMNS
+
+def _owner_clause(model: Any, user_id: str):
+    if model is User:
+        return model.id == user_id
+    if model is ChatMessage:
+        return model.conversation_id.in_(select(Conversation.id).where(Conversation.user_id == user_id))
+    return model.user_id == user_id
 
 async def _resolve_record(table_name: str, record_id: str, user_id: str, db: AsyncSession) -> tuple[Any, Any]:
     model = TABLE_MODELS.get(table_name)
     if not model:
         raise ValueError(f"Unknown table: {table_name}")
-    query = select(model).where(model.id == UUID(record_id))
-    if table_name in USER_SCOPED_TABLES:
-        query = query.where(model.user_id == user_id)
+    query = select(model).where(model.id == UUID(record_id), _owner_clause(model, user_id))
     result = await db.execute(query)
     record = result.scalar_one_or_none()
     if not record:
@@ -111,10 +117,11 @@ async def _update_record(args: dict, user_id: str, db: AsyncSession) -> dict:
     model, record = await _resolve_record(args["table_name"], args["record_id"], user_id, db)
 
     fields = args.get("fields", {})
+    writable = _writable_columns(model)
     applied = []
     skipped = []
     for key, val in fields.items():
-        if not hasattr(record, key):
+        if key not in writable:
             skipped.append(key)
             continue
         col_type = str(getattr(model, key).type) if hasattr(getattr(model, key), "type") else ""
@@ -124,7 +131,7 @@ async def _update_record(args: dict, user_id: str, db: AsyncSession) -> dict:
         applied.append(key)
 
     if not applied:
-        available = [c.key for c in class_mapper(model).iterate_properties if hasattr(c, "columns")]
+        available = sorted(writable)
         return {
             "updated": False,
             "record_id": args["record_id"],
@@ -139,19 +146,17 @@ async def _update_record(args: dict, user_id: str, db: AsyncSession) -> dict:
     result = _model_to_dict(record)
     if skipped:
         result["_skipped_fields"] = skipped
-        result["_note"] = f"Skipped unknown fields: {', '.join(skipped)}. Use admin_records action='describe' to see valid columns."
+        result["_note"] = f"Skipped unknown or read-only fields: {', '.join(skipped)}. Use admin_records action='describe' to see valid columns."
     return result
 
 async def _delete_record(args: dict, user_id: str, db: AsyncSession) -> dict:
+    if args["table_name"] == "users":
+        raise ValueError("Account deletion is only available from Settings, not via admin_records")
     _, record = await _resolve_record(args["table_name"], args["record_id"], user_id, db)
 
     if args["table_name"] == "health_documents":
-        file_path = os.path.join(settings.LOCAL_UPLOAD_DIR, record.file_key)
-        if os.path.exists(file_path):
-            try:
-                await asyncio.to_thread(os.remove, file_path)
-            except (OSError, RuntimeError):
-                pass
+        deleted = await delete_health_document(db, user_id, record)
+        return {"deleted": True, "table": args["table_name"], "record_id": args["record_id"], "projections_deleted": deleted}
 
     await db.delete(record)
     await db.commit()

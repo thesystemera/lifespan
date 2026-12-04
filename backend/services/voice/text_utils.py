@@ -18,6 +18,11 @@ _CODE_BLOCK_RE = re.compile(r'```[\s\S]*?```', re.MULTILINE)
 _IMG_REF_RE = re.compile(r'!\[[^\]]*\]\([^)]*\)')
 _TRAILING_PARTIAL_PROXIMITY_RE = re.compile(r'¦\s*\d*\s*(?:\.\s*\d*)?\s*$')
 _LEADING_PROXIMITY_TAIL_RE = re.compile(r'^\s*(?:\d+\s*)?(?:\.\s*\d+)?\s*¦')
+_TTS_TRANSLITERATION = str.maketrans({
+    '\u2014': ', ', '\u2013': '-', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"',
+    '\u2026': '...', '\u00a0': ' ', '\u00b5': '\u03bc',
+})
+_TTS_SPOKEN_SYMBOLS = frozenset('\u03bc\u00b0\u00a3\u20ac\u00b2')
 
 def strip_visual_markdown(text: str) -> str:
     text = text or ""
@@ -111,15 +116,14 @@ def strip_stray_markup(text: str) -> str:
     text = PROXIMITY_RE.sub(' ', text)
     text = _TRAILING_PARTIAL_PROXIMITY_RE.sub(' ', text)
     text = _LEADING_PROXIMITY_TAIL_RE.sub(' ', text)
-    text = text.encode('ascii', 'ignore').decode('ascii')
-    text = ''.join(ch for ch in text if ord(ch) >= 32 or ch == '\n')
+    text = text.translate(_TTS_TRANSLITERATION)
+    text = ''.join(
+        ch for ch in text
+        if (ch.isascii() and (ord(ch) >= 32 or ch == '\n')) or ch in _TTS_SPOKEN_SYMBOLS
+    )
     text = _drop_trailing_partial_para(text)
-    text = re.sub(r'~[^~$%@\n]*[$%@]', ' ', text)
-    text = re.sub(r'\$[^*$%@\n]*[*%@]', ' ', text)
-    text = re.sub(r'%[^*$%@\n]*[*$@]', ' ', text)
-    text = re.sub(r'@[^*$%@\n]*[*$%]', ' ', text)
-    text = re.sub(r'\*\*|%%|@@|~~|\$\$', ' ', text)
-    text = re.sub(r'\s*\*\s*|\s*%\s*|\s*@\s*|\s*\$\s*|\s*~\s*', ' ', text)
+    text = re.sub(r'\*\*|~~', ' ', text)
+    text = re.sub(r'\s*\*\s*|\s*~\s*', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 

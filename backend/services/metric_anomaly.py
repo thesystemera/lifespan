@@ -2,24 +2,30 @@ import asyncio
 import time
 import numpy as np
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from collections.abc import Coroutine
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Callable
 
 from sqlalchemy import event, select, func
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from core.background import spawn
 from core.config import get_settings
 from db.database import async_session_maker
-from models.health_record import HealthMetric, MetricNorm, MetricSnapshot
+from models.health_record import HealthMetric, MetricSnapshot
 from services import logger
-from services.health_utils import clean_metric_type, get_user_demographics, resolve_age_bracket
+from services.health_utils import compute_flag_valence, fetch_user_norms_by_series, format_snapshot_flag_details
 from services.metric_lens import expand_metric_row, get_series_direction, get_series_embed, get_series_label
+from services.metric_normalizer import fetch_user_timezone, week_start_of
+from services.metric_rows import metric_local_day
 from services.metric_unit_normalizer import convert_unit_with_conversions
 
 settings = get_settings()
 
-_pending_user_counts: dict[str, int] = {}
+_PENDING_METRIC_USERS_KEY = "metric_anomaly_pending_users"
 _last_sweep: dict[str, float] = {}
+_inflight_users: set[str] = set()
 _embedding_model: Any | None = None
 _progress_tracker_cls: Any | None = None
 _make_group_key: Callable[[str, str], str] | None = None
@@ -38,51 +44,96 @@ def set_data_change_emitter(emitter: Callable[..., Any]) -> None:
     global _emit_data_changed
     _emit_data_changed = emitter
 
-def schedule_metric_import_backfill(user_id: str, count: int) -> None:
-    now = time.time()
-    last = _last_sweep.get(user_id, 0)
-    if now - last <= 60:
+def _schedule_user(user_id: str, count: int, now: float) -> None:
+    if user_id in _inflight_users or now - _last_sweep.get(user_id, 0) <= 60:
+        return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
         return
     _last_sweep[user_id] = now
-    try:
-        loop = asyncio.get_running_loop()
-        if count >= 50:
-            loop.create_task(_backfill_user(user_id))
-        else:
-            loop.create_task(_build_snapshot_if_due(user_id))
-    except RuntimeError:
-        pass
+    _inflight_users.add(user_id)
+    job = _backfill_user(user_id) if count >= 50 else _build_snapshot_if_due(user_id)
+    spawn(_release_after(user_id, job), name=f"snapshot_{user_id[:8]}")
 
-@event.listens_for(HealthMetric, "after_insert")
-def _on_metric_inserted(_mapper, _connection, target):
-    uid = str(target.user_id)
-    _pending_user_counts[uid] = _pending_user_counts.get(uid, 0) + 1
+async def _release_after(user_id: str, job: Coroutine[Any, Any, Any]) -> None:
+    try:
+        await job
+    finally:
+        _inflight_users.discard(user_id)
+
+def schedule_metric_import_backfill(user_id: str, count: int) -> None:
+    _schedule_user(user_id, count, time.time())
+
+@event.listens_for(Session, "after_flush")
+def _on_metric_flush(session, _flush_context):
+    for obj in session.new:
+        if isinstance(obj, HealthMetric):
+            counts = session.info.setdefault(_PENDING_METRIC_USERS_KEY, {})
+            uid = str(obj.user_id)
+            counts[uid] = counts.get(uid, 0) + 1
 
 @event.listens_for(Session, "after_commit")
-def _on_metric_commit(_session):
-    if not _pending_user_counts:
+def _on_metric_commit(session):
+    counts = session.info.pop(_PENDING_METRIC_USERS_KEY, None)
+    if not counts:
         return
-    counts = _pending_user_counts.copy()
-    _pending_user_counts.clear()
     now = time.time()
     for uid, count in counts.items():
-        last = _last_sweep.get(uid, 0)
-        if now - last > 60:
-            _last_sweep[uid] = now
-            try:
-                loop = asyncio.get_running_loop()
-                if count >= 50:
-                    loop.create_task(_backfill_user(uid))
-                else:
-                    loop.create_task(_build_snapshot_if_due(uid))
-            except RuntimeError:
-                pass
+        _schedule_user(uid, count, now)
+
+def _week_label(dt: datetime, tz: tzinfo) -> datetime:
+    monday = date.fromisoformat(week_start_of(metric_local_day(dt, tz)))
+    return datetime(monday.year, monday.month, monday.day, tzinfo=timezone.utc)
+
+class _Baseline:
+    def __init__(self) -> None:
+        self._sums: dict[tuple[int, ...], list] = {}
+        self._anomalies: list[tuple[datetime, np.ndarray]] = []
+
+    def add(self, week_start: datetime, raw_embedding: bytes | None, distance: float | None) -> None:
+        if not raw_embedding:
+            return
+        vec = _unit_embedding(np.frombuffer(raw_embedding, dtype=np.float32))
+        if distance is None or distance < settings.ANOMALY_CLEAN_BASELINE_DISTANCE:
+            entry = self._sums.setdefault(vec.shape, [np.zeros(vec.shape, dtype=np.float64), 0])
+            entry[0] += vec
+            entry[1] += 1
+        if distance is not None and distance >= settings.ANOMALY_REPORT_DISTANCE:
+            self._anomalies.append((week_start, vec))
+
+    def distance(self, snap_vec: np.ndarray) -> float | None:
+        entry = self._sums.get(snap_vec.shape)
+        if not entry or entry[1] < settings.ANOMALY_MIN_BASELINE_WEEKS:
+            return None
+        baseline = _unit_embedding(entry[0] / entry[1])
+        return max(0.0, min(2.0, float(1.0 - np.dot(snap_vec, baseline))))
+
+    def similar_anomaly(self, snap_vec: np.ndarray) -> dict | None:
+        best_week = None
+        best_sim = 0.0
+        for week_start, vec in self._anomalies:
+            if vec.shape != snap_vec.shape:
+                continue
+            sim = float(np.dot(snap_vec, vec))
+            if sim > best_sim:
+                best_sim = sim
+                best_week = week_start
+        if best_week and best_sim >= settings.ANOMALY_SIMILARITY_THRESHOLD:
+            return {"week_start": best_week.strftime("%Y-%m-%d"), "similarity": round(best_sim, 4)}
+        return None
+
+async def _snapshot_history(db, user_id: str) -> list[tuple[datetime, bytes | None, float | None]]:
+    result = await db.execute(
+        select(MetricSnapshot.week_start, MetricSnapshot.embedding, MetricSnapshot.distance_from_baseline)
+        .where(MetricSnapshot.user_id == user_id)
+        .order_by(MetricSnapshot.week_start.asc())
+    )
+    return [tuple(row) for row in result.all()]
 
 async def _backfill_user(user_id: str):
-    tracker = _make_tracker(user_id)
+    tracker = None
     try:
-        if tracker:
-            await tracker.started()
         async with async_session_maker() as db:
             result = await db.execute(
                 select(func.min(HealthMetric.recorded_at), func.max(HealthMetric.recorded_at))
@@ -92,17 +143,15 @@ async def _backfill_user(user_id: str):
             if not min_date:
                 return
 
-            existing = await db.execute(
-                select(MetricSnapshot.week_start).where(MetricSnapshot.user_id == user_id)
-            )
-            existing_weeks = {row[0] for row in existing.all()}
+            tz = await fetch_user_timezone(db, user_id)
+            history = await _snapshot_history(db, user_id)
+            existing_weeks = {row[0] for row in history}
 
-            week = min_date.replace(hour=0, minute=0, second=0, microsecond=0)
-            week -= timedelta(days=week.weekday())
-            end = max_date.replace(hour=0, minute=0, second=0, microsecond=0)
+            week = _week_label(min_date, tz)
+            end = min(_week_label(max_date, tz) + timedelta(days=7), _week_label(datetime.now(timezone.utc), tz))
 
             pending_weeks = []
-            while week <= end:
+            while week < end:
                 if week not in existing_weeks:
                     pending_weeks.append(week)
                 week += timedelta(days=7)
@@ -110,13 +159,24 @@ async def _backfill_user(user_id: str):
             if not pending_weeks:
                 return
 
+            tracker = _make_tracker(user_id)
+            if tracker:
+                await tracker.started()
+            norms = await fetch_user_norms_by_series(db, user_id)
+            baseline = _Baseline()
+            cursor = 0
             total = len(pending_weeks)
             built = 0
-            for week_start in pending_weeks:
+            for index, week_start in enumerate(pending_weeks):
                 if tracker:
-                    await tracker.stage("Building baselines", percent=round(built / total * 100))
-                await _build_week(user_id, week_start, db)
-                built += 1
+                    await tracker.stage("Building baselines", percent=round(index / total * 100))
+                while cursor < len(history) and history[cursor][0] < week_start:
+                    baseline.add(*history[cursor])
+                    cursor += 1
+                snapshot = await _build_week(user_id, week_start, db, norms, tz, baseline)
+                if snapshot:
+                    built += 1
+                    baseline.add(*snapshot)
 
             if tracker:
                 await tracker.completed({
@@ -124,10 +184,11 @@ async def _backfill_user(user_id: str):
                     "message": f"Built {built} weekly metric snapshots for anomaly detection.",
                 })
             await _emit_snapshot_refresh(user_id, built)
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, SQLAlchemyError) as e:
+        logger.exception("Snapshot backfill failed for user %s", user_id[:8])
         if tracker:
             try:
-                await tracker.failed("Baseline build encountered an error")
+                await tracker.failed(f"Baseline build encountered an error: {e}")
             except (OSError, RuntimeError):
                 pass
 
@@ -181,30 +242,46 @@ async def _build_snapshot_if_due(user_id: str):
                 )
             )
             last_week = last.scalar_one_or_none()
-            now = datetime.now(timezone.utc)
-            week_start = now - timedelta(days=now.weekday() + 7)
-            week_start = week_start.replace(hour=0, minute=0, second=0, microsecond=0)
+            tz = await fetch_user_timezone(db, user_id)
+            week_start = _week_label(datetime.now(timezone.utc), tz) - timedelta(days=7)
 
             if last_week and last_week >= week_start:
                 return
 
-            await _build_week(user_id, week_start, db)
-            await _emit_snapshot_refresh(user_id, 1)
-    except (OSError, ValueError, RuntimeError):
-        pass
+            baseline = _Baseline()
+            for row in await _snapshot_history(db, user_id):
+                if row[0] < week_start:
+                    baseline.add(*row)
+            norms = await fetch_user_norms_by_series(db, user_id)
+            if await _build_week(user_id, week_start, db, norms, tz, baseline):
+                await _emit_snapshot_refresh(user_id, 1)
+    except (OSError, ValueError, RuntimeError, SQLAlchemyError):
+        logger.exception("Weekly snapshot build failed for user %s", user_id[:8])
 
-async def _build_week(user_id: str, week_start: datetime, db):
+async def _build_week(
+    user_id: str,
+    week_start: datetime,
+    db,
+    norms: dict[str, dict],
+    tz: tzinfo,
+    baseline: _Baseline,
+) -> tuple[datetime, bytes | None, float | None] | None:
+    first_day = week_start.strftime("%Y-%m-%d")
+    end_day = (week_start + timedelta(days=7)).strftime("%Y-%m-%d")
     week_metrics = await db.execute(
         select(HealthMetric).where(
             HealthMetric.user_id == user_id,
-            HealthMetric.recorded_at >= week_start,
-            HealthMetric.recorded_at < week_start + timedelta(days=7),
+            HealthMetric.recorded_at >= week_start - timedelta(days=1),
+            HealthMetric.recorded_at < week_start + timedelta(days=8),
         )
     )
-    rows = week_metrics.scalars().all()
+    rows = [
+        row for row in week_metrics.scalars().all()
+        if first_day <= metric_local_day(row.recorded_at, tz) < end_day
+    ]
 
     if len(rows) < 14:
-        return
+        return None
 
     by_type: dict[str, list[float]] = defaultdict(list)
     unit_by_type: dict[str, str] = {}
@@ -220,14 +297,15 @@ async def _build_week(user_id: str, week_start: datetime, db):
 
     active_types = sorted(by_type.keys())
     embed_types = [k for k in active_types if get_series_embed(k)]
-    norm_context = await _load_norm_context(user_id, active_types, db)
     sentences = []
     flags = {}
+    agg_by_type: dict[str, dict] = {}
     for mt in active_types:
         vals = by_type[mt]
         agg = _compute_aggregates(vals)
         if mt in embed_types:
             sentences.append(_narrate_fallback(mt, agg))
+            agg_by_type[mt] = agg
         trend = agg.get("trend")
         if mt in embed_types and trend is not None and abs(trend) > settings.ANOMALY_FLAG_TREND_THRESHOLD:
             movement = "rise" if trend > 0 else "decline"
@@ -236,66 +314,68 @@ async def _build_week(user_id: str, week_start: datetime, db):
                 movement,
                 agg,
                 unit_by_type.get(mt),
-                norm_context.get(mt),
+                norms.get(mt),
             )
 
     if not sentences:
-        return
+        return None
 
     summary = "Weekly metrics. " + ". ".join(sentences) + "."
 
     embedding = await _encode_summary(summary)
 
-    prior = await db.execute(
-        select(MetricSnapshot).where(
-            MetricSnapshot.user_id == user_id,
-            MetricSnapshot.embedding.isnot(None),
-            MetricSnapshot.week_start < week_start,
-        ).order_by(MetricSnapshot.week_start.asc())
-    )
-    prior_snaps = prior.scalars().all()
-
     distance = None
     similar_to = None
     if embedding is not None:
         snap_vec = _unit_embedding(embedding)
-        clean_baseline = [
-            s for s in prior_snaps
-            if s.distance_from_baseline is None
-            or s.distance_from_baseline < settings.ANOMALY_CLEAN_BASELINE_DISTANCE
-        ]
-        baseline_embeddings = [
-            vec for s in clean_baseline
-            if (vec := _embedding_from_bytes(s.embedding, snap_vec.shape)) is not None
-        ]
+        distance = baseline.distance(snap_vec)
+        if distance is not None and distance >= settings.ANOMALY_REPORT_DISTANCE:
+            similar_to = baseline.similar_anomaly(snap_vec)
 
-        if len(baseline_embeddings) >= settings.ANOMALY_MIN_BASELINE_WEEKS:
-            baseline = np.mean(baseline_embeddings, axis=0)
-            baseline_norm = _unit_embedding(baseline)
-            distance = float(1.0 - np.dot(snap_vec, baseline_norm))
-            distance = max(0.0, min(2.0, distance))
+    if distance is not None and distance >= settings.ANOMALY_REPORT_DISTANCE and not flags:
+        movers = sorted(
+            (
+                (mt, agg)
+                for mt, agg in agg_by_type.items()
+                if agg.get("trend") is not None
+            ),
+            key=lambda item: abs(item[1]["trend"]),
+            reverse=True,
+        )[:2]
+        for mt, agg in movers:
+            movement = "rise" if agg["trend"] > 0 else "decline"
+            flags[f"{mt}_{movement}"] = _build_flag_detail(
+                mt,
+                movement,
+                agg,
+                unit_by_type.get(mt),
+                norms.get(mt),
+            )
 
-            if distance >= settings.ANOMALY_REPORT_DISTANCE:
-                similar_to = _find_similar_prior_anomaly(snap_vec, prior_snaps)
-
+    embedding_bytes = embedding.astype(np.float32).tobytes() if embedding is not None else None
     snap = MetricSnapshot(
         user_id=user_id,
         week_start=week_start,
         summary_text=summary,
         metric_types=active_types,
-        embedding=embedding.astype(np.float32).tobytes() if embedding is not None else None,
+        embedding=embedding_bytes,
         distance_from_baseline=distance,
         flags=flags or None,
         similar_to=similar_to,
     )
     db.add(snap)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return None
 
     if distance is not None and distance >= settings.ANOMALY_REPORT_DISTANCE:
         logger.anomaly("user=%s week=%s distance=%.4f flags=%s similar=%s",
                     user_id[:8], week_start.strftime("%Y-%m-%d"), distance,
                     list(flags.keys())[:3] if flags else [],
                     similar_to["week_start"] if similar_to else None)
+    return week_start, embedding_bytes, distance
 
 async def _encode_summary(summary: str):
     if not _embedding_model:
@@ -346,85 +426,6 @@ def _interpret_movement(movement: str, direction: str) -> str:
         return "concerning" if movement == "rise" else "improving"
     return "changed"
 
-def _find_similar_prior_anomaly(snap_vec: np.ndarray, prior_snaps: list[MetricSnapshot]) -> dict | None:
-    best_match = None
-    best_sim = 0.0
-    for prior in prior_snaps:
-        if (
-            prior.distance_from_baseline is None
-            or prior.distance_from_baseline < settings.ANOMALY_REPORT_DISTANCE
-        ):
-            continue
-        prior_vec = _embedding_from_bytes(prior.embedding, snap_vec.shape)
-        if prior_vec is None:
-            continue
-        sim = float(np.dot(snap_vec, prior_vec))
-        if sim > best_sim:
-            best_sim = sim
-            best_match = prior
-    if best_match and best_sim >= settings.ANOMALY_SIMILARITY_THRESHOLD:
-        return {
-            "week_start": best_match.week_start.strftime("%Y-%m-%d"),
-            "similarity": round(best_sim, 4),
-        }
-    return None
-
-async def _load_norm_context(user_id: str, metric_types: list[str], db) -> dict[str, dict]:
-    if not metric_types:
-        return {}
-
-    demographics = await get_user_demographics(db, user_id)
-    age = demographics["age"]
-    sex = demographics["sex"]
-    bracket = resolve_age_bracket(age) if age else None
-    rows = await _query_norm_rows(metric_types, bracket, sex, db)
-    context = _match_norm_rows(metric_types, rows)
-
-    missing = [mt for mt in metric_types if mt not in context]
-    if missing and (bracket or sex):
-        broader_rows = await _query_norm_rows(missing, None, None, db)
-        context.update(_match_norm_rows(missing, broader_rows))
-
-    return context
-
-async def _query_norm_rows(
-    metric_types: list[str],
-    bracket: str | None,
-    sex: str | None,
-    db,
-) -> list[MetricNorm]:
-    query = select(MetricNorm)
-    if bracket:
-        query = query.where(MetricNorm.age_bracket == bracket)
-    if sex:
-        query = query.where(MetricNorm.sex == sex)
-    rows = (await db.execute(query)).scalars().all()
-    keys = set(metric_types)
-    return [
-        row for row in rows
-        if row.metric_type in keys
-        or any(clean_metric_type(alias) in keys for alias in (row.aliases or []))
-    ]
-
-def _match_norm_rows(metric_types: list[str], rows: list[MetricNorm]) -> dict[str, dict]:
-    matched = {}
-    keys = set(metric_types)
-    for row in rows:
-        candidates = {clean_metric_type(row.metric_type)}
-        candidates.update(clean_metric_type(alias) for alias in (row.aliases or []))
-        for key in candidates & keys:
-            if key not in matched:
-                matched[key] = {
-                    "metric_type": row.metric_type,
-                    "percentiles": row.percentiles,
-                    "optimal_range": row.optimal_range,
-                    "unit": row.unit,
-                    "source": row.source,
-                    "direction": row.direction or get_series_direction(key),
-                    "conversions": row.conversions or None,
-                }
-    return matched
-
 def _population_percentile(value: float | None, metric_unit: str | None, norm: dict) -> float | None:
     if value is None:
         return None
@@ -472,14 +473,6 @@ def _unit_embedding(raw: Any) -> np.ndarray:
         return arr
     return arr / norm
 
-def _embedding_from_bytes(raw: bytes | None, shape: tuple[int, ...]) -> np.ndarray | None:
-    if not raw:
-        return None
-    arr = np.frombuffer(raw, dtype=np.float32)
-    if arr.shape != shape:
-        return None
-    return _unit_embedding(arr)
-
 def _compute_aggregates(vals: list[float]) -> dict:
     arr = np.array(vals, dtype=np.float32)
     mean = float(np.mean(arr))
@@ -490,3 +483,42 @@ def _compute_aggregates(vals: list[float]) -> dict:
         slope, _ = np.polyfit(x, arr, 1)
         trend = float(slope / abs(mean))
     return {"mean": mean, "std": std, "trend": trend, "count": len(arr)}
+async def fetch_anomaly_weeks(
+    db,
+    user_id: str,
+    cutoff: datetime,
+    min_distance: float,
+    limit: int,
+) -> tuple[int, list[dict]]:
+    total = (await db.execute(
+        select(func.count()).where(
+            MetricSnapshot.user_id == user_id,
+            MetricSnapshot.embedding.isnot(None),
+        )
+    )).scalar() or 0
+    if total < settings.ANOMALY_MIN_BASELINE_WEEKS:
+        return total, []
+
+    rows = (await db.execute(
+        select(MetricSnapshot).where(
+            MetricSnapshot.user_id == user_id,
+            MetricSnapshot.distance_from_baseline >= min_distance,
+            MetricSnapshot.week_start >= cutoff,
+        ).order_by(MetricSnapshot.distance_from_baseline.desc()).limit(limit)
+    )).scalars().all()
+
+    weeks = []
+    for snap in rows:
+        entry = {
+            "week_start": snap.week_start.strftime("%Y-%m-%d"),
+            "distance": round(snap.distance_from_baseline, 4),
+            "flags": list(snap.flags.keys()) if snap.flags else [],
+            "flag_details": format_snapshot_flag_details(snap.flags),
+            "summary": snap.summary_text,
+            "valence": compute_flag_valence(snap.flags),
+        }
+        if snap.similar_to:
+            entry["similar_to_week"] = snap.similar_to.get("week_start")
+            entry["pattern_similarity"] = snap.similar_to.get("similarity")
+        weeks.append(entry)
+    return total, weeks

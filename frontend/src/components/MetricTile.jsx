@@ -3,13 +3,13 @@ import {
   LineChart, Line, XAxis, YAxis, CartesianGrid,
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, Tooltip,
 } from 'recharts'
-import { Moon, HeartPulse, Activity, Footprints, Flame, Zap, Maximize2 } from 'lucide-react'
-import { createCSSInjector, CHART, CHART_MARGIN, CHART_TICK, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS, dateRangeLabel, SLEEP_COLORS, HR_COLORS, VITALITY_COLORS } from '../design-language/theme'
+import { Moon, HeartPulse, Activity, Footprints, Flame, Zap, Maximize2, CalendarDays, Spline } from 'lucide-react'
+import { createCSSInjector, CHART, CHART_MARGIN, CHART_TICK, SMOOTH_OPTIONS, DATE_RANGE_OPTIONS, dateRangeLabel, SLEEP_COLORS, HR_COLORS, VITALITY_COLORS, NORM_COLORS } from '../design-language/theme'
 import { ANIM, DURATION, initMotion } from '../design-language/motion'
 import DlTooltip from '../design-language/Tooltip'
-import ChipSelector from '../design-language/ChipSelector'
+import StepSelector from '../design-language/StepSelector'
 import SignalBadge from '../design-language/SignalBadge'
-import { chartTooltipProps, ChartViewport, StaleDataHint } from '../design-language/ChartShell'
+import { chartTooltipProps, ChartViewport, StaleDataHint, timeXAxisProps } from '../design-language/ChartShell'
 import { CompositionBar, RangeBar } from '../design-language/CompositionBar'
 import HealthGauge from '../design-language/HealthGauge'
 import NightDetailModal from '../design-language/NightDetailModal'
@@ -17,7 +17,7 @@ import { NormLegend, expandDomainForNorm, expandDomainForSeriesNorms, renderNorm
 import {
   CHART_SERIES_COLORS, getDisplayValue, getDisplayName, computeTrend, formatDetailValue, MULTI_LINE_CONFIG,
 } from '../utils/metrics'
-import { getDomain, fmtAxisNumber, fmtChartDate, niceXTicks, niceDomain, niceTicks } from '../utils/chartMath'
+import { getDomain, fmtAxisNumber, fmtChartDate, niceDomain, niceTicks } from '../utils/chartMath'
 
 const SECTION_ICONS = {
   sleep_daily: Moon,
@@ -63,9 +63,9 @@ const CSS =`
 .metric-section .norm-chart-legend{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;margin:-.35rem 0 .65rem;font-size:.62rem;color:var(--text-secondary);font-weight:650}
 .norm-legend-item{display:inline-flex;align-items:center;gap:.28rem;white-space:nowrap}
 .norm-legend-item span{width:18px;height:7px;border-radius:2px;border:1px solid currentColor;display:inline-block}
-.norm-legend-item.optimal{color:#86efac}
-.norm-legend-item.optimal span{background:rgba(34,197,94,.34)}
-.norm-legend-item.median{color:#fbbf24}
+.norm-legend-item.optimal{color:${NORM_COLORS.optimalLegend}}
+.norm-legend-item.optimal span{background:color-mix(in srgb,${NORM_COLORS.optimalFill} 34%,transparent)}
+.norm-legend-item.median{color:${NORM_COLORS.populationLine}}
 .norm-legend-item.median span{height:0;border-top:2px dashed currentColor;background:transparent}
 .metric-section .stat-strip{display:flex;flex-wrap:wrap;gap:.55rem 1.1rem;margin-top:.65rem;padding-top:.6rem;border-top:1px dashed color-mix(in srgb, var(--text-muted) 22%, transparent)}
 .metric-footer{border-top:var(--mt-divider);padding:.45rem var(--mt-pad);display:flex;justify-content:flex-end;gap:.7rem;flex-wrap:wrap}
@@ -250,12 +250,8 @@ function lastPointDate(data) {
 function commonXAxis(data) {
   return {
     dataKey: 'date',
-    tick: CHART_TICK,
-    interval: niceXTicks(data, 6),
-    tickFormatter: fmtChartDate,
-    tickMargin: 8,
-    minTickGap: 18,
     padding: { left: 10, right: 14 },
+    ...timeXAxisProps(data),
   }
 }
 
@@ -308,7 +304,7 @@ function SleepTimeline({ timeline, onExpand }) {
                 style={{
                   left: `${leftPct}%`,
                   width: `${Math.max(widthPct, 0.2)}%`,
-                  background: SLEEP_COLORS[seg.s] || '#444',
+                  background: SLEEP_COLORS[seg.s] || 'var(--text-muted)',
                   bottom: `${y * 22}%`,
                   height: '24%',
                 }}
@@ -390,8 +386,8 @@ const ExpandedSleep = memo(function ExpandedSleep({ data, chartKey, smoothWindow
         </div>
       </div>
       <div className="metric-footer">
-        <ChipSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} />
-        <ChipSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} />
+        <StepSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} icon={CalendarDays} />
+        <StepSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} icon={Spline} />
       </div>
     </>
   )
@@ -444,8 +440,8 @@ const ExpandedHR = memo(function ExpandedHR({ data, smoothWindow, onChangeSmooth
         </div>
       </div>
       <div className="metric-footer">
-        <ChipSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} />
-        <ChipSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} />
+        <StepSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} icon={CalendarDays} />
+        <StepSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} icon={Spline} />
       </div>
     </>
   )
@@ -494,8 +490,8 @@ const ExpandedVitality = memo(function ExpandedVitality({ data, smoothWindow, on
         </div>
       </div>
       <div className="metric-footer">
-        <ChipSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} />
-        <ChipSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} />
+        <StepSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} icon={CalendarDays} />
+        <StepSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} icon={Spline} />
       </div>
     </>
   )
@@ -540,8 +536,8 @@ const ExpandedSteps = memo(function ExpandedSteps({ data, smoothWindow, onChange
         </div>
       </div>
       <div className="metric-footer">
-        <ChipSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} />
-        <ChipSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} />
+        <StepSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} icon={CalendarDays} />
+        <StepSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} icon={Spline} />
       </div>
     </>
   )
@@ -631,8 +627,8 @@ const GenericExpanded = memo(function GenericExpanded({ data, metricType, smooth
         )}
       </div>
       <div className="metric-footer">
-        <ChipSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} />
-        <ChipSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} />
+        <StepSelector options={DATE_RANGE_OPTIONS} value={dateRange} onChange={onChangeDateRange} icon={CalendarDays} />
+        <StepSelector options={SMOOTH_OPTIONS} value={smoothWindow} onChange={onChangeSmooth} icon={Spline} />
       </div>
     </>
   )
@@ -825,3 +821,4 @@ const MetricTile = memo(function MetricTile({ metricType, metric, history, chart
 })
 
 export default MetricTile
+export const METRIC_EXPANDED_WIDTH = 'max'

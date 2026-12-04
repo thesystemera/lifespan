@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,22 +16,17 @@ from services.integration_helpers import (
     disconnect_integration_for_user,
     get_user_integration,
     integration_status,
+    oauth_browser_binding,
 )
 
 router = APIRouter(prefix="/integrations/calendar", tags=["calendar"])
 
 @router.get("/connect")
-async def calendar_connect(current_user: User = Depends(get_current_user)):
-    settings = get_settings()
-    auth_url, _ = google_oauth.get_authorization_url(
-        CALENDAR_SCOPES,
-        state=google_oauth.state_for_provider("calendar", current_user.id),
-        redirect_uri=settings.CALENDAR_REDIRECT_URI,
-    )
-    return {"authorization_url": auth_url}
+async def calendar_connect(response: Response, current_user: User = Depends(get_current_user)):
+    return google_oauth.start_authorization("calendar", CALENDAR_SCOPES, get_settings().CALENDAR_REDIRECT_URI, current_user.id, response)
 
 @router.get("/callback")
-async def calendar_callback(code: str, state: str, db: AsyncSession = Depends(get_db)):
+async def calendar_callback(request: Request, code: str, state: str, db: AsyncSession = Depends(get_db)):
     return await google_oauth.handle_callback(
         db,
         provider="calendar",
@@ -39,6 +34,7 @@ async def calendar_callback(code: str, state: str, db: AsyncSession = Depends(ge
         redirect_uri=get_settings().CALENDAR_REDIRECT_URI,
         code=code,
         state=state,
+        binding=oauth_browser_binding(request, "calendar"),
         error_prefix="Calendar OAuth failed",
     )
 
@@ -74,7 +70,7 @@ async def calendar_sync(
     if not integration or not integration.access_token_encrypted:
         raise HTTPException(status_code=400, detail="Calendar integration not found")
 
-    access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integration, CALENDAR_SCOPES)
+    access_token, refresh_token = await google_oauth.fresh_tokens_or_409(db, integration, CALENDAR_SCOPES)
 
     sync_result = await start_integrations_calendar_sync(str(current_user.id), access_token, refresh_token, db, str(integration.id))
     return {"status": "ok", **sync_result}

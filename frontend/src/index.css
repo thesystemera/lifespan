@@ -28,6 +28,7 @@
   --info-text: #93c5fd;
 
   --radius-sm: 10px;
+  --radius-md: 12px;
   --radius: 14px;
   --radius-lg: 18px;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.03);
@@ -661,11 +662,6 @@ label {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.lab-panel .lab-marker-pctile {
-  font-size: 0.65rem;
-  font-weight: 600;
-  margin-left: 0.3rem;
-}
 .lab-panel .lab-marker-unit {
   color: var(--text-muted);
   font-weight: 400;
@@ -726,8 +722,6 @@ label {
 }
 
 .hometer { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0.9rem; }
-.hometer-header { width: 100%; display: flex; justify-content: center; }
-.hometer-header h4 { font-size: 0.85rem; display: flex; align-items: center; gap: 0.35rem; }
 .hometer-detail-section { width: 100%; margin-top: 0.35rem; }
 .hometer-detail-section h5 {
   font-size: 0.7rem;
@@ -799,50 +793,15 @@ label {
   .metric-tile .tile-number { animation: none; }
 }
 
-.metric-tile .tile-detail-row {
-  padding: 0 1rem 0.5rem;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem 0.75rem;
-}
-
-.metric-tile .tile-detail-chip {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-}
-.metric-tile .tile-detail-chip strong {
-  color: var(--text-secondary);
-  font-weight: 600;
-}
-
 .metric-tile .tile-chart {
   padding: 0 0.75rem 0.75rem 0.75rem;
   animation: ls-slide-down 0.25s ease;
-}
-.metric-tile .tile-legend {
-  display: flex;
-  gap: 0.75rem;
-  margin-top: 0.4rem;
-  flex-wrap: wrap;
-  padding: 0 0.25rem;
-}
-.metric-tile .legend-item {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-}
-.metric-tile .legend-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
 }
 /* Tile tooltip */
 .tile-tooltip {
   position: fixed;
   z-index: 100;
-  background: #1e293b;
+  background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 0.5rem 0.75rem;
@@ -927,6 +886,10 @@ label {
 .doc-group-header:hover {
   background: rgba(255,255,255,0.025);
 }
+.doc-group-header:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .doc-group-icon {
   width: 1.8rem;
   height: 1.8rem;
@@ -938,7 +901,7 @@ label {
 }
 .doc-group-name {
   font-size: 0.85rem;
-  color: #e2e8f0;
+  color: var(--text);
   font-weight: 500;
   flex: 1;
 }
@@ -996,7 +959,7 @@ label {
 .md-table td {
   padding: 0.35rem 0.6rem;
   border-bottom: 1px solid rgba(255,255,255,0.04);
-  color: #cbd5e1;
+  color: var(--text-secondary);
 }
 .md-table tr:last-child td {
   border-bottom: 0;
@@ -1214,6 +1177,7 @@ label {
 }
 .conv-date { font-size: 0.75rem; color: var(--text-muted); }
 .chat-main { flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.chat-load-older { align-self: center; margin: 0.25rem auto 0.75rem; font-size: 0.8rem; }
 .chat-messages {
   flex: 1;
   overflow-y: auto;
@@ -1616,7 +1580,7 @@ label {
 }
 .chat-mic-btn.active { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
 .chat-mic-btn.recording { background: rgba(239, 68, 68, 0.15); border-color: var(--danger); color: var(--danger); animation: ls-pulse 1.5s ease infinite; }
-.chat-mic-btn.connecting { border-color: var(--warning); color: var(--warning); animation: pulse 1s ease infinite; }
+.chat-mic-btn.connecting { border-color: var(--warning); color: var(--warning); animation: ls-pulse 1s ease infinite; }
 .chat-mic-btn.enabled { background: var(--accent-dim); }
 .chat-mic-btn.error { border-color: var(--danger); color: var(--danger); }
 .chat-send-btn {
@@ -1790,27 +1754,6 @@ label {
   line-height: 1.45;
   color: var(--text-secondary);
 }
-.context-raw {
-  margin-top: 0.25rem;
-}
-.context-raw summary {
-  justify-content: flex-start;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-}
-.context-raw pre {
-  margin: 0.4rem 0 0;
-  padding: 0.5rem;
-  max-height: 12rem;
-  overflow: auto;
-  border-radius: var(--radius-sm);
-  background: rgba(2, 6, 23, 0.28);
-  color: var(--text-secondary);
-  font-size: 0.7rem;
-  line-height: 1.35;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .context-source {
   flex: 0 0 auto;
   color: var(--text-muted);
@@ -1892,7 +1835,7 @@ label {
   background: rgba(30, 40, 65, 0.5);
   border: 1px solid var(--border);
   backdrop-filter: blur(8px);
-  animation: fadeIn 0.16s ease;
+  animation: ls-fade-in 0.16s ease;
 }
 .stream-text-segment {
   min-width: 0;
@@ -2122,8 +2065,11 @@ label {
   transition: left 0.36s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.36s ease;
 }
 .chat-fullscreen-overlay.scratchpad-open {
-  left: min(460px, 92vw);
+  left: min(var(--scratchpad-width, 460px), 92vw);
   box-shadow: -18px 0 42px rgba(0,0,0,0.28);
+}
+.sp-resizing .chat-fullscreen-overlay {
+  transition: none;
 }
 /* Embedded components (inside accordions) */
 .insights-embedded .page-header,
@@ -2133,73 +2079,6 @@ label {
 .integrations-embedded { padding-top: 0.25rem; }
 .integrations-embedded h1 { display: none; }
 
-/* Metric category within accordion */
-.metric-category { margin-bottom: 1.5rem; }
-.metric-category:last-child { margin-bottom: 0; }
-
-/* ── Health Correlation ─────────────────────────────────────────────── */
-.correlation-controls {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 0.5rem;
-}
-
-.correlation-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem 0.75rem;
-  justify-content: center;
-  margin-top: 0.75rem;
-}
-
-.correlation-legend label {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  cursor: pointer;
-  user-select: none;
-  padding: 0.2rem 0.5rem;
-  border-radius: 6px;
-  border: 1px solid rgba(255,255,255,0.05);
-  background: rgba(255,255,255,0.02);
-  transition: var(--transition);
-}
-.correlation-legend label:has(input:checked) {
-  color: var(--text);
-  background: rgba(255,255,255,0.08);
-  border-color: rgba(255,255,255,0.12);
-}
-.correlation-legend label input { display: none; }
-
-.toggle-dot {
-  width: 7px; height: 7px;
-  border-radius: 50%;
-  background: var(--dot-color, var(--accent));
-  flex-shrink: 0;
-}
-
-.correlation-chart-container {
-  background: var(--surface);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255,255,255,0.06);
-  border-radius: var(--radius);
-  padding: 1rem 1rem 0.5rem;
-}
-
-/* ── Legend trays ──────────────────────────────────────────────────── */
-.legend-tray {
-  margin-top: 0.35rem;
-  padding: 0.4rem 0.6rem;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.02);
-}
-.legend-tray .correlation-legend {
-  margin: 0;
-}
 
 /* ── Rug tooltip (floating over chart) ─────────────────────────────── */
 .rug-tooltip {
@@ -2238,7 +2117,7 @@ label {
 }
 .rug-tooltip-detail {
   font-size: 0.78rem;
-  color: #e2e8f0;
+  color: var(--text);
   line-height: 1.4;
   margin-top: 0.05rem;
 }
@@ -2316,7 +2195,6 @@ label {
   .chat-fab,
   .sp-fab,
   .page-header,
-  .run-selector,
   .alert,
   .generating-indicator,
   .empty-state { display: none !important; }

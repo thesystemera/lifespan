@@ -1,8 +1,8 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.document import HealthDocument
@@ -24,9 +24,9 @@ class CooldownStatus:
         d["last_generated_at"] = self.last_generated_at.isoformat() if self.last_generated_at else None
         return d
 
-async def _latest_insight(db: AsyncSession, user_id: str, type_key: str) -> HealthDocument | None:
+async def _latest_insight(db: AsyncSession, user_id: str, type_key: str) -> tuple[Any, datetime | None] | None:
     result = await db.execute(
-        select(HealthDocument)
+        select(HealthDocument.id, HealthDocument.recorded_at)
         .where(
             HealthDocument.user_id == user_id,
             HealthDocument.document_type == "analysis_insight",
@@ -35,11 +35,39 @@ async def _latest_insight(db: AsyncSession, user_id: str, type_key: str) -> Heal
         .order_by(HealthDocument.recorded_at.desc())
         .limit(1)
     )
-    return result.scalar_one_or_none()
+    return result.first()
 
-async def _latest_report(db: AsyncSession, user_id: str, type_key: str) -> HealthReport | None:
+def insight_type_of(extracted_data: dict | None) -> str:
+    return (extracted_data or {}).get("_insight_type") or "full"
+
+async def latest_insights_by_type(db: AsyncSession, user_id) -> list[HealthDocument]:
+    type_key = literal_column("insight_type_key")
+    result = await db.execute(
+        select(
+            HealthDocument,
+            func.coalesce(HealthDocument.extracted_data["_insight_type"].astext, "full").label("insight_type_key"),
+        )
+        .where(
+            HealthDocument.user_id == user_id,
+            HealthDocument.document_type == "analysis_insight",
+        )
+        .distinct(type_key)
+        .order_by(type_key, HealthDocument.recorded_at.desc())
+    )
+    return [row[0] for row in result.all()]
+
+async def latest_reports_by_type(db: AsyncSession, user_id) -> list[HealthReport]:
     result = await db.execute(
         select(HealthReport)
+        .where(HealthReport.user_id == user_id)
+        .distinct(HealthReport.report_type)
+        .order_by(HealthReport.report_type, HealthReport.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+async def _latest_report(db: AsyncSession, user_id: str, type_key: str) -> tuple[Any, datetime | None] | None:
+    result = await db.execute(
+        select(HealthReport.id, HealthReport.created_at)
         .where(
             HealthReport.user_id == user_id,
             HealthReport.report_type == type_key,
@@ -47,7 +75,7 @@ async def _latest_report(db: AsyncSession, user_id: str, type_key: str) -> Healt
         .order_by(HealthReport.created_at.desc())
         .limit(1)
     )
-    return result.scalar_one_or_none()
+    return result.first()
 
 async def check_cooldown(
     db: AsyncSession,
@@ -64,14 +92,12 @@ async def check_cooldown(
 
     if kind == "insight":
         row = await _latest_insight(db, user_id, type_key)
-        last_at = row.recorded_at if row else None
-        last_id = str(row.id) if row else None
     elif kind == "report":
         row = await _latest_report(db, user_id, type_key)
-        last_at = row.created_at if row else None
-        last_id = str(row.id) if row else None
     else:
         raise ValueError(f"Unknown kind: {kind}")
+    last_id = str(row[0]) if row else None
+    last_at = row[1] if row else None
 
     if not last_at:
         return CooldownStatus(

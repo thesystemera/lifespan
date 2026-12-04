@@ -1,9 +1,10 @@
 import { ReferenceArea, ReferenceLine } from 'recharts'
+import { NORM_COLORS } from './theme'
 
-const POPULATION_FILL = '#f59e0b'
-const OPTIMAL_FILL = '#22c55e'
-const POPULATION_LINE = '#fbbf24'
-const OPTIMAL_LINE = '#4ade80'
+const POPULATION_FILL = NORM_COLORS.populationFill
+const OPTIMAL_FILL = NORM_COLORS.optimalFill
+const POPULATION_LINE = NORM_COLORS.populationLine
+const OPTIMAL_LINE = NORM_COLORS.optimalLine
 
 function optimalBounds(norm) {
   if (!norm) return null

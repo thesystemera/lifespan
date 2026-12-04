@@ -12,12 +12,13 @@ from services.procurement import (
     RANKING_MODES,
     find_best_value_product,
     get_product_detail,
+    get_provider,
     list_saved_recommendations,
-    locale_from_user,
     next_best_purchase_options,
     remove_saved_recommendation,
+    resolve_enabled_providers,
     save_recommendation,
-    search_products,
+    search_products_multi,
 )
 from services.research_service import find_canonical
 from services.tracked_entity import resolve_entity_identity
@@ -26,14 +27,14 @@ PROCUREMENT_SCHEMAS = [
     {
         "name": "query_procurement",
         "cost": "medium",
-        "description": "Read Lifespan's cached iHerb product/value layer. Use this for best-value supplement purchases, replacement products for stack items, low-supply next purchases, a single product's full detail, and listing saved purchase picks. The tool returns parsed/cached product facts and ranked candidates; never invent products, prices, doses, serving counts, stock, ratings, or availability beyond this output. For supplement identity, it uses the existing supplement research/suggest cascade and stack canonical keys rather than a separate canonical system. To add or remove a saved purchase pick, use manage_procurement.",
+        "description": "Read Lifespan's cached product/value layer for the user's selected store (one active provider: iHerb, Vitacost, Myprotein or Chemist Warehouse). Use this for best-value supplement purchases, replacement products for stack items, low-supply next purchases, a single product's full detail, and listing saved purchase picks. The tool returns parsed/cached product facts and ranked candidates; never invent products, prices, doses, serving counts, stock, ratings, or availability beyond this output. For supplement identity, it uses the existing supplement research/suggest cascade and stack canonical keys rather than a separate canonical system. To add or remove a saved purchase pick, use manage_procurement.",
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
                     "enum": ["search_products", "product_detail", "best_product", "replacement_product", "next_purchases", "saved_recommendations"],
-                    "description": "search_products searches the cached/scraped iHerb product cache by raw query. product_detail fetches one product's full cached detail (description, full price, raw facts) by provider_product_id. best_product ranks iHerb candidates for a supplement or chemical form. replacement_product uses an existing stack item as defaults. next_purchases ranks active stack items and includes low-supply context. saved_recommendations lists saved future purchase picks."
+                    "description": "search_products searches the cached/scraped product cache of the user's selected store by raw query. product_detail fetches one product's full cached detail (description, full price, raw facts) by provider_product_id. best_product ranks store candidates for a supplement or chemical form. replacement_product uses an existing stack item as defaults. next_purchases ranks active stack items and includes low-supply context. saved_recommendations lists saved future purchase picks."
                 },
                 "query": {
                     "type": "string",
@@ -49,7 +50,7 @@ PROCUREMENT_SCHEMAS = [
                 },
                 "provider_product_id": {
                     "type": "string",
-                    "description": "Cached iHerb product ID for product_detail."
+                    "description": "Cached provider product ID for product_detail."
                 },
                 "form": {
                     "type": "string",
@@ -62,7 +63,7 @@ PROCUREMENT_SCHEMAS = [
                 "ranking_mode": {
                     "type": "string",
                     "enum": list(RANKING_MODES),
-                    "description": "Ranking lens. overall is Lifespan's primary blend of relevance, price per active amount, review confidence, and dose fit. best_value prioritises price per gram/active amount. best_reviewed prioritises Bayesian review score and confidence. lowest_price is the simple iHerb-style sticker-price sort. relevance prioritises label match."
+                    "description": "Ranking lens. overall is Lifespan's primary blend of relevance, price per active amount, review confidence, and dose fit. best_value prioritises price per gram/active amount. best_reviewed prioritises Bayesian review score and confidence. lowest_price is the simple sticker-price sort. relevance prioritises label match."
                 },
                 "locale": {
                     "type": "string",
@@ -91,7 +92,7 @@ PROCUREMENT_SCHEMAS = [
     {
         "name": "manage_procurement",
         "cost": "low",
-        "description": "Add or remove a saved purchase pick on the user's procurement panel. Use action='save' to add a cached iHerb product to the panel (it must already exist in the procurement cache - find it first with query_procurement). Use action='remove' to delete a saved pick by its recommendation id from query_procurement action='saved_recommendations'. This is the shopping-cart equivalent for the purchase shortlist; saving the same product again updates the existing pick rather than duplicating it.",
+        "description": "Add or remove a saved purchase pick on the user's procurement panel. Use action='save' to add a cached product from the user's selected store to the panel (it must already exist in the procurement cache - find it first with query_procurement). Use action='remove' to delete a saved pick by its recommendation id from query_procurement action='saved_recommendations'. This is the shopping-cart equivalent for the purchase shortlist; saving the same product again updates the existing pick rather than duplicating it.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -102,7 +103,7 @@ PROCUREMENT_SCHEMAS = [
                 },
                 "provider_product_id": {
                     "type": "string",
-                    "description": "Cached iHerb product ID to save when action is save."
+                    "description": "Cached provider product ID to save when action is save."
                 },
                 "supplement_name": {
                     "type": "string",
@@ -133,17 +134,19 @@ PROCUREMENT_SCHEMAS = [
 async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict:
     action = args["action"]
     user = await _get_user(user_id, db)
-    locale = locale_from_user(user, args.get("locale"))
+    enabled = await resolve_enabled_providers(db, user, args.get("locale"))
+    locale = enabled["locale"]
+    providers = enabled["enabled"]
     if action == "search_products":
         query = (args.get("query") or "").strip()
         if len(query) < 2:
             raise ValueError("query is required for search_products")
-        return await search_products(db, query, locale, refresh=bool(args.get("refresh")), allow_fetch=not bool(args.get("cached_only")))
+        return await search_products_multi(db, query, locale, providers, refresh=bool(args.get("refresh")), allow_fetch=not bool(args.get("cached_only")))
     if action == "product_detail":
         provider_product_id = (args.get("provider_product_id") or "").strip()
         if not provider_product_id:
             raise ValueError("provider_product_id is required for product_detail")
-        return await get_product_detail(db, provider_product_id, locale, refresh=bool(args.get("refresh")))
+        return await get_product_detail(db, provider_product_id, locale, refresh=bool(args.get("refresh")), provider=get_provider(providers[0]))
     if action == "saved_recommendations":
         return await list_saved_recommendations(db, user_id, locale=locale)
     if action == "next_purchases":
@@ -151,6 +154,7 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
             db,
             user,
             locale=locale,
+            providers=providers,
             refresh=bool(args.get("refresh")),
             limit=_limit(args.get("limit"), 12, 1, 25),
             ranking_mode=args.get("ranking_mode") or "overall",
@@ -172,6 +176,7 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
         result = await find_best_value_product(
             db,
             criteria,
+            providers=providers,
             refresh=bool(args.get("refresh")),
             allow_fetch=not bool(args.get("cached_only")),
             limit=_limit(args.get("limit"), 8, 1, 20),
@@ -197,6 +202,7 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
                 ranking_mode=args.get("ranking_mode") or "overall",
                 locale=locale,
             ),
+            providers=providers,
             refresh=bool(args.get("refresh")),
             allow_fetch=not bool(args.get("cached_only")),
             limit=_limit(args.get("limit"), 8, 1, 20),
@@ -210,9 +216,9 @@ async def _query_procurement(args: dict, user_id: str, db: AsyncSession) -> dict
 async def _manage_procurement(args: dict, user_id: str, db: AsyncSession) -> dict:
     action = args["action"]
     user = await _get_user(user_id, db)
-    locale = locale_from_user(user, args.get("locale"))
+    enabled = await resolve_enabled_providers(db, user, args.get("locale"))
     if action == "save":
-        return await _save_explicit_recommendation(args, user_id, locale, db)
+        return await _save_explicit_recommendation(args, user_id, enabled["locale"], enabled["enabled"][0], db)
     if action == "remove":
         recommendation_id = (args.get("recommendation_id") or "").strip()
         if not recommendation_id:
@@ -276,6 +282,7 @@ async def _save_top_candidate(result: dict, user_id: str, locale: str, db: Async
         db,
         user_id=user_id,
         provider_product_id=product["provider_product_id"],
+        provider=product["provider"],
         locale=locale,
         item_name=criteria.get("item_name") or criteria.get("canonical_name") or product.get("title"),
         canonical_name=criteria.get("canonical_name"),
@@ -300,6 +307,7 @@ async def _save_top_purchase_recommendations(result: dict, user_id: str, locale:
             db,
             user_id=user_id,
             provider_product_id=product["provider_product_id"],
+            provider=product["provider"],
             locale=locale,
             item_name=item.get("item_name") or product.get("title"),
             canonical_name=item.get("canonical_name"),
@@ -313,7 +321,7 @@ async def _save_top_purchase_recommendations(result: dict, user_id: str, locale:
         await emit_data_changed(user_id, {"procurement"})
     return saved
 
-async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, db: AsyncSession) -> dict:
+async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, provider: str, db: AsyncSession) -> dict:
     product_id = (args.get("provider_product_id") or "").strip()
     supplement_name = (args.get("supplement_name") or "").strip()
     if not product_id or not supplement_name:
@@ -323,6 +331,7 @@ async def _save_explicit_recommendation(args: dict, user_id: str, locale: str, d
         db,
         user_id=user_id,
         provider_product_id=product_id,
+        provider=provider,
         locale=locale,
         item_name=supplement_name,
         canonical_name=identity["canonical_name"],

@@ -120,8 +120,14 @@ async def execute_tool(
 ) -> dict[str, Any]:
     done_with = _extract_done_with(arguments)
     handler_args = _handler_args(arguments)
+    handler = _TOOL_HANDLERS.get(name)
+    if handler is None:
+        logger.tool("Tool '%s' is not registered", name)
+        out_unknown: dict[str, Any] = {"tool": name, "status": "error", "error": f"Unknown tool: {name}"}
+        if done_with:
+            out_unknown["_done_with"] = done_with
+        return out_unknown
     try:
-        handler = _TOOL_HANDLERS[name]
         result = await handler(handler_args, user_id, db)
         result = await asyncio.to_thread(_sanitize, result)
         _log_toolraw(name, result)
@@ -145,6 +151,8 @@ async def execute_tool(
     ) as e:
         logger.tool("Tool '%s' crashed: %s", name, str(e))
         logger.exception("Tool '%s' failed", name)
+        if isinstance(e, SQLAlchemyError):
+            await db.rollback()
         out_err: dict[str, Any] = {"tool": name, "status": "error", "error": str(e)}
         if done_with:
             out_err["_done_with"] = done_with

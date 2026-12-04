@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { Ruler, Droplets, Zap, Activity } from 'lucide-react'
 import { CompositionBar } from './CompositionBar'
 import SignalBadge from './SignalBadge'
-import { createCSSInjector } from './theme'
+import { BODY_COMP_COLORS, createCSSInjector } from './theme'
 
 const CSS = `
 
@@ -62,11 +62,11 @@ export default function BodyCompositionTile({ weight, bmi, bodyFat, muscle, body
     const muscleMass = muscleKg ?? null
     const waterMass = waterL ?? null
     const accounted = (fatMass || 0) + (muscleMass || 0) + (waterMass || 0)
-    if (fatMass && fatMass > 0) segs.push({ key: 'fat', label: 'Fat', value: fatMass, color: '#f59e0b' })
-    if (muscleMass && muscleMass > 0) segs.push({ key: 'muscle', label: 'Muscle', value: muscleMass, color: '#ef4444' })
-    if (waterMass && waterMass > 0) segs.push({ key: 'water', label: 'Water', value: waterMass, color: '#3b82f6' })
+    if (fatMass && fatMass > 0) segs.push({ key: 'fat', label: 'Fat', value: fatMass, color: BODY_COMP_COLORS.fat })
+    if (muscleMass && muscleMass > 0) segs.push({ key: 'muscle', label: 'Muscle', value: muscleMass, color: BODY_COMP_COLORS.muscle })
+    if (waterMass && waterMass > 0) segs.push({ key: 'water', label: 'Water', value: waterMass, color: BODY_COMP_COLORS.water })
     const other = weightVal - accounted
-    if (other > 0.5 && segs.length > 0) segs.push({ key: 'other', label: 'Other', value: Math.round(other * 10) / 10, color: '#6366f1' })
+    if (other > 0.5 && segs.length > 0) segs.push({ key: 'other', label: 'Other', value: Math.round(other * 10) / 10, color: BODY_COMP_COLORS.other })
     return segs.length > 0 ? segs : null
   }, [weightVal, fatPct, muscleKg, waterL])
 
@@ -145,3 +145,5 @@ export default function BodyCompositionTile({ weight, bmi, bodyFat, muscle, body
     </div>
   )
 }
+
+export const BODY_COMP_EXPANDED_WIDTH = 'full'

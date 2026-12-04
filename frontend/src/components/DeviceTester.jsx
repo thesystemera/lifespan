@@ -3,10 +3,9 @@ import { logger } from '../services/logger'
 
 export default function DeviceTester({ deviceId, type = 'mic' }) {
   const [isTesting, setIsTesting] = useState(false)
-  const [level, setLevel] = useState(0)
   const audioContextRef = useRef(null)
   const sourceRef = useRef(null)
-  const analyserRef = useRef(null)
+  const fillRef = useRef(null)
   const rafRef = useRef(null)
   const timeoutRef = useRef(null)
 
@@ -29,12 +28,11 @@ export default function DeviceTester({ deviceId, type = 'mic' }) {
       sourceRef.current = null
     }
     if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-      audioContextRef.current.close()
+      audioContextRef.current.close().catch(() => {})
     }
     audioContextRef.current = null
-    analyserRef.current = null
+    if (fillRef.current) fillRef.current.style.width = '0%'
     setIsTesting(false)
-    setLevel(0)
   }, [])
 
   const startTest = useCallback(async () => {
@@ -50,19 +48,22 @@ export default function DeviceTester({ deviceId, type = 'mic' }) {
 
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 256
-      analyserRef.current = analyser
       const dataArray = new Uint8Array(analyser.frequencyBinCount)
 
       if (type === 'mic') {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: deviceId ? { deviceId: { exact: deviceId } } : true
         })
-        const source = ctx.createMediaStreamSource(stream)
-        source.connect(analyser)
+        if (audioContextRef.current !== ctx) {
+          stream.getTracks().forEach(t => t.stop())
+          return
+        }
         sourceRef.current = { mediaStream: stream }
+        ctx.createMediaStreamSource(stream).connect(analyser)
       } else {
         if (deviceId && typeof ctx.setSinkId === 'function') {
           await ctx.setSinkId(deviceId)
+          if (audioContextRef.current !== ctx) return
         }
         const osc = ctx.createOscillator()
         const gain = ctx.createGain()
@@ -77,13 +78,12 @@ export default function DeviceTester({ deviceId, type = 'mic' }) {
       }
 
       const updateLevel = () => {
-        if (!analyserRef.current) return
-        analyserRef.current.getByteFrequencyData(dataArray)
+        analyser.getByteFrequencyData(dataArray)
         let peak = 0
         for (let i = 0; i < dataArray.length; i++) {
           if (dataArray[i] > peak) peak = dataArray[i]
         }
-        setLevel(Math.min(100, (peak / 255) * 100))
+        if (fillRef.current) fillRef.current.style.width = `${Math.min(100, (peak / 255) * 100)}%`
         rafRef.current = requestAnimationFrame(updateLevel)
       }
       updateLevel()
@@ -101,9 +101,10 @@ export default function DeviceTester({ deviceId, type = 'mic' }) {
     <div className="device-tester">
       <div className="device-tester-bar">
         <div
+          ref={fillRef}
           className="device-tester-fill"
           style={{
-            width: `${level}%`,
+            width: '0%',
             opacity: isTesting ? 1 : 0.3,
           }}
         />

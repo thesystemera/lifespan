@@ -1,9 +1,12 @@
-﻿from datetime import datetime, timedelta
+﻿import asyncio
+from datetime import datetime, timedelta
 
+from google.auth.exceptions import GoogleAuthError
+from google.oauth2.credentials import Credentials
+from googleapiclient.errors import HttpError
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.security import decrypt_token
 from models.document import HealthDocument
 from models.integration import CalendarEventArchive, DriveSearchProfile, EmailArchive
 from services import google_oauth
@@ -179,34 +182,37 @@ async def _gmail_live_search(args: dict, user_id: str, db: AsyncSession) -> dict
     if not integration or not integration.access_token_encrypted:
         return {"error": "Gmail not connected. Please connect Gmail in Integrations first."}
 
-    query = args["query"].strip()
+    query = (args.get("query") or "").strip()
     if not query:
         raise ValueError("query is required")
 
     max_results = min(args.get("max_results", 10) or 10, 30)
-    access_token, _ = await google_oauth.refresh_integration_credentials(db, integration, GMAIL_SCOPES)
-    gmail = GmailClient(access_token)
+    access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integration, GMAIL_SCOPES)
+    creds = google_oauth.credentials_from_tokens(access_token, refresh_token, GMAIL_SCOPES)
+    try:
+        results = await asyncio.to_thread(_gmail_preview, creds, query, max_results)
+    except (HttpError, GoogleAuthError) as e:
+        raise RuntimeError(f"Gmail search failed: {e}") from e
+    return {"mode": "search", "query": query, "results": results, "total": len(results)}
 
+def _gmail_preview(creds: Credentials, query: str, max_results: int) -> list[dict]:
+    gmail = GmailClient(creds)
     messages, _ = gmail.search_messages(query, max_results=max_results)
-    if not messages:
-        return {"mode": "search", "query": query, "results": [], "total": 0}
-
     results = []
     for msg in messages:
         try:
             meta = gmail.get_message_metadata(msg["id"])
-            headers = {h["name"].lower(): h["value"] for h in meta.get("payload", {}).get("headers", [])}
-            results.append({
-                "message_id": msg["id"],
-                "thread_id": msg.get("threadId"),
-                "from": headers.get("from", "(unknown)"),
-                "subject": headers.get("subject", "(no subject)"),
-                "date": headers.get("date", ""),
-            })
-        except (ValueError, KeyError, OSError):
+        except HttpError:
             continue
-
-    return {"mode": "search", "query": query, "results": results, "total": len(results)}
+        headers = {h["name"].lower(): h["value"] for h in meta.get("payload", {}).get("headers", [])}
+        results.append({
+            "message_id": msg["id"],
+            "thread_id": msg.get("threadId"),
+            "from": headers.get("from", "(unknown)"),
+            "subject": headers.get("subject", "(no subject)"),
+            "date": headers.get("date", ""),
+        })
+    return results
 
 async def _drive_search(args: dict, user_id: str, db: AsyncSession) -> dict:
     integration = await active_integration(db, user_id, "drive")
@@ -380,7 +386,7 @@ async def _sync_drive(args: dict, user_id: str, db: AsyncSession) -> dict:
     await db.commit()
 
     access_token, refresh_token = await google_oauth.refresh_integration_credentials(db, integration, DRIVE_SCOPES)
-    sync_result = await start_integrations_drive_sync(user_id, access_token, refresh_token, db)
+    sync_result = await start_integrations_drive_sync(user_id, access_token, refresh_token, db, str(integration.id))
     return {"mode": "sync", "provider": "drive", "profiles_created": len(new_profiles), **sync_result}
 
 async def _sync_calendar(_args: dict, user_id: str, db: AsyncSession) -> dict:
@@ -392,20 +398,21 @@ async def _sync_calendar(_args: dict, user_id: str, db: AsyncSession) -> dict:
     sync_result = await start_integrations_calendar_sync(user_id, access_token, refresh_token, db, str(integration.id))
     return {"mode": "sync", "provider": "calendar", **sync_result}
 
+_WEARABLE_SYNCS = {
+    "fitbit": start_integrations_fitbit_sync,
+    "oura": start_integrations_oura_sync,
+    "withings": start_integrations_withings_sync,
+}
+
 async def _sync_wearable(provider: str, user_id: str, db: AsyncSession) -> dict:
     integration = await active_integration(db, user_id, provider)
     if not integration or not integration.access_token_encrypted:
         return {"error": f"{provider.title()} not connected. Please connect {provider.title()} in Integrations first."}
 
-    access_token = decrypt_token(integration.access_token_encrypted)
-    refresh_token = decrypt_token(integration.refresh_token_encrypted) if integration.refresh_token_encrypted else None
-    if provider == "fitbit":
-        return start_integrations_fitbit_sync(user_id, access_token, refresh_token or "", db)
-    if provider == "oura":
-        return start_integrations_oura_sync(user_id, access_token, db)
-    if provider == "withings":
-        return start_integrations_withings_sync(user_id, access_token, db)
-    raise ValueError("Unknown wearable provider")
+    starter = _WEARABLE_SYNCS.get(provider)
+    if starter is None:
+        raise ValueError("Unknown wearable provider")
+    return starter(user_id, str(integration.id))
 
 async def _integrations_gmail(args: dict, user_id: str, db: AsyncSession) -> dict | list[dict]:
     action = args["action"]

@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import api from '../services/api'
 import { logger } from '../services/logger'
 import { createCSSInjector, getCategoryColor } from './theme'
 import SignalBadge from './SignalBadge'
+import { ANIM, DURATION, initMotion } from './motion'
 
 const CSS = `
 .autocomplete-wrap{position:relative;flex:1;min-width:140px}
 .autocomplete-wrap input{width:100%;box-sizing:border-box}
-.autocomplete-spinner{position:absolute;right:.6rem;top:50%;transform:translateY(-50%);width:12px;height:12px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:ls-spin .6s linear infinite}
-.autocomplete-dropdown{position:fixed;margin-top:0;background:var(--surface);border:1px solid var(--border-visible);border-radius:var(--radius-md);box-shadow:0 12px 32px rgba(0,0,0,.42);z-index:10000;max-height:min(420px,calc(100vh - var(--autocomplete-top,0px) - 12px));overflow-y:auto;animation:ls-slide-down .12s ease}
+.autocomplete-spinner{position:absolute;right:.6rem;top:50%;transform:translateY(-50%);width:12px;height:12px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:${ANIM.spin} .6s linear infinite}
+.autocomplete-dropdown{position:fixed;margin-top:0;background:var(--surface);border:1px solid var(--border-visible);border-radius:var(--radius-md);box-shadow:0 12px 32px rgba(0,0,0,.42);z-index:10000;max-height:min(420px,calc(100vh - var(--autocomplete-top,0px) - 12px));overflow-y:auto;animation:${ANIM.slideDown} ${DURATION.quick}ms ease}
 .autocomplete-item{padding:.6rem .75rem;cursor:pointer;border-bottom:1px solid var(--border);border-left:3px solid transparent;transition:background .1s,border-left-color .15s}
 .autocomplete-item:last-child{border-bottom:none}
 .autocomplete-item.has-rating{background:color-mix(in srgb,var(--item-rating) 8%,transparent)}
@@ -35,6 +36,8 @@ export default function AutocompleteInput({
   className = '',
 }) {
   inject()
+  initMotion()
+  const listboxId = useId()
   const [query, setQuery] = useState(value || '')
   const [suggestions, setSuggestions] = useState([])
   const [isOpen, setIsOpen] = useState(false)
@@ -212,12 +215,15 @@ export default function AutocompleteInput({
   }, [])
 
   const dropdown = isOpen && suggestions.length > 0 && dropdownStyle ? createPortal(
-    <div className="autocomplete-dropdown" ref={dropdownRef} style={dropdownStyle}>
+    <div className="autocomplete-dropdown" ref={dropdownRef} style={dropdownStyle} id={listboxId} role="listbox">
       {suggestions.map((s, idx) => {
         const ratingColor = s.scientific_rating ? getCategoryColor('rating_' + s.scientific_rating.toLowerCase()) : null
         return (
           <div
             key={`${s.canonical}-${idx}`}
+            id={`${listboxId}-${idx}`}
+            role="option"
+            aria-selected={idx === activeIdx}
             className={`autocomplete-item ${idx === activeIdx ? 'active' : ''} ${ratingColor ? 'has-rating' : ''}`}
             style={ratingColor ? {
               '--item-rating': ratingColor,
@@ -270,6 +276,11 @@ export default function AutocompleteInput({
         onFocus={handleFocus}
         required={required}
         autoComplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={!!dropdown}
+        aria-controls={dropdown ? listboxId : undefined}
+        aria-activedescendant={dropdown && activeIdx >= 0 ? `${listboxId}-${activeIdx}` : undefined}
       />
       {loading && <span className="autocomplete-spinner" />}
       {dropdown}

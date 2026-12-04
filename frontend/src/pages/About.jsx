@@ -48,6 +48,7 @@ export default function About({ embedded }) {
   const [md, setMd] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -70,7 +71,7 @@ export default function About({ embedded }) {
         }
       })
     return () => { cancelled = true }
-  }, [active])
+  }, [active, reloadKey])
 
   const content = (
     <div className="about-page">
@@ -91,8 +92,8 @@ export default function About({ embedded }) {
 
       <div className="about-doc">
         {loading && <p className="about-empty">Loading...</p>}
-        {error && <p className="about-error">Failed to load document. <button className="topbar-login-btn" onClick={() => setActive(active)} style={{marginLeft:'0.5rem'}}>Retry</button></p>}
-        {!loading && !error && md && <MarkdownRenderer>{md}</MarkdownRenderer>}
+        {error && <p className="about-error">Failed to load document. <button type="button" className="btn-secondary btn-small" onClick={() => setReloadKey((k) => k + 1)} style={{marginLeft:'0.5rem'}}>Retry</button></p>}
+        {!loading && !error && md && <MarkdownRenderer content={md} />}
       </div>
     </div>
   )

@@ -7,12 +7,6 @@ export function provClass(provenance, field) {
   return ''
 }
 
-export function provLabel(provenance, field) {
-  const source = (provenance || {})[field]
-  if (source === 'inferred') return '~'
-  return ''
-}
-
 const BASE_FIELDS = {
   brand: { defaultValue: '', input: 'text', placeholder: 'Brand', blank: true },
   form: { defaultValue: '', input: 'text', placeholder: 'Form', blank: true },

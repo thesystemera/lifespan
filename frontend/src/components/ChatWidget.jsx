@@ -85,6 +85,15 @@ const CSS = `
 .fab-drag-pulse {
   animation: ${ANIM.fabPulse} 1.2s ease-in-out infinite;
 }
+.chat-voice-notice {
+  padding: 6px 12px;
+  margin: 4px 8px;
+  border-radius: 6px;
+  background: var(--warning-surface);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+  font-size: 0.85em;
+}
 @media (prefers-reduced-motion: reduce) {
   .fab-drag-pulse {
     animation: none;
@@ -175,7 +184,6 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
     noKeyboard: true,
   })
 
-  // Auto-expand FAB to panel when files dragged over page
   const [fabDragActive, setFabDragActive] = useState(false)
   useEffect(() => {
     if (mode !== 'fab') return
@@ -205,7 +213,6 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
     }
   }, [mode])
 
-  // Close on Escape
   useEffect(() => {
     function handleKey(e) {
       if (e.key === 'Escape') {
@@ -217,7 +224,6 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
     return () => document.removeEventListener('keydown', handleKey)
   }, [mode])
 
-  // External open-chat event (e.g. from Integrations page)
   useEffect(() => {
     function handleOpenChat(e) {
       const detail = e?.detail || {}
@@ -390,6 +396,12 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
     )
   }
 
+  const voiceNotice = voice.voiceEnabled && !voice.playbackSupported && (
+    <div className="chat-voice-notice" role="status">
+      This browser can&apos;t play streamed voice replies. You can still talk; replies appear as text.
+    </div>
+  )
+
   const chatBody = (
     <>
       <ChatMessages
@@ -399,6 +411,9 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
         messagesEndRef={chat.messagesEndRef}
         onExampleClick={chat.doSend}
         onDocClick={handleDocClick}
+        hasOlder={chat.hasOlderMessages}
+        loadingOlder={chat.loadingOlderMessages}
+        onLoadOlder={chat.loadOlderMessages}
       />
       {voice.voiceError && !voice.voiceConnecting && !voice.voiceReady && (
         <div className="chat-voice-error" role="alert">
@@ -406,6 +421,7 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
           <button type="button" className="chat-voice-error-action" onClick={voice.connectVoice}>Reconnect</button>
         </div>
       )}
+      {voiceNotice}
       {inputBar()}
       {selectedDoc && (
         <DocumentViewer
@@ -440,7 +456,6 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
     />
   )
 
-  // Mobile: portal conversation history + chat into panel slots
   if (mobile) {
     return (
       <>
@@ -475,6 +490,9 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
                 messagesEndRef={chat.messagesEndRef}
                 onExampleClick={chat.doSend}
                 onDocClick={handleDocClick}
+                hasOlder={chat.hasOlderMessages}
+                loadingOlder={chat.loadingOlderMessages}
+                onLoadOlder={chat.loadOlderMessages}
               />
             </div>
             {voice.voiceError && !voice.voiceConnecting && !voice.voiceReady && (
@@ -483,6 +501,7 @@ export default function ChatWidget({ mobile, historyPortal, chatPortal, onSelect
                 <button type="button" className="chat-voice-error-action" onClick={voice.connectVoice}>Reconnect</button>
               </div>
             )}
+            {voiceNotice}
             {inputBar('Ask anything...')}
             {selectedDoc && (
               <DocumentViewer

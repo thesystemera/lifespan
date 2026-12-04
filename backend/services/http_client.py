@@ -9,6 +9,16 @@ from core.config import get_settings
 from services import logger
 
 _RETRYABLE = (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError)
+_MAX_RETRY_AFTER_SECONDS = 60.0
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    raw = response.headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        return min(max(float(raw), 0.0), _MAX_RETRY_AFTER_SECONDS)
+    except ValueError:
+        return None
 
 class RetryingHttpClient:
     log_label = "HTTP"
@@ -29,9 +39,10 @@ class RetryingHttpClient:
             try:
                 return await fn()
             except httpx.HTTPStatusError as e:
-                if e.response.status_code >= 500 and attempt < self._retries:
-                    delay = self._retry_delay * (2 ** attempt)
-                    logger.warning("%s 5xx — retry %d/%d in %.1fs", self.log_label, attempt + 1, self._retries, delay)
+                status = e.response.status_code
+                if (status == 429 or status >= 500) and attempt < self._retries:
+                    delay = _retry_after_seconds(e.response) or self._retry_delay * (2 ** attempt)
+                    logger.warning("%s HTTP %d — retry %d/%d in %.1fs", self.log_label, status, attempt + 1, self._retries, delay)
                     await asyncio.sleep(delay)
                     last_err = e
                     continue

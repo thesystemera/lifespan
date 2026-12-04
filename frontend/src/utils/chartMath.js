@@ -37,19 +37,73 @@ export function fmtAxisNumber(v) {
   return v.toFixed(1)
 }
 
-export function fmtChartDate(d) {
-  if (!d) return ''
+function parseTickDate(d) {
+  if (!d) return null
   const s = String(d)
-  let mo, da
+  let y, mo, da
   const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/)
-  if (iso) { mo = iso[2]; da = iso[3] }
+  if (iso) { y = +iso[1]; mo = +iso[2]; da = +iso[3] }
   else {
     const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/)
-    if (dmy) { mo = dmy[2]; da = dmy[1] }
+    if (dmy) { da = +dmy[1]; mo = +dmy[2]; y = +dmy[3]; if (y < 100) y += 2000 }
   }
-  if (!mo) return s
-  const m = MONTH_SHORT[parseInt(mo, 10) - 1] || mo
-  return `${parseInt(da, 10)} ${m}`
+  if (!mo) return null
+  return { y, mo, da }
+}
+
+export function fmtChartDate(d) {
+  const p = parseTickDate(d)
+  if (!p) return d ? String(d) : ''
+  return `${p.da} ${MONTH_SHORT[p.mo - 1] || p.mo}`
+}
+
+function dayNum(d) {
+  const p = parseTickDate(d)
+  return p ? Date.UTC(p.y || 2000, p.mo - 1, p.da) / 86400000 : null
+}
+
+export function dateSpanDays(data) {
+  if (!data || data.length < 2) return 0
+  const a = dayNum(data[0]?.date ?? data[0])
+  const b = dayNum(data[data.length - 1]?.date ?? data[data.length - 1])
+  return (a == null || b == null) ? 0 : Math.abs(b - a)
+}
+
+export function fmtTimeTick(d, spanDays) {
+  const p = parseTickDate(d)
+  if (!p) return d ? String(d) : ''
+  const mon = MONTH_SHORT[p.mo - 1] || p.mo
+  if (spanDays <= 95) return `${p.da} ${mon}`
+  return p.mo === 1 ? `${mon} ${p.y}` : mon
+}
+
+function monthTicks(data, everyN) {
+  const seen = new Set()
+  const ticks = []
+  for (const row of (data || [])) {
+    const ds = row?.date ?? row
+    const p = parseTickDate(ds)
+    if (!p) continue
+    const key = `${p.y}-${p.mo}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    if ((p.mo - 1) % everyN === 0) ticks.push({ ds, day: p.da })
+  }
+  if (ticks.length > 1 && ticks[0].day > 5) ticks.shift()
+  return ticks.map((t) => t.ds)
+}
+
+export function timeAxisProps(data, { minTickGap = 28 } = {}) {
+  const span = dateSpanDays(data)
+  if (span <= 95) {
+    return { interval: 'preserveStartEnd', minTickGap, tickFormatter: (d) => fmtTimeTick(d, span) }
+  }
+  const everyN = span > 540 ? 3 : 1
+  return {
+    ticks: monthTicks(data, everyN),
+    interval: 0,
+    tickFormatter: (d) => fmtTimeTick(d, span),
+  }
 }
 
 export function niceXTicks(data, count = 6) {
@@ -118,7 +172,7 @@ export function getDomain(data, keys, metricType) {
     min = Math.max(0, min - 5); max = Math.min(100, max + 5)
   } else if (metricType.startsWith('sleep') || metricType === 'sleep') {
     min = Math.max(0, min - pad); max = max + pad
-  } else if (metricType.startsWith('skin_temperature') || metricType.startsWith('respiratory')) {
+  } else if (metricType.startsWith('skin_temperature') || metricType.startsWith('body_temperature') || metricType.startsWith('respiratory')) {
     min = min - pad; max = max + pad
   } else {
     min = Math.max(0, min - pad); max = max + pad

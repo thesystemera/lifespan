@@ -16,7 +16,6 @@ from services.export_parser.wearable_import import (
     extract_zip_member_with_progress,
     metric_date_range,
     persist_metric_rows,
-    write_temp_upload,
 )
 
 _epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -134,43 +133,29 @@ def _local_date_to_iso(days_since_epoch: int) -> str:
 def _epoch_ms_to_iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
 
+def _dated_days(by_day: dict) -> list[tuple[int, list]]:
+    return sorted((day, rows) for day, rows in by_day.items() if day is not None)
+
 class HealthConnectParser(BaseExportParser):
     platform = "health_connect"
-
-    def _find_db(self, path: str) -> str | None:
-        if os.path.isfile(path) and path.lower().endswith(".db"):
-            return path
-        if zipfile.is_zipfile(path):
-            with zipfile.ZipFile(path, "r") as zf:
-                for name in zf.namelist():
-                    if name.lower().endswith(".db"):
-                        return name
-        if os.path.isdir(path):
-            for root, _dirs, files in os.walk(path):
-                for fn in files:
-                    if fn.lower().endswith(".db"):
-                        return os.path.join(root, fn)
-        return None
 
     async def parse(self, path: str, user_id: str, *, emit=None) -> dict:
         stages = []
         is_zip = os.path.isfile(path) and zipfile.is_zipfile(path)
         parse_path = path
         extracted_dir = None
-        extracted_db = None
-        if is_zip:
-            extracted_dir = tempfile.mkdtemp(prefix="health_connect_")
-            extracted_db = await extract_zip_member_with_progress(
-                path,
-                extracted_dir,
-                lambda name: name.lower().endswith(".db"),
-                emit=emit,
-                stages=stages,
-            )
-            parse_path = extracted_db
-        if emit:
-            await emit("opening_db", {})
         try:
+            if is_zip:
+                extracted_dir = tempfile.mkdtemp(prefix="health_connect_")
+                parse_path = await extract_zip_member_with_progress(
+                    path,
+                    extracted_dir,
+                    lambda name: name.lower().endswith(".db"),
+                    emit=emit,
+                    stages=stages,
+                )
+            if emit:
+                await emit("opening_db", {})
             result = await run_cpu_bound(_parse_health_connect_export, parse_path, user_id)
             result["stages"] = stages + result.get("stages", [])
             if emit:
@@ -180,13 +165,8 @@ class HealthConnectParser(BaseExportParser):
                     await emit(stage["stage"], {k: v for k, v in stage.items() if k != "stage"})
             return result
         finally:
-            if extracted_db and os.path.exists(extracted_db):
-                try:
-                    os.remove(extracted_db)
-                except OSError:
-                    pass
             if extracted_dir:
-                shutil.rmtree(extracted_dir, ignore_errors=True)
+                await asyncio.to_thread(shutil.rmtree, extracted_dir, ignore_errors=True)
 
     def _extract_all(self, db_path: str, user_id: str) -> tuple[list[dict], list[dict]]:
         stages = []
@@ -195,10 +175,10 @@ class HealthConnectParser(BaseExportParser):
         stages.append({"stage": "opening_db"})
 
         conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        context = self._load_context(conn)
-
         try:
+            conn.execute("PRAGMA trusted_schema = OFF")
+            conn.row_factory = sqlite3.Row
+            context = self._load_context(conn)
             extractors: list[tuple[str, callable]] = [
                 ("steps_daily", self._extract_steps),
                 ("heart_rate_daily", self._extract_heart_rate_daily),
@@ -223,7 +203,16 @@ class HealthConnectParser(BaseExportParser):
 
             total_extractors = len(extractors)
             for idx, (stage_name, extractor) in enumerate(extractors, 1):
-                records = extractor(conn, context, user_id)
+                try:
+                    records = extractor(conn, context, user_id)
+                except sqlite3.OperationalError as exc:
+                    stages.append({
+                        "stage": "skipped",
+                        "metric_type": stage_name,
+                        "reason": str(exc),
+                        "progress": f"{idx}/{total_extractors}",
+                    })
+                    continue
                 all_records.extend(records)
                 stages.append({
                     "stage": "parsed",
@@ -237,6 +226,7 @@ class HealthConnectParser(BaseExportParser):
         return stages, all_records
 
     def _resolve_db_path(self, path: str) -> str:
+        db_path = None
         if os.path.isfile(path) and path.lower().endswith(".db"):
             db_path = path
         elif zipfile.is_zipfile(path):
@@ -250,9 +240,8 @@ class HealthConnectParser(BaseExportParser):
                 else:
                     continue
                 break
-        else:
+        if db_path is None:
             raise ValueError(f"Cannot resolve Health Connect DB from path: {path}")
-
         return db_path
 
     @staticmethod
@@ -391,7 +380,7 @@ class HealthConnectParser(BaseExportParser):
             by_day[row["local_date"]].append(row)
 
         records = []
-        for local_date, rows in sorted(by_day.items()):
+        for local_date, rows in _dated_days(by_day):
             chosen, strategy = self._choose_daily_source(rows, context, "activity", "total_steps")
             raw_combined = sum(row["total_steps"] for row in rows)
             meta = self._daily_source_meta(rows, chosen, context, strategy, "total_steps")
@@ -428,7 +417,7 @@ class HealthConnectParser(BaseExportParser):
             by_day[row["local_date"]].append(row)
 
         records = []
-        for local_date, rows in sorted(by_day.items()):
+        for local_date, rows in _dated_days(by_day):
             chosen, strategy = self._choose_daily_source(rows, context, "vitals", "readings")
             meta = self._daily_source_meta(rows, chosen, context, strategy, "readings")
             records.append(self._base_record(
@@ -445,6 +434,16 @@ class HealthConnectParser(BaseExportParser):
                 **meta,
             ))
         return records
+
+    def _session_local_date(self, sess: sqlite3.Row) -> int | None:
+        local_date = self._row_get(sess, "local_date")
+        if local_date is not None:
+            return local_date
+        start_ms = self._row_get(sess, "start_time")
+        if start_ms is None:
+            return None
+        offset_s = self._row_get(sess, "start_zone_offset") or 0
+        return int((start_ms / 1000 + offset_s) // 86400)
 
     def _extract_sleep(self, conn: sqlite3.Connection, context: dict[str, Any], user_id: str) -> list[dict]:
         cursor = conn.cursor()
@@ -463,11 +462,11 @@ class HealthConnectParser(BaseExportParser):
         for sess in sessions:
             duration_sec = (sess["end_time"] - sess["start_time"]) / 1000
             if duration_sec >= 600:
-                by_day[sess["local_date"]].append(sess)
+                by_day[self._session_local_date(sess)].append(sess)
 
         records = []
         sleep_priority = context["category_priorities"].get(_HEALTH_DATA_CATEGORIES["sleep"], [])
-        for local_date, day_sessions in sorted(by_day.items()):
+        for local_date, day_sessions in _dated_days(by_day):
             by_app = defaultdict(list)
             for sess in day_sessions:
                 by_app[sess["app_info_id"]].append(sess)
@@ -634,7 +633,7 @@ class HealthConnectParser(BaseExportParser):
             by_day[row["local_date"]].append(row)
 
         records = []
-        for local_date, rows in sorted(by_day.items()):
+        for local_date, rows in _dated_days(by_day):
             chosen, strategy = self._choose_daily_source(rows, context, "vitals", "readings")
             avg_rate = round(chosen["avg_rate"], 1)
             meta = self._daily_source_meta(rows, chosen, context, strategy, "readings")
@@ -793,7 +792,7 @@ class HealthConnectParser(BaseExportParser):
             by_day[row["local_date"]].append(row)
 
         records = []
-        for local_date, rows in sorted(by_day.items()):
+        for local_date, rows in _dated_days(by_day):
             chosen, strategy = self._choose_daily_source(rows, context, "activity", "total_m")
             raw_combined = sum(row["total_m"] for row in rows)
             meta = self._daily_source_meta(rows, chosen, context, strategy, "total_m")
@@ -823,7 +822,7 @@ class HealthConnectParser(BaseExportParser):
             by_day[row["local_date"]].append(row)
 
         records = []
-        for local_date, rows in sorted(by_day.items()):
+        for local_date, rows in _dated_days(by_day):
             chosen, strategy = self._choose_daily_source(rows, context, "activity", "total_floors")
             raw_combined = sum(row["total_floors"] for row in rows)
             meta = self._daily_source_meta(rows, chosen, context, strategy, "total_floors")
@@ -853,7 +852,7 @@ class HealthConnectParser(BaseExportParser):
             by_day[row["local_date"]].append(row)
 
         records = []
-        for local_date, rows in sorted(by_day.items()):
+        for local_date, rows in _dated_days(by_day):
             chosen, strategy = self._choose_daily_source(rows, context, "activity", "total_m")
             raw_combined = sum(row["total_m"] for row in rows)
             meta = self._daily_source_meta(rows, chosen, context, strategy, "total_m")
@@ -883,7 +882,7 @@ class HealthConnectParser(BaseExportParser):
             by_day[row["local_date"]].append(row)
 
         records = []
-        for local_date, rows in sorted(by_day.items()):
+        for local_date, rows in _dated_days(by_day):
             chosen, strategy = self._choose_daily_source(rows, context, "activity", "total_cal")
             raw_combined = sum(row["total_cal"] for row in rows)
             meta = self._daily_source_meta(rows, chosen, context, strategy, "total_cal")
@@ -959,7 +958,10 @@ def _parse_health_connect_export(path: str, user_id: str) -> dict:
     db_path = parser._resolve_db_path(path)
 
     try:
-        stages, all_records = parser._extract_all(db_path, user_id)
+        try:
+            stages, all_records = parser._extract_all(db_path, user_id)
+        except sqlite3.Error as exc:
+            raise ValueError(f"Health Connect database could not be read: {exc}") from exc
         aggregated = parser.aggregate(all_records)
 
         return {
@@ -976,7 +978,7 @@ def _parse_health_connect_export(path: str, user_id: str) -> dict:
                 pass
 
 async def import_health_connect_zip(
-    content: bytes,
+    path: str,
     user_id: str,
     db,
     *,
@@ -984,53 +986,43 @@ async def import_health_connect_zip(
     dedup: bool = True,
     source_document_id: str | None = None,
 ) -> dict:
-    suffix = ".zip" if content[:4] == b"PK\x03\x04" else ".db"
-    tmp_path = await asyncio.to_thread(write_temp_upload, content, suffix)
+    parser = HealthConnectParser()
+    result = await parser.parse(
+        path,
+        user_id=user_id,
+        emit=emit,
+    )
 
-    try:
-        parser = HealthConnectParser()
-        result = await parser.parse(
-            tmp_path,
-            user_id=user_id,
-            emit=emit,
-        )
+    records = result.get("aggregated", result.get("records", []))
+    stages = result.setdefault("stages", [])
 
-        records = result.get("aggregated", result.get("records", []))
-        stages = result.setdefault("stages", [])
+    await emit_import_stage(emit, stages, "building_rows_started", {"input_count": len(records)})
+    metric_rows = await run_cpu_bound(
+        build_metric_insert_rows,
+        records,
+        user_id,
+        source_document_id,
+        "health_connect",
+    )
+    await emit_import_stage(emit, stages, "rows_built", {"row_count": len(metric_rows)})
 
-        await emit_import_stage(emit, stages, "building_rows_started", {"input_count": len(records)})
-        metric_rows = await run_cpu_bound(
-            build_metric_insert_rows,
-            records,
-            user_id,
-            source_document_id,
-            "health_connect",
-        )
-        await emit_import_stage(emit, stages, "rows_built", {"row_count": len(metric_rows)})
+    metric_rows, skipped = await persist_metric_rows(
+        db,
+        user_id,
+        "health_connect",
+        metric_rows,
+        dedup=dedup,
+        emit=emit,
+        stages=stages,
+    )
 
-        metric_rows, skipped = await persist_metric_rows(
-            db,
-            user_id,
-            "health_connect",
-            metric_rows,
-            dedup=dedup,
-            emit=emit,
-            stages=stages,
-        )
+    date_range = await run_cpu_bound(metric_date_range, metric_rows)
 
-        date_range = await run_cpu_bound(metric_date_range, metric_rows)
-
-        return {
-            "platform": result["platform"],
-            "stages": result.get("stages", []),
-            "records_raw": len(records),
-            "metrics": metric_rows,
-            "skipped": skipped,
-            "date_range": date_range,
-        }
-    finally:
-        try:
-            if os.path.exists(tmp_path):
-                await asyncio.to_thread(os.remove, tmp_path)
-        except OSError:
-            pass
+    return {
+        "platform": result["platform"],
+        "stages": result.get("stages", []),
+        "records_raw": len(records),
+        "metrics": metric_rows,
+        "skipped": skipped,
+        "date_range": date_range,
+    }

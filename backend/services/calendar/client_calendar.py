@@ -1,4 +1,3 @@
-from datetime import datetime
 from urllib.parse import quote
 
 from services.http_client import GoogleApiClient
@@ -38,29 +37,5 @@ class CalendarClient(GoogleApiClient):
                 break
         return calendars
 
-    async def list_events(
-        self,
-        calendar_id: str,
-        *,
-        time_min: datetime,
-        time_max: datetime,
-        max_results: int = 250,
-    ) -> list[dict]:
-        events: list[dict] = []
-        page_token = None
-        while len(events) < max_results:
-            params = {
-                "timeMin": time_min.isoformat(),
-                "timeMax": time_max.isoformat(),
-                "singleEvents": "true",
-                "orderBy": "startTime",
-                "maxResults": min(max_results - len(events), 250),
-            }
-            if page_token:
-                params["pageToken"] = page_token
-            result = await self._get(f"/calendars/{quote(calendar_id, safe='')}/events", params)
-            events.extend(result.get("items", []))
-            page_token = result.get("nextPageToken")
-            if not page_token:
-                break
-        return events[:max_results]
+    async def list_events_page(self, calendar_id: str, params: dict) -> dict:
+        return await self._get(f"/calendars/{quote(calendar_id, safe='')}/events", params)

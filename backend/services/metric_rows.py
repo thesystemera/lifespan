@@ -1,3 +1,4 @@
+from datetime import datetime, time, timezone, tzinfo
 from typing import Any
 
 METRIC_ROW_ID = 0
@@ -35,3 +36,10 @@ def metric_row_to_dict(row: Any) -> dict[str, Any]:
         "recorded_at": metric_row_attr(row, "recorded_at"),
         "record_metadata": metric_row_attr(row, "record_metadata"),
     }
+
+def metric_local_day(recorded_at: datetime, tz: tzinfo | None = None) -> str:
+    utc = (recorded_at if recorded_at.tzinfo else recorded_at.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    # Day-granular rows (wearable day_start) are stored at UTC midnight: keep their calendar date.
+    if tz is None or utc.time() == time.min:
+        return utc.strftime("%Y-%m-%d")
+    return utc.astimezone(tz).strftime("%Y-%m-%d")

@@ -43,6 +43,9 @@ export default [
         requestAnimationFrame: 'readonly',
         cancelAnimationFrame: 'readonly',
         performance: 'readonly',
+        Image: 'readonly',
+        ResizeObserver: 'readonly',
+        matchMedia: 'readonly',
       },
       parserOptions: {
         ecmaFeatures: { jsx: true },

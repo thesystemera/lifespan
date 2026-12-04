@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+import secrets
 
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -19,41 +20,69 @@ class TokenData(BaseModel):
     user_id: Optional[str] = None
     token_type: Optional[str] = None
     token_version: Optional[str] = None
+    session_id: Optional[str] = None
+    jti: Optional[str] = None
+
+def _truncate_password(password: str) -> str:
+    return password.encode("utf-8")[:72].decode("utf-8", errors="ignore")
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    safe = plain_password.encode("utf-8")[:72].decode("utf-8", errors="ignore")
-    return pwd_context.verify(safe, hashed_password)
+    try:
+        return pwd_context.verify(_truncate_password(plain_password), hashed_password)
+    except (ValueError, TypeError):
+        return False
 
 def get_password_hash(password: str) -> str:
-    safe = password.encode("utf-8")[:72].decode("utf-8", errors="ignore")
-    return pwd_context.hash(safe)
+    return pwd_context.hash(_truncate_password(password))
 
-def create_access_token(user_id: str, expires_delta: Optional[timedelta] = None) -> str:
-    if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
-    else:
-        expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode = {"exp": expire, "sub": str(user_id), "type": "access"}
-    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+_DUMMY_PASSWORD_HASH = get_password_hash(secrets.token_hex(16))
 
-def create_refresh_token(user_id: str, token_version: str = "") -> str:
-    expire = datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    to_encode = {"exp": expire, "sub": str(user_id), "type": "refresh", "ver": token_version}
-    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+def verify_password_constant_time(plain_password: str, hashed_password: Optional[str]) -> bool:
+    if hashed_password is None:
+        verify_password(plain_password, _DUMMY_PASSWORD_HASH)
+        return False
+    return verify_password(plain_password, hashed_password)
+
+def new_token_id() -> str:
+    return secrets.token_urlsafe(24)
+
+def normalise_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+def is_admin_email(email: Optional[str]) -> bool:
+    return bool(email) and normalise_email(email) in get_settings().admin_emails
+
+def create_access_token(user_id: str, token_version: str, session_id: str) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    to_encode = {"exp": expire, "sub": str(user_id), "type": "access", "ver": token_version, "sid": session_id}
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
+
+def create_refresh_token(user_id: str, token_version: str, session_id: str, jti: str, expires_at: datetime) -> str:
+    to_encode = {
+        "exp": expires_at,
+        "sub": str(user_id),
+        "type": "refresh",
+        "ver": token_version,
+        "sid": session_id,
+        "jti": jti,
+    }
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
 
 def decode_token(token: str) -> Optional[TokenData]:
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
-        user_id: str = payload.get("sub")
-        token_type: str = payload.get("type")
-        token_version: str = payload.get("ver", "")
-        if user_id is None:
-            return None
-        return TokenData(user_id=user_id, token_type=token_type, token_version=token_version)
     except JWTError:
         return None
+    user_id = payload.get("sub")
+    if user_id is None:
+        return None
+    return TokenData(
+        user_id=user_id,
+        token_type=payload.get("type"),
+        token_version=payload.get("ver") or "",
+        session_id=payload.get("sid"),
+        jti=payload.get("jti"),
+    )
 
 def _get_fernet() -> Fernet:
     key = base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.encode()).digest())

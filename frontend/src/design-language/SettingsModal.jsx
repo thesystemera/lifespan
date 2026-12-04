@@ -1,8 +1,9 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useId } from 'react'
 import { ChevronUp, ChevronDown, RefreshCw } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useConfirm } from '../context/ConfirmContext'
 import { useDeviceSelector } from '../hooks/useDeviceSelector'
+import useAuthedBlobUrl from '../hooks/useAuthedBlobUrl'
 import DeviceTester from '../components/DeviceTester'
 import api, { getStripeKey, createStripeCheckout, createStripePortal, extractApiError } from '../services/api'
 import { logger } from '../services/logger'
@@ -19,6 +20,7 @@ const CSS = `
 .settings-section h4{font-size:0.8rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-bottom:0.75rem;font-weight:600}
 .settings-picture{width:96px;height:96px;border-radius:50%;overflow:hidden;cursor:pointer;position:relative;transition:transform var(--transition)}
 .settings-picture:hover{transform:scale(1.04)}
+.settings-picture:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .profile-img{width:100%;height:100%;object-fit:cover}
 .profile-placeholder{width:100%;height:100%;background:linear-gradient(135deg,var(--accent-dim),rgba(167,139,250,0.2));display:flex;align-items:center;justify-content:center;font-size:2rem;font-weight:700;color:var(--accent)}
 .profile-overlay{position:absolute;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;font-size:0.75rem;font-weight:600;color:#fff;opacity:0;transition:opacity var(--transition)}
@@ -65,6 +67,7 @@ const CSS = `
 `
 
 const inject = createCSSInjector(CSS)
+const STORAGE_BAR_MB = 1024
 
 
 function PlanSection({ tier, stripeLoading, stripeError, onUpgrade, onManageSubscription }) {
@@ -139,26 +142,27 @@ function PlanSection({ tier, stripeLoading, stripeError, onUpgrade, onManageSubs
 
 function AudioDeviceSection({ devices, selectedMicrophone, selectedSpeaker, selectMicrophone, selectSpeaker, requestPermissions }) {
   const [expanded, setExpanded] = useState(false)
+  const fieldId = useId()
 
   return (
     <section className="settings-section">
-      <button className="settings-expand-btn" onClick={() => setExpanded(!expanded)}>
+      <button type="button" className="settings-expand-btn" onClick={() => setExpanded(!expanded)} aria-expanded={expanded} aria-controls={`${fieldId}-audio`}>
         <span>Audio & Devices</span>
         <span>{expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</span>
       </button>
 
       {expanded && (
-        <div className="settings-audio-body">
+        <div className="settings-audio-body" id={`${fieldId}-audio`}>
           <div className="settings-field">
-            <label>Microphone</label>
-            <select value={selectedMicrophone} onChange={(e) => selectMicrophone(e.target.value)}>
+            <label htmlFor={`${fieldId}-mic`}>Microphone</label>
+            <select id={`${fieldId}-mic`} value={selectedMicrophone} onChange={(e) => selectMicrophone(e.target.value)}>
               <option value="">Default Microphone</option>
               {devices.microphones.map(mic => (
                 <option key={mic.id} value={mic.id}>{mic.label}</option>
               ))}
             </select>
             {devices.microphones.length === 0 && (
-              <button onClick={requestPermissions} className="btn-ghost btn-tiny">
+              <button type="button" onClick={requestPermissions} className="btn-ghost btn-tiny">
                 Grant microphone access
               </button>
             )}
@@ -166,8 +170,9 @@ function AudioDeviceSection({ devices, selectedMicrophone, selectedSpeaker, sele
           </div>
 
           <div className="settings-field">
-            <label>Speakers</label>
+            <label htmlFor={`${fieldId}-speaker`}>Speakers</label>
             <select
+              id={`${fieldId}-speaker`}
               value={selectedSpeaker}
               onChange={async (e) => {
                 try { await selectSpeaker(e.target.value) } catch { /* setSinkId not supported */ }
@@ -190,8 +195,10 @@ export default function SettingsModal({ onClose }) {
   inject()
   initMotion()
   const { user, logout, updateUser } = useAuth()
+  const avatarUrl = useAuthedBlobUrl(user?.profile_picture_url)
   const confirm = useConfirm()
   const fileInput = useRef(null)
+  const fieldId = useId()
   const [name, setName] = useState(user?.full_name || '')
   const [timezone, setTimezone] = useState(user?.timezone || '')
   const [locale, setLocale] = useState(user?.locale || '')
@@ -226,6 +233,7 @@ export default function SettingsModal({ onClose }) {
   const handleSaveProfile = async () => {
     setSaving(true)
     setError('')
+    setDone('')
     try {
       const res = await api.put('/auth/me', compactProfilePayload({
         full_name: name,
@@ -249,6 +257,7 @@ export default function SettingsModal({ onClose }) {
     const file = e.target.files?.[0]
     if (!file) return
     setError('')
+    setDone('')
     setSaving(true)
     try {
       const form = new FormData()
@@ -320,9 +329,22 @@ export default function SettingsModal({ onClose }) {
     <BaseModal title="Settings" onClose={onClose} maxWidth="520px">
           <section className="settings-section">
             <h4>Profile Picture</h4>
-            <div className="settings-picture" onClick={() => fileInput.current?.click()}>
-              {user?.profile_picture_url ? (
-                <img src={user.profile_picture_url} alt="Profile" className="profile-img" />
+            <div
+              className="settings-picture"
+              role="button"
+              tabIndex={0}
+              aria-label="Change profile picture"
+              onClick={() => fileInput.current?.click()}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  fileInput.current?.click()
+                }
+              }}
+            >
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="Profile" className="profile-img" />
               ) : (
                 <div className="profile-placeholder">
                   {user?.full_name?.charAt(0)?.toUpperCase() || user?.email?.charAt(0)?.toUpperCase() || '?'}
@@ -338,39 +360,39 @@ export default function SettingsModal({ onClose }) {
             <h4>Profile</h4>
             <div className="settings-grid">
               <div className="settings-field full">
-                <label>Display Name</label>
-                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" />
+                <label htmlFor={`${fieldId}-name`}>Display Name</label>
+                <input id={`${fieldId}-name`} type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" />
               </div>
               <div className="settings-field full">
-                <label>Timezone</label>
+                <label htmlFor={`${fieldId}-timezone`}>Timezone</label>
                 <div className="field-action">
-                  <input type="text" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Pacific/Auckland" />
-                  <button className="btn-secondary btn-small" type="button" onClick={handleUseBrowserEnvironment} title="Use browser timezone and locale">
+                  <input id={`${fieldId}-timezone`} type="text" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Pacific/Auckland" />
+                  <button className="btn-secondary btn-small" type="button" onClick={handleUseBrowserEnvironment} title="Use browser timezone and locale" aria-label="Use browser timezone and locale">
                     <RefreshCw size={14} />
                   </button>
                 </div>
               </div>
               <div className="settings-field">
-                <label>Locale</label>
-                <input type="text" value={locale} onChange={(e) => setLocale(e.target.value)} placeholder="en-NZ" />
+                <label htmlFor={`${fieldId}-locale`}>Locale</label>
+                <input id={`${fieldId}-locale`} type="text" value={locale} onChange={(e) => setLocale(e.target.value)} placeholder="en-NZ" />
               </div>
               <div className="settings-field">
-                <label>Country</label>
-                <input type="text" value={countryCode} onChange={(e) => setCountryCode(e.target.value.toUpperCase())} placeholder="NZ" maxLength={2} />
+                <label htmlFor={`${fieldId}-country`}>Country</label>
+                <input id={`${fieldId}-country`} type="text" value={countryCode} onChange={(e) => setCountryCode(e.target.value.toUpperCase())} placeholder="NZ" maxLength={2} />
               </div>
               <div className="settings-field">
-                <label>City</label>
-                <input type="text" value={city} onChange={(e) => setCity(e.target.value)} placeholder="Auckland" />
+                <label htmlFor={`${fieldId}-city`}>City</label>
+                <input id={`${fieldId}-city`} type="text" value={city} onChange={(e) => setCity(e.target.value)} placeholder="Auckland" />
               </div>
               <div className="settings-field">
-                <label>Region</label>
-                <input type="text" value={region} onChange={(e) => setRegion(e.target.value)} placeholder="Auckland" />
+                <label htmlFor={`${fieldId}-region`}>Region</label>
+                <input id={`${fieldId}-region`} type="text" value={region} onChange={(e) => setRegion(e.target.value)} placeholder="Auckland" />
               </div>
               <div className="settings-field full">
-                <label>Location Label</label>
-                <input type="text" value={locationLabel} onChange={(e) => setLocationLabel(e.target.value)} placeholder="Auckland, New Zealand" />
+                <label htmlFor={`${fieldId}-location`}>Location Label</label>
+                <input id={`${fieldId}-location`} type="text" value={locationLabel} onChange={(e) => setLocationLabel(e.target.value)} placeholder="Auckland, New Zealand" />
               </div>
-              <button className="btn-secondary btn-small" onClick={handleSaveProfile} disabled={saving}>
+              <button type="button" className="btn-secondary btn-small" onClick={handleSaveProfile} disabled={saving}>
                 {saving ? '…' : 'Save Profile'}
               </button>
             </div>
@@ -378,23 +400,30 @@ export default function SettingsModal({ onClose }) {
 
           <section className="settings-section">
             <h4>Email</h4>
-            <input type="email" value={user?.email || ''} disabled className="readonly-input" />
+            <input type="email" value={user?.email || ''} disabled className="readonly-input" aria-label="Email" />
           </section>
 
           <section className="settings-section">
             <h4>Storage</h4>
             {storage ? (
               <div className="storage-info">
-                <div className="storage-bar-bg">
+                <div
+                  className="storage-bar-bg"
+                  role="progressbar"
+                  aria-label="Storage used"
+                  aria-valuemin={0}
+                  aria-valuemax={STORAGE_BAR_MB}
+                  aria-valuenow={Math.min(storage.used_mb, STORAGE_BAR_MB)}
+                >
                   <div className="storage-bar-fill"
-                    style={{ width: `${Math.min((storage.used_mb / 1000) * 100, 100)}%` }} />
+                    style={{ width: `${Math.min((storage.used_mb / STORAGE_BAR_MB) * 100, 100)}%` }} />
                 </div>
                 <p className="storage-text">
                   {storage.used_mb < 1
                     ? `${storage.used_bytes} bytes used`
-                    : storage.used_mb < 1000
+                    : storage.used_mb < STORAGE_BAR_MB
                       ? `${storage.used_mb} MB used`
-                      : `${(storage.used_mb / 1024).toFixed(1)} GB used`
+                      : `${(storage.used_mb / STORAGE_BAR_MB).toFixed(1)} GB used`
                   }
                   {storage.file_count > 0 && ` · ${storage.file_count} file${storage.file_count !== 1 ? 's' : ''}`}
                 </p>

@@ -1,11 +1,14 @@
+from decimal import Decimal
+
 from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.document import HealthDocument
 from services.document_schemas import EXTRACTION_CRITICAL_FIELDS
+from services.health_utils import normalise_name, research_records_map
 from services.tracked_domains import TRACKED_DOMAINS
 
-_TRACKED_KINDS = list(TRACKED_DOMAINS.keys())  # ["supplements", "medications", "diagnoses"]
+_TRACKED_KINDS = list(TRACKED_DOMAINS.keys())
 
 COMPLETENESS_SCHEMAS = [
     {
@@ -32,8 +35,7 @@ COMPLETENESS_SCHEMAS = [
 ]
 
 async def _tracked_gaps(kind: str, user_id: str, db: AsyncSession) -> list[dict]:
-    """Find active rows of a tracked kind with null gap_fields. Enriches results
-    with known formulations from research when available."""
+    """Active rows of a tracked kind with null gap_fields, enriched with known formulations from research."""
     domain = TRACKED_DOMAINS[kind]
     model = domain["model"]
     name_field = domain["name_field"]
@@ -42,7 +44,6 @@ async def _tracked_gaps(kind: str, user_id: str, db: AsyncSession) -> list[dict]
     if not gap_fields:
         return []
 
-    # Query all rows, filter active in Python (small N — a user has tens, not thousands)
     null_checks = [getattr(model, f).is_(None) for f in gap_fields]
     result = await db.execute(
         select(model).where(
@@ -55,42 +56,36 @@ async def _tracked_gaps(kind: str, user_id: str, db: AsyncSession) -> list[dict]
     if not rows:
         return []
 
+    def _row_key(row) -> str:
+        return row.canonical_key or normalise_name(getattr(row, name_field))
+
+    research_by_key = await research_records_map(db, domain["research"]["model"], {_row_key(r) for r in rows})
+
     gaps = []
     for row in rows:
-        missing = [f for f in gap_fields if getattr(row, f) is None]
-
         gap = {
             "name": getattr(row, name_field),
             "id": str(row.id),
             "kind": kind,
-            "missing_fields": missing,
+            "missing_fields": [f for f in gap_fields if getattr(row, f) is None],
             "current": {f: _serialize_gap(getattr(row, f)) for f in gap_fields},
         }
-
-        # Enrich with research formulations if available
-        research = await domain["find_fn"](db, getattr(row, name_field))
-        if research and research.formulations:
-            forms = []
-            for f in research.formulations:
-                if isinstance(f, dict):
-                    forms.append({
-                        "form": f.get("form"),
-                        "rating": f.get("rating"),
-                        "bioavailability": f.get("bioavailability"),
-                    })
-            if forms:
-                gap["known_forms"] = forms
-
+        research = research_by_key.get(_row_key(row))
+        forms = [
+            {"form": f.get("form"), "rating": f.get("rating"), "bioavailability": f.get("bioavailability")}
+            for f in ((research.formulations or []) if research else [])
+            if isinstance(f, dict)
+        ]
+        if forms:
+            gap["known_forms"] = forms
         gaps.append(gap)
 
     return gaps
 
 def _serialize_gap(value):
-    if value is None:
-        return None
     if hasattr(value, "isoformat"):
         return value.isoformat()
-    if isinstance(value, float):
+    if isinstance(value, Decimal):
         return float(value)
     return value
 

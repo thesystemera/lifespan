@@ -154,6 +154,32 @@ export const DocumentCard = memo(function DocumentCard({ doc, documentTypes = {}
   )
 })
 
+export const LAB_PANEL_EXPANDED_WIDTH = 'full'
+
+function LabMarker({ metricType, metric, norms, refMode }) {
+  const display = getDisplayValue(metric)
+  const flag = metric.record_metadata?.flag
+  const ref = metric.record_metadata?.reference_range
+  const norm = getComparableNorm(metricType, display, norms)
+  return (
+    <div className={`lab-marker ${flag ? `flag-${flag}` : ''}`}>
+      <span className="lab-marker-name">
+        <Tooltip content={norm?.summary}>{getDisplayName(metricType)}</Tooltip>
+      </span>
+      <span className="lab-marker-val">
+        {typeof display.value === 'number' ? display.value.toFixed(display.value < 10 ? 2 : 1) : display.value}
+        {display.unit && <span className="lab-marker-unit"> {display.unit}</span>}
+        <NormsIndicator value={display.value} norm={norm} size="sm" />
+      </span>
+      {refMode === 'column' && <span className="lab-marker-ref">{ref || ''}</span>}
+      {refMode === 'inline' && ref && <span className="lab-marker-ref">ref {ref}</span>}
+      {flag && flag !== 'normal' && (
+        <span className={`lab-marker-flag flag-${flag}`}>{flag}</span>
+      )}
+    </div>
+  )
+}
+
 export const LabPanelTile = memo(function LabPanelTile({ panelSlug, markers, viewSize, isExpanded, norms }) {
   const meta = getCategoryMeta(panelSlug)
   const ordered = [...markers].sort((a, b) => {
@@ -190,29 +216,9 @@ export const LabPanelTile = memo(function LabPanelTile({ panelSlug, markers, vie
       {isFull && meta.summary ? (
         <div className="lab-panel-full">
           <div className="lab-marker-list lab-marker-cols">
-            {preview.map(({ metricType, metric }) => {
-              const display = getDisplayValue(metric)
-              const flag = metric.record_metadata?.flag
-              const ref = metric.record_metadata?.reference_range
-              const norm = getComparableNorm(metricType, display, norms)
-              const summary = norm?.summary
-              return (
-                <div key={metricType} className={`lab-marker ${flag ? `flag-${flag}` : ''}`}>
-                  <span className="lab-marker-name">
-                    <Tooltip content={summary}>{getDisplayName(metricType)}</Tooltip>
-                  </span>
-                  <span className="lab-marker-val">
-                    {typeof display.value === 'number' ? display.value.toFixed(display.value < 10 ? 2 : 1) : display.value}
-                    {display.unit && <span className="lab-marker-unit"> {display.unit}</span>}
-                    <NormsIndicator value={display.value} norm={norm} size="sm" />
-                  </span>
-                  <span className="lab-marker-ref">{ref || ''}</span>
-                  {flag && flag !== 'normal' && (
-                    <span className={`lab-marker-flag flag-${flag}`}>{flag}</span>
-                  )}
-                </div>
-              )
-            })}
+            {preview.map(({ metricType, metric }) => (
+              <LabMarker key={metricType} metricType={metricType} metric={metric} norms={norms} refMode="column" />
+            ))}
           </div>
           <div className="lab-summary-card" style={{ '--panel-color': meta.color }}>
             <p className="lab-summary-text">{meta.summary}</p>
@@ -221,31 +227,9 @@ export const LabPanelTile = memo(function LabPanelTile({ panelSlug, markers, vie
       ) : (
         <div className="tile-body">
           <div className="lab-marker-list">
-            {preview.map(({ metricType, metric }) => {
-              const display = getDisplayValue(metric)
-              const flag = metric.record_metadata?.flag
-              const ref = metric.record_metadata?.reference_range
-              const norm = getComparableNorm(metricType, display, norms)
-              const summary = norm?.summary
-              return (
-                <div key={metricType} className={`lab-marker ${flag ? `flag-${flag}` : ''}`}>
-                  <span className="lab-marker-name">
-                    <Tooltip content={summary}>{getDisplayName(metricType)}</Tooltip>
-                  </span>
-                  <span className="lab-marker-val">
-                    {typeof display.value === 'number' ? display.value.toFixed(display.value < 10 ? 2 : 1) : display.value}
-                    {display.unit && <span className="lab-marker-unit"> {display.unit}</span>}
-                    <NormsIndicator value={display.value} norm={norm} size="sm" />
-                  </span>
-                  {viewSize === 'full' && ref && (
-                    <span className="lab-marker-ref">ref {ref}</span>
-                  )}
-                  {flag && flag !== 'normal' && (
-                    <span className={`lab-marker-flag flag-${flag}`}>{flag}</span>
-                  )}
-                </div>
-              )
-            })}
+            {preview.map(({ metricType, metric }) => (
+              <LabMarker key={metricType} metricType={metricType} metric={metric} norms={norms} refMode={isFull ? 'inline' : 'none'} />
+            ))}
             {remaining > 0 && (
               <div className="lab-marker more-row">+ {remaining} more — click to expand</div>
             )}

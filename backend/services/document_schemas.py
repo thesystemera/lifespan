@@ -155,7 +155,7 @@ CATEGORY_REGISTRY: dict[str, dict[str, Any]] = {
         "arrays": (),
         "guidance": (
             "Platform bug reports submitted by users. These are shared documents in "
-            "`/shared/bug_reports`, readable by authenticated users after submission. "
+            "`/shared/bug_reports`, readable by the submitter and admins. "
             "Users can submit new bug reports but cannot edit existing shared reports."
         ),
     },
@@ -358,7 +358,7 @@ ITEM_REGISTRY: dict[str, ItemSchema] = {
 
 DOCUMENT_TYPE_FIELDS: dict[str, dict[str, FieldSpec]] = {
     "integrations": {
-        "gmail_queries": _f(scalar_array=True, nullable=False, desc="one Gmail search string per approved sender, e.g. 'from:iherb.com', 'from:donotage.org'"),
+        "gmail_queries": _f(scalar_array=True, nullable=False, desc="one Gmail search string per approved sender, e.g. 'from:iherb.com', 'from:supplementstore.example'"),
         "gmail_lookback_days": _f("integer", desc="how far back to search; 1825 = 5 years (default), 365 = 1 year"),
     },
     "bug_report": {
@@ -649,9 +649,6 @@ def extracted_item_fields(key: str) -> tuple[str, ...]:
 def extraction_review_fields(key: str) -> tuple[str, ...]:
     allowed = set(extracted_item_fields(key))
     return tuple(field for field in EXTRACTION_REVIEW_FIELDS.get(key, ()) if field in allowed)
-
-def extraction_critical_fields(key: str) -> tuple[str, ...]:
-    return EXTRACTION_CRITICAL_FIELDS.get(key, ())
 
 def normalise_categories(raw: Any, *, allow_chat_only: bool = False) -> list[str]:
     allowed = set(ALL_CATEGORIES if allow_chat_only else BASE_CATEGORIES)

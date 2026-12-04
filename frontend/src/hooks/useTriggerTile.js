@@ -1,13 +1,12 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
-import api from '../services/api'
+import api, { extractApiError } from '../services/api'
 import { logger } from '../services/logger'
 import { mutationKey, useProcessingActions, useProcessingMutations } from '../context/ProcessingContext'
 import { useConfirm } from '../context/ConfirmContext'
 
 const ENDPOINTS = {
   insight: {
-    load: '/analysis/insights',
-    loadParams: { limit: 10 },
+    load: '/analysis/insights/latest',
     loadExtract: (res) => (res.data.runs || []).map((r) => ({ ...r, _kind: 'insight' })),
     loadMatch: (item, type) => item.insight_type === type,
     generate: '/analysis/insights',
@@ -16,8 +15,7 @@ const ENDPOINTS = {
     label: 'insight',
   },
   report: {
-    load: '/reports/',
-    loadParams: { limit: 30 },
+    load: '/reports/latest',
     loadExtract: (res) => (Array.isArray(res.data) ? res.data : []).map((r) => ({ ...r, _kind: 'report' })),
     loadMatch: (item, type) => item.report_type === type,
     generate: '/reports/generate',
@@ -27,11 +25,20 @@ const ENDPOINTS = {
   },
 }
 
+const inflightLoads = new Map()
+
+function sharedLoad(url) {
+  if (!inflightLoads.has(url)) {
+    inflightLoads.set(url, api.get(url).finally(() => inflightLoads.delete(url)))
+  }
+  return inflightLoads.get(url)
+}
+
 export default function useTriggerTile(kind, type, refreshVersion = 0, cooldown = null) {
   const [latest, setLatest] = useState(null)
   const [loading, setLoading] = useState(false)
   const cfg = ENDPOINTS[kind]
-  const { markDataChanged, mutateAction } = useProcessingActions()
+  const { addToast, markDataChanged, mutateAction } = useProcessingActions()
   const { isMutating, filterDeletedEntities } = useProcessingMutations()
   const confirm = useConfirm()
   const dataScopes = useMemo(() => kind === 'report'
@@ -39,18 +46,21 @@ export default function useTriggerTile(kind, type, refreshVersion = 0, cooldown 
     : ['insights', 'documents', 'sources'], [kind])
 
   const load = useCallback(() => {
-    if (!cfg) return
-    api.get(cfg.load, { params: cfg.loadParams })
+    if (!cfg) return undefined
+    let cancelled = false
+    sharedLoad(cfg.load)
       .then((res) => {
+        if (cancelled) return
         const entity = kind === 'report' ? 'report' : 'insight'
         const items = filterDeletedEntities(entity, cfg.loadExtract(res))
         const match = items.find((item) => cfg.loadMatch(item, type))
         setLatest(match || null)
       })
-      .catch(() => {})
+      .catch((err) => logger.warn(`TriggerTile load failed: ${kind}/${type}`, err))
+    return () => { cancelled = true }
   }, [type, cfg, kind, filterDeletedEntities])
 
-  useEffect(() => { load() }, [load, refreshVersion])
+  useEffect(() => load(), [load, refreshVersion])
 
   const _confirmOverride = useCallback(async (cd) => {
     if (!cfg) return false
@@ -87,10 +97,11 @@ export default function useTriggerTile(kind, type, refreshVersion = 0, cooldown 
       load()
     } catch (err) {
       logger.error(`TriggerTile generate failed: ${kind}/${type}`, err)
+      addToast?.({ title: `${cfg.label} generation failed`, stage: extractApiError(err, 'Generation failed'), variant: 'error' })
     } finally {
       setLoading(false)
     }
-  }, [kind, type, cfg, load, markDataChanged, dataScopes, _confirmOverride])
+  }, [kind, type, cfg, load, addToast, markDataChanged, dataScopes, _confirmOverride])
 
   const generate = useCallback(async () => {
     if (cooldown?.blocked) {

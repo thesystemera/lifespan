@@ -4,7 +4,7 @@ import api from '../services/api'
 import PageShell from '../components/PageShell'
 import AutocompleteInput from '../design-language/AutocompleteInput'
 import { Tile, TileGrid } from '../design-language/Tile'
-import { colorFromString, createCSSInjector } from '../design-language/theme'
+import { colorFromString, createCSSInjector, getCategory } from '../design-language/theme'
 import SignalBadge from '../design-language/SignalBadge'
 import LoadingState from '../design-language/LoadingState'
 import EmptyState from '../design-language/EmptyState'
@@ -29,9 +29,7 @@ const CSS = `
 .procurement-form .autocomplete-wrap input{width:100%;min-width:0}
 .procurement-form button,.procurement-icon-button{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;white-space:nowrap}
 .procurement-rank-select{width:100%;min-width:0}
-.procurement-stack{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;align-items:stretch}
 .procurement-stack-card{padding:.78rem .9rem}
-.procurement-stack-card.expanded,.procurement-stack-card.search-result{grid-column:1/-1}
 .procurement-stack-card.clickable{cursor:pointer}
 .procurement-stack-card.clickable:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .procurement-stack-card.in-cart{border-color:color-mix(in srgb,var(--success) 50%,transparent);box-shadow:var(--shadow),0 0 18px color-mix(in srgb,var(--success) 16%,transparent),inset 0 1px 0 rgba(255,255,255,.045)}
@@ -81,7 +79,6 @@ const CSS = `
 .procurement-saved-card .procurement-price{font-size:1.15rem}
 .procurement-open-hint{position:absolute;top:.45rem;right:.45rem;z-index:1;color:var(--text-muted);opacity:0;transition:opacity var(--transition)}
 .procurement-saved-card:hover .procurement-open-hint{opacity:.85}
-@media(max-width:1100px){.procurement-stack{grid-template-columns:1fr}}
 @media(max-width:900px){.procurement-form{grid-template-columns:1fr}.procurement-stack-head{grid-template-columns:1fr}.procurement-stack-actions{justify-content:flex-start}}
 @media(max-width:560px){.procurement-options{grid-template-columns:1fr}.procurement-product-title,.procurement-specs,.procurement-reason,.procurement-saved-title{max-width:100%}}
 `
@@ -89,7 +86,7 @@ const inject = createCSSInjector(CSS)
 
 function providerLabel(product) {
   if (!product?.provider) return 'Provider'
-  return product.provider === 'iherb' ? 'iHerb' : product.provider
+  return getCategory(product.provider).label
 }
 
 function formatMoney(amount, currency) {
@@ -269,7 +266,7 @@ function ShortlistItem({ rec, onRemove, removing, className = '', ...tileRest })
   const snapshot = rec.ranking_snapshot || {}
   const value = snapshot.value || {}
   const match = snapshot.match || { requested_form: rec.requested_form }
-  const fallback = colorFromString(rec.canonical_name || rec.item_name || rec.supplement_name || product.title)
+  const fallback = colorFromString(rec.canonical_name || rec.item_name || product.title)
   const palette = useImagePalette(product.image_url, fallback)
   const url = product.canonical_url
 
@@ -286,8 +283,8 @@ function ShortlistItem({ rec, onRemove, removing, className = '', ...tileRest })
       {...tileRest}
     >
       <div className="procurement-saved-body">
-        <h4 className="procurement-saved-title">{product.title || rec.item_name || rec.supplement_name}</h4>
-        <div className="procurement-sub">{rec.item_name || rec.supplement_name}{product.brand ? ` - ${product.brand}` : ''}</div>
+        <h4 className="procurement-saved-title">{product.title || rec.item_name}</h4>
+        <div className="procurement-sub">{rec.item_name}{product.brand ? ` - ${product.brand}` : ''}</div>
         <ProductFacts product={product} value={value} match={match} />
       </div>
       {url && <ExternalLink className="procurement-open-hint" size={14} />}
@@ -295,11 +292,11 @@ function ShortlistItem({ rec, onRemove, removing, className = '', ...tileRest })
   )
 }
 
-function ProcurementStats({ saved, total }) {
+function ProcurementStats({ saved, total, className = '', ...rest }) {
   const rated = saved.map((rec) => rec.product?.rating).filter((r) => typeof r === 'number')
   const avgRating = rated.length ? (rated.reduce((sum, r) => sum + r, 0) / rated.length).toFixed(1) : null
   return (
-    <Tile category="purchase_shortlist" className="procurement-stats" watermark backdrop={<ProductBackdrop />}>
+    <Tile category="purchase_shortlist" width="half" className={`procurement-stats ${className}`.trim()} watermark backdrop={<ProductBackdrop />} {...rest}>
       <div className="procurement-stats-grid">
         <div className="procurement-stat">
           <span className="procurement-stat-label">In cart</span>
@@ -328,16 +325,16 @@ function stackRowLabel(row) {
 }
 
 function rowKey(row) {
-  if (row._search_result) return `search:${row.criteria?.canonical_key || row.query || row.criteria?.item_name || criteria?.supplement_name}`
-  return row.stack_item?.id || row.criteria?.canonical_key || row.query || row.stack_item?.item_name || stack_item?.supplement_name
+  if (row._search_result) return `search:${row.criteria?.canonical_key || row.query || row.criteria?.item_name}`
+  return row.stack_item?.id || row.criteria?.canonical_key || row.query || row.stack_item?.item_name
 }
 
 function rowTitle(row) {
-  if (row._search_result) return `Search: ${row.criteria?.canonical_name || row.criteria?.item_name || criteria?.supplement_name || row.query || 'Supplement'}`
-  return row.stack_item?.item_name || stack_item?.supplement_name || row.criteria?.item_name || criteria?.supplement_name || row.query || 'Supplement'
+  if (row._search_result) return `Search: ${row.criteria?.canonical_name || row.criteria?.item_name || row.query || 'Supplement'}`
+  return row.stack_item?.item_name || row.criteria?.item_name || row.query || 'Supplement'
 }
 
-function ProcurementRow({ row, expanded, onToggle, onSave, savingId, syncing, savedIds }) {
+function ProcurementRow({ row, expanded, onToggle, onSave, savingId, syncing, savedIds, className = '', ...rest }) {
   const item = row.stack_item || {}
   const top = row.top_candidate
   const alternatives = (row.candidates || []).filter((candidate) => {
@@ -348,7 +345,7 @@ function ProcurementRow({ row, expanded, onToggle, onSave, savingId, syncing, sa
   const canExpand = alternatives.length > 0
   const topSaved = !!savedIds?.has(top?.product?.provider_product_id)
   const fallback = colorFromString(
-    item.canonical_name || row.criteria?.canonical_name || item.item_name || item.supplement_name || row.criteria?.item_name || criteria?.supplement_name || row.query,
+    item.canonical_name || row.criteria?.canonical_name || item.item_name || row.criteria?.item_name || row.query,
   )
   const palette = useImagePalette(top?.product?.image_url, fallback)
   const handleKeyDown = (event) => {
@@ -361,9 +358,9 @@ function ProcurementRow({ row, expanded, onToggle, onSave, savingId, syncing, sa
 
   return (
     <Tile
-      width={expanded || row._search_result ? 'full' : 'quarter'}
+      width={expanded ? 'max' : row._search_result ? 'full' : 'quarter'}
       category="procurement"
-      className={`procurement-stack-card ${expanded ? 'expanded' : ''} ${row._search_result ? 'search-result' : ''} ${canExpand ? 'clickable' : ''} ${topSaved ? 'in-cart' : ''}`.trim()}
+      className={`procurement-stack-card ${expanded ? 'expanded' : ''} ${row._search_result ? 'search-result' : ''} ${canExpand ? 'clickable' : ''} ${topSaved ? 'in-cart' : ''} ${className}`.trim()}
       style={{ '--tile-color': palette.primary, '--tile-color-2': palette.secondary }}
       backdrop={<ProductBackdrop src={top?.product?.image_url} />}
       onClick={canExpand ? onToggle : undefined}
@@ -371,6 +368,7 @@ function ProcurementRow({ row, expanded, onToggle, onSave, savingId, syncing, sa
       role={canExpand ? 'button' : undefined}
       tabIndex={canExpand ? 0 : undefined}
       aria-expanded={canExpand ? expanded : undefined}
+      {...rest}
     >
       <div className="procurement-stack-head">
         <div>
@@ -464,15 +462,17 @@ export default function Procurement({ embedded }) {
 
   useEffect(() => { load({ mode: rankingMode }) }, [load, rankingMode, procurementVersion])
 
-  const saved = nextData?.saved_recommendations || []
+  const saved = useMemo(() => nextData?.saved_recommendations || [], [nextData])
   const savedTotal = useMemo(() => shortlistSummary(saved), [saved])
   const savedIds = useMemo(
     () => new Set(saved.map((rec) => rec.product?.provider_product_id || rec.provider_product_id).filter(Boolean)),
     [saved],
   )
-  const stackRows = nextData?.recommendations || []
-  const searchedRow = searchResult ? { ...searchResult, stack_item: null, _search_result: true } : null
-  const visibleRows = useMemo(() => searchedRow ? [searchedRow, ...stackRows] : stackRows, [searchedRow, stackRows])
+  const visibleRows = useMemo(() => {
+    const stackRows = nextData?.recommendations || []
+    if (!searchResult) return stackRows
+    return [{ ...searchResult, stack_item: null, _search_result: true }, ...stackRows]
+  }, [nextData, searchResult])
 
   useEffect(() => {
     notifySectionData('section-procurement', saved.length > 0 || visibleRows.length > 0 || (nextData?.stack_items || []).length > 0)
@@ -516,7 +516,7 @@ export default function Procurement({ embedded }) {
         provider_product_id: product.provider_product_id,
         provider: product.provider || 'iherb',
         locale: product.locale || nextData?.locale,
-        supplement_name: stackItem.item_name || stackItem.supplement_name || criteria.item_name || match.canonical_name || product.title,
+        supplement_name: stackItem.item_name || criteria.item_name || match.canonical_name || product.title,
         canonical_name: criteria.canonical_name || match.canonical_name,
         canonical_key: criteria.canonical_key || match.canonical_key,
         requested_form: match.requested_form || criteria.requested_form,
@@ -608,31 +608,35 @@ export default function Procurement({ embedded }) {
         <EmptyState><p>Add supplements to your stack to get ranked product picks.</p></EmptyState>
       ) : (
         <>
-          <div className="procurement-stack">
-            {visibleRows.length > 0 ? visibleRows.map((row) => {
-              const key = rowKey(row)
-              return (
-                <ProcurementRow
-                  key={key}
-                  row={row}
-                  expanded={!!expandedRows[key]}
-                  onToggle={() => toggleRow(key)}
-                  onSave={saveCandidate}
-                  savingId={savingId}
-                  syncing={syncingCatalog}
-                  savedIds={savedIds}
-                />
-              )
-            }) : (
-              <EmptyState><p>No active stack items to shop for yet.</p></EmptyState>
-            )}
-          </div>
+          {visibleRows.length > 0 ? (
+            <TileGrid>
+              {visibleRows.map((row) => {
+                const key = rowKey(row)
+                return (
+                  <ProcurementRow
+                    key={key}
+                    row={row}
+                    expanded={!!expandedRows[key]}
+                    onToggle={() => toggleRow(key)}
+                    onSave={saveCandidate}
+                    savingId={savingId}
+                    syncing={syncingCatalog}
+                    savedIds={savedIds}
+                  />
+                )
+              })}
+            </TileGrid>
+          ) : (
+            <EmptyState><p>No active stack items to shop for yet.</p></EmptyState>
+          )}
 
           {saved.length > 0 && (
             <>
               <h3 className="procurement-section-title"><BookmarkPlus size={16} /> Purchase Shortlist</h3>
-              <ProcurementStats saved={saved} total={savedTotal} />
-              <TileGrid minTileWidth="280px" gap="0.65rem" orderKey="procurement:shortlist" reorderable flow={false}>
+              <TileGrid>
+                <ProcurementStats saved={saved} total={savedTotal} />
+              </TileGrid>
+              <TileGrid orderKey="procurement:shortlist" reorderable>
                 {saved.map((rec) => (
                   <ShortlistItem
                     key={rec.id}
