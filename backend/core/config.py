@@ -10,7 +10,7 @@ def _load_key(path: str) -> str:
         return ""
 
 class Settings(BaseSettings):
-    DATABASE_URL: str = "postgresql+asyncpg://lifespan:lifespan_dev@db:5432/lifespan"
+    DATABASE_URL: str = "postgresql+asyncpg://lifespan@db:5432/lifespan"    # the real one comes from .env / docker-compose
     REDIS_URL: str = "redis://redis:6379/0"
     SECRET_KEY: str = "super-secret-change-me-in-production"
     REGISTRATION_ENABLED: bool = True

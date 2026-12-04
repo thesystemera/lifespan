@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-lifespan}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lifespan_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-lifespan}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -38,7 +38,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-lifespan}:${POSTGRES_PASSWORD:-lifespan_dev}@db:5432/${POSTGRES_DB:-lifespan}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-lifespan}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-lifespan}
       REDIS_URL: redis://redis:6379/0
       GGML_CUDA_FORCE_MMQ: "1"
       CUDA_DEVICE_ORDER: PCI_BUS_ID

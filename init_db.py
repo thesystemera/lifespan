@@ -1,12 +1,18 @@
 import asyncio
+import os
+
 import asyncpg
 
 async def main():
     try:
-        conn = await asyncpg.connect("postgresql://lifespan:lifespan_dev@localhost:5432/postgres")
+        password = os.environ.get("POSTGRES_PASSWORD")
+        if not password:
+            print("Set POSTGRES_PASSWORD (the local database password) first")
+            return
+        conn = await asyncpg.connect(user="lifespan", password=password, host="localhost", port=5432, database="postgres")
     except (OSError, asyncpg.PostgresError) as e:
         print(f"DB init error: {e}")
-        print("Make sure PostgreSQL is running on localhost:5432 with user 'lifespan' / pass 'lifespan_dev'")
+        print("Make sure PostgreSQL is running on localhost:5432 with user 'lifespan' and POSTGRES_PASSWORD")
         return
     try:
         await conn.execute("CREATE DATABASE lifespan")

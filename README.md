@@ -43,10 +43,8 @@ docs/       design notes and architecture references
 
 ## Running it
 
-1. Create a `.env` in the project root with the settings `backend/core/config.py` reads (database password, `SECRET_KEY`,
-   `GEMINI_API_KEY`, and the OAuth / Stripe keys for any integration you want to use).
+1. Create a `.env` in the project root with `POSTGRES_PASSWORD` (any password for the local database) and the settings
+   `backend/core/config.py` reads (`SECRET_KEY`, `GEMINI_API_KEY`, and the OAuth / Stripe keys for any integration you want to use).
 2. `docker compose up --build` (the database container creates the database itself).
-3. Running PostgreSQL yourself instead of in Docker: `python init_db.py` creates the database once.
-
-The database password in `docker-compose.yml` and `backend/core/config.py` is a local development default (`lifespan_dev`);
-set your own through `POSTGRES_PASSWORD` / `DATABASE_URL` in `.env` for anything beyond local use.
+3. Running PostgreSQL yourself instead of in Docker: set `POSTGRES_PASSWORD` and `DATABASE_URL`, then `python init_db.py`
+   creates the database once.
